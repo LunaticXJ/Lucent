@@ -1,6 +1,8 @@
 import SwiftUI
 #if os(iOS)
 import UIKit
+#elseif os(macOS)
+import AppKit
 #endif
 
 enum AppSettingsAction {
@@ -43,7 +45,73 @@ struct AppSettingsView: View {
         !library.scanningWebDAVSources.isEmpty || !library.scanningCloudSources.isEmpty
     }
 
+    #if os(macOS)
+    @Environment(\.dismiss) private var dismiss
+    @State private var category: MacCategory = .appearance
+
+    private enum MacCategory: String, CaseIterable {
+        case appearance = "外观与首页", language = "语言与地区", library = "聚合媒体库"
+        case playback = "播放", input = "播放控制", progress = "进度记忆"
+        case subtitles = "字幕", danmaku = "弹幕"
+        case storage = "缓存与存储", profiles = "观看资料", sync = "同步与服务"
+    }
+
+    private var macPreferences: some View {
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    LucentToolbarButton(symbol: "xmark", label: "关闭") { dismiss() }
+                        .keyboardShortcut(.cancelAction)
+                    Text("偏好设置").font(.headline)
+                }.padding(.horizontal, 12).padding(.top, 10)
+                List(selection: Binding<MacCategory?>(get: { category }, set: { if let value = $0 { category = value } })) {
+                    ForEach(MacCategory.allCases.filter { $0 != .sync || library.activeProfile?.isChild != true }, id: \.self) { item in
+                        Text(LocalizedStringKey(item.rawValue)).tag(item)
+                    }
+                }.listStyle(.sidebar)
+            }
+            .frame(width: 226)
+            .background(.regularMaterial)
+            Divider()
+            VStack(spacing: 0) {
+                Text(LocalizedStringKey(category.rawValue))
+                    .font(.title3.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding(20)
+                    .accessibilityAddTraits(.isHeader)
+                Divider()
+                macCategoryContent.id(category)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }.background(LucentUI.page)
+        }
+        .frame(width: 820, height: 580)
+        .onChange(of: library.activeProfile?.isChild) { _, isChild in
+            if isChild == true, category == .sync { category = .profiles }
+        }
+    }
+
+    @ViewBuilder private var macCategoryContent: some View {
+        switch category {
+        case .appearance: appearancePage
+        case .language: LocalizationSettingsView()
+        case .library: libraryPage
+        case .playback: playbackPage
+        case .input: NativePlaybackInputSettings()
+        case .progress: PlaybackProgressSettings()
+        case .subtitles: PlaybackServicesView(scope: .subtitles)
+        case .danmaku: PlaybackServicesView(scope: .danmaku)
+        case .storage: CacheSettingsView(embedded: true)
+        case .profiles: profilesPage
+        case .sync: if library.activeProfile?.isChild != true { syncPage }
+        }
+    }
+    #endif
+
     var body: some View {
+        Group {
+        #if os(macOS)
+        macPreferences
+        #else
         Form {
             Section("通用") {
                 NavigationLink { settingsDestination("语言与地区", symbol: "globe", help: "选择界面、元数据、字幕和音轨语言。") { LocalizationSettingsView() } } label: {
@@ -99,6 +167,8 @@ struct AppSettingsView: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.large)
         #endif
+        #endif
+        }
         .onAppear {
             metadataTokenConfigured = !((try? KeychainPasswordStore.metadataToken()) ?? "").isEmpty
         }
@@ -141,8 +211,10 @@ struct AppSettingsView: View {
                 }
                 .pickerStyle(.menu)
             } header: { Text("外观") }
-            #if os(iOS)
+            #if os(iOS) || os(macOS)
             AppIconSettingsSection()
+            #endif
+            #if os(iOS)
             Section("首页") {
                 Toggle("滚动时收起底栏", isOn: $collapseDock)
             }
@@ -161,10 +233,12 @@ struct AppSettingsView: View {
             Section("播放控制") {
                 #if os(iOS)
                 NavigationLink("播放手势") { PlaybackGestureSettings().lucentSecondaryPage() }
-                #else
+                #elseif os(tvOS)
                 NavigationLink("播放控制") { settingsDestination("播放控制", symbol: "gamecontroller", help: "调整遥控器的快进和快退间隔。") { NativePlaybackInputSettings() } }
                 #endif
+                #if !os(macOS)
                 NavigationLink("进度记忆") { settingsDestination("进度记忆", symbol: "clock.arrow.circlepath", help: "设置保存进度和标记看完的时机。") { PlaybackProgressSettings() } }
+                #endif
                 Toggle("拖动进度预览", isOn: $seekPreviewEnabled)
                     .tvSettingHelp("拖动进度预览", "调整播放进度时，显示目标时间附近的画面预览。")
                 LucentSettingsPicker("自动隐藏控制栏", selection: $controlsAutoHideDelay) {
@@ -210,6 +284,7 @@ struct AppSettingsView: View {
         }
     }
 
+    #if !os(macOS)
     private var subtitlePage: some View {
         settingsPage("字幕") {
             Section("在线字幕") {
@@ -218,6 +293,8 @@ struct AppSettingsView: View {
             }
         }
     }
+
+    #endif
 
     private var metadataSection: some View {
         Section("在线元数据") {
@@ -347,11 +424,16 @@ struct AppSettingsView: View {
         settingsPage("同步与服务") {
             Section("iCloud") {
                 Toggle("iCloud 数据同步", isOn: $library.iCloudSyncEnabled)
+                    .disabled(!CloudPlaybackSync.isAvailable)
                     .tvFirstSetting()
                     .tvSettingHelp("iCloud 数据同步", "开启后同步收藏、聚合媒体库观看记录、片源与用户配置。影音服务器观看进度仍与服务器同步。")
                 Button("立即同步") { Task { await library.syncNow() } }
                     .foregroundStyle(.primary)
-                    .disabled(!library.iCloudSyncEnabled || library.syncing)
+                    .disabled(!CloudPlaybackSync.isAvailable || !library.iCloudSyncEnabled || library.syncing)
+                if !CloudPlaybackSync.isAvailable {
+                    Text("此构建未启用 iCloud 签名能力，影音服务器同步仍可使用。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
                 if let status = library.syncStatus {
                     Text(LocalizedStringKey(status)).font(.footnote).foregroundStyle(.secondary)
                 }
@@ -367,7 +449,7 @@ struct AppSettingsView: View {
     }
 }
 
-#if os(iOS)
+#if os(iOS) || os(macOS)
 enum AppIconChoice: String, CaseIterable, Identifiable {
     case primary = "AppIcon"
     case graphiteIce = "AppIconGraphiteIce"
@@ -378,8 +460,18 @@ enum AppIconChoice: String, CaseIterable, Identifiable {
     var previewName: String { rawValue + "Preview" }
 
     @MainActor static var current: Self {
+        #if os(iOS)
         UIApplication.shared.alternateIconName.flatMap(Self.init(rawValue:)) ?? .primary
+        #else
+        UserDefaults.standard.string(forKey: "lucent.appearance.macAppIcon").flatMap(Self.init(rawValue:)) ?? .primary
+        #endif
     }
+
+    #if os(macOS)
+    @MainActor static func restoreDockIcon() {
+        NSApplication.shared.applicationIconImage = current == .primary ? nil : NSImage(named: current.previewName)
+    }
+    #endif
 
     var title: LocalizedStringKey {
         switch self {
@@ -424,10 +516,12 @@ private struct AppIconSettingsSection: View {
                 }
             }
         }
+        #if os(iOS)
         .disabled(isChanging || !UIApplication.shared.supportsAlternateIcons)
-        .onAppear { selectedName = UIApplication.shared.alternateIconName }
+        #endif
+        .onAppear { selectedName = AppIconChoice.current.systemName }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { selectedName = UIApplication.shared.alternateIconName }
+            if phase == .active { selectedName = AppIconChoice.current.systemName }
         }
         .alert("无法更换图标", isPresented: $showFailure) {
             Button("好", role: .cancel) {}
@@ -436,6 +530,11 @@ private struct AppIconSettingsSection: View {
 
     private func changeIcon(to icon: AppIconChoice) {
         guard !isChanging, selectedName != icon.systemName else { return }
+        #if os(macOS)
+        UserDefaults.standard.set(icon.rawValue, forKey: "lucent.appearance.macAppIcon")
+        AppIconChoice.restoreDockIcon()
+        selectedName = icon.systemName
+        #else
         isChanging = true
         Task { @MainActor in
             defer {
@@ -448,6 +547,7 @@ private struct AppIconSettingsSection: View {
                 showFailure = true
             }
         }
+        #endif
     }
 }
 #endif

@@ -1,5 +1,8 @@
 #if !os(iOS)
 import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
 
 #if os(tvOS)
 struct TVSourceSectionTitle: View {
@@ -45,6 +48,20 @@ enum NativeServerKind: String, CaseIterable, Identifiable {
     var title: String { embyKind?.title ?? (self == .plex ? "Plex" : "Jellyfin") }
     var asset: String { embyKind?.assetName ?? (self == .plex ? "PlexBrand" : "JellyfinBrand") }
     var port: String { switch self { case .emby, .jellyfin: "8096"; case .plex: "32400"; case .fnos: "8005"; case .zspace: "8021"; case .ugreen: "9443" } }
+    #if os(macOS)
+    var macMenuIcon: NSImage? {
+        Self.macMenuIcon(asset: asset)
+    }
+    static func macMenuIcon(asset: String) -> NSImage? {
+        guard let icon = NSImage(named: asset)?.copy() as? NSImage,
+              icon.size.width > 0, icon.size.height > 0 else { return nil }
+        let scale = 16 / max(icon.size.width, icon.size.height)
+        // macOS menus read the native image size when laying out their rows.
+        icon.size = NSSize(width: icon.size.width * scale, height: icon.size.height * scale)
+        return icon
+    }
+    #endif
+
 }
 
 private struct NativeServerEdit: Identifiable, Hashable {
@@ -55,15 +72,17 @@ private struct NativeServerEdit: Identifiable, Hashable {
 
 struct NativeSourcesView: View {
     @EnvironmentObject private var library: LibraryStore
-    #if os(macOS)
-    @AppStorage("lucent.sources.selectedKind") private var kind = 1
-    #endif
     @State private var storageManager = false
     @State private var addingStorage = false
+    @Binding var configuringLibrary: Bool
+    @Binding var chooseServer: Bool
+    @State private var pendingServerKind: NativeServerKind?
+    @AppStorage("lucent.library.displayName") private var libraryDisplayName = ""
+    #if os(macOS)
+    @State private var libraryStorageManager = false
+    #endif
     #if os(tvOS)
     @State private var choosingServerKind = false
-    @State private var configuringLibrary = false
-    @AppStorage("lucent.library.displayName") private var libraryDisplayName = ""
     #endif
     @State private var editor: NativeServerEdit?
     @State private var selectedStorage: LibraryStorage?
@@ -72,6 +91,8 @@ struct NativeSourcesView: View {
     @State private var removal: NativeCatalog?
     @State private var counts: [UUID: (movies: Int, series: Int)] = [:]
     @State private var countsRevision = UUID()
+    @State private var connectionErrors: [UUID: String] = [:]
+    @State private var checking: Set<UUID> = []
     let addCloud: () -> Void
     let addDLNA: () -> Void
     let addFolder: () -> Void
@@ -97,13 +118,23 @@ struct NativeSourcesView: View {
                 TVSourceSectionTitle(title: "影视服务器")
                 serverGrid
                 #else
-                Picker("片源类型", selection: $kind) {
-                    Text("影视服务器").tag(1)
-                    Text("聚合媒体库").tag(0)
-                }.pickerStyle(.segmented)
-                if kind == 0 {
-                    AggregateLibraryOverview(manageStorage: { storageManager = true }, importSource: { storageManager = true })
-                } else {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("聚合媒体库").font(.headline).accessibilityAddTraits(.isHeader)
+                    Button { configuringLibrary = true } label: {
+                        HStack(spacing: 16) {
+                            Image(systemName: LucentUI.aggregateLibrarySymbol).font(.title).frame(width: 52)
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(libraryDisplayName.isEmpty ? "我的媒体库" : libraryDisplayName).font(.headline)
+                                Text("电影 \(library.localCatalogCards.filter { $0.identity?.seriesName == nil }.count) · 剧集 \(library.localCatalogCards.filter { $0.identity?.seriesName != nil }.count)")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                        }.padding(20).frame(maxWidth: .infinity, alignment: .leading)
+                    }.buttonStyle(.bordered)
+                }
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("影视服务器").font(.headline).accessibilityAddTraits(.isHeader)
                     serverGrid
                 }
                 #endif
@@ -119,20 +150,60 @@ struct NativeSourcesView: View {
         }
         #endif
         #if os(macOS)
+        .navigationDestination(isPresented: $configuringLibrary) {
+            AggregateLibraryConfigurationView(showLibraryStorageManager: $libraryStorageManager,
+                addStorage: { addingStorage = true }, libraryDisplayName: $libraryDisplayName,
+                editStorage: { id in
+                    guard let storage = library.libraryStorages.first(where: { $0.id == id }) else { return }
+                    if storage.kind == .cloud { editCloud(id) } else { selectedStorage = storage }
+                })
+                .environmentObject(library)
+        }
+        .sheet(isPresented: $chooseServer, onDismiss: {
+            if let kind = pendingServerKind {
+                pendingServerKind = nil
+                editor = .init(id: UUID(), kind: kind)
+            }
+        }) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("添加影视服务器").font(.headline)
+                ForEach(NativeServerKind.allCases) { kind in
+                    Button {
+                        pendingServerKind = kind
+                        chooseServer = false
+                    } label: {
+                        Label {
+                            Text(LocalizedStringKey(kind.title))
+                        } icon: {
+                            if let icon = kind.macMenuIcon { Image(nsImage: icon) }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .disabled(library.activeProfile?.isChild == true)
+                }
+                Button("取消") { chooseServer = false }.keyboardShortcut(.cancelAction)
+            }.padding(24).frame(width: 320)
+        }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Menu {
-                    if kind == 1 {
-                        Section("影视服务器") {
-                            ForEach(NativeServerKind.allCases) { value in
-                                Button { editor = .init(id: UUID(), kind: value) } label: { Label(value.title, image: value.asset) }
-                            }
+                    Section("聚合媒体库") {
+                        Button("添加存储", systemImage: "externaldrive.badge.plus") { addingStorage = true }
+                        Button("从存储导入目录", systemImage: "folder.badge.plus") {
+                            configuringLibrary = true
+                            libraryStorageManager = true
                         }
                     }
-                    if kind == 0 && library.activeProfile?.isChild != true {
-                        Section("聚合媒体库") {
-                            Button("添加存储", systemImage: "externaldrive.badge.plus") { addingStorage = true }
-                            Button("从存储导入目录", systemImage: "folder.badge.plus") { storageManager = true }
+                    Section("影视服务器") {
+                        ForEach(NativeServerKind.allCases) { value in
+                            Button { editor = .init(id: UUID(), kind: value) } label: {
+                                Label {
+                                    Text(LocalizedStringKey(value.title))
+                                } icon: {
+                                    if let icon = value.macMenuIcon { Image(nsImage: icon) }
+                                    else { Image(systemName: "server.rack") }
+                                }
+                            }
                         }
                     }
                 } label: { Label("添加", systemImage: "plus") }
@@ -242,10 +313,13 @@ struct NativeSourcesView: View {
                                 }.font(.subheadline).lineLimit(1).foregroundStyle(.secondary)
                             }
                             Text(address(server)).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                            if let id = server.sourceID, let error = connectionErrors[id] {
+                                Text(error).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                            }
                         }
                         .padding(22).frame(maxWidth: .infinity, minHeight: 130, alignment: .leading)
                         .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 28))
-                        .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 28))
+                        .contentShape(RoundedRectangle(cornerRadius: 28))
                         #endif
                     }
                     .buttonStyle(.bordered)
@@ -254,12 +328,22 @@ struct NativeSourcesView: View {
                     #endif
                     .task(id: "\(server.id)|\(countsRevision)") { await loadCounts(server) }
                     .contextMenu {
+                        Button("刷新连接与数量", systemImage: "arrow.clockwise") { Task { await loadCounts(server) } }
                         Button("编辑", systemImage: "pencil") { if let id = server.sourceID { editor = .init(id: UUID(), kind: serverKind(server), existing: id) } }
                         Button("移除", systemImage: "trash", role: .destructive) { removal = server }
                     }
                 }
             }
-            if NativeCatalog.all(in: library).count == 1 { LucentStateView(title: "尚未连接影视服务器", symbol: "server.rack") }
+            if NativeCatalog.all(in: library).count == 1 {
+                #if os(macOS)
+                Label("尚未连接影视服务器", systemImage: "server.rack")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 8)
+                #else
+                LucentStateView(title: "尚未连接影视服务器", symbol: "server.rack")
+                #endif
+            }
         }
     }
 
@@ -375,7 +459,9 @@ struct NativeSourcesView: View {
         }
     }
     private func loadCounts(_ value: NativeCatalog) async {
-        guard let id = value.sourceID else { return }
+        guard let id = value.sourceID, !checking.contains(id) else { return }
+        checking.insert(id); connectionErrors[id] = nil
+        defer { checking.remove(id) }
         do {
             if let source = library.embySources.first(where: { $0.id == id }), let token = try KeychainPasswordStore.embyToken(for: id) {
                 counts[id] = try await EmbyClient.mediaCounts(source: source, token: token)
@@ -384,7 +470,9 @@ struct NativeSourcesView: View {
             } else if let source = library.plexSources.first(where: { $0.id == id }), let token = try KeychainPasswordStore.plexToken(for: id) {
                 counts[id] = try await PlexClient.mediaCounts(source: source, token: token)
             }
-        } catch { counts[id] = nil }
+        } catch {
+            if !Task.isCancelled { counts[id] = nil; connectionErrors[id] = error.localizedDescription }
+        }
     }
     private func serverKind(_ value: NativeCatalog) -> NativeServerKind {
         if value.id.hasPrefix("plex:") { return .plex }
@@ -418,6 +506,11 @@ struct NativeServerEditor: View {
     @State private var usesToken = false
     @State private var busy = false
     @State private var error: String?
+    #if os(macOS)
+    @State private var authorizationTask: Task<Void, Never>?
+    @State private var authorizing = false
+    @State private var authorizationPIN: PlexPIN?
+    #endif
 
     private var defaultPort: String { draft.usesHTTPS ? "443" : kind.port }
 
@@ -436,7 +529,7 @@ struct NativeServerEditor: View {
         TVSecondaryFormLayout(title: existingID == nil ? "添加影音服务器" : "编辑影音服务器",
                               illustrationAsset: kind.asset, cancel: { dismiss() }) { televisionForm }
         #else
-        NavigationStack { form }
+        form
         #endif
     }
 
@@ -514,31 +607,65 @@ struct NativeServerEditor: View {
     }
     #else
     private var form: some View {
-            Form {
+            MacConnectionSheet(title: LocalizedStringKey("\(existingID == nil ? "添加" : "编辑") \(kind.title)"),
+                               cancelDisabled: busy, cancel: { dismiss() }) {
                 Section {
-                    LucentFormField("名称") { TextField("选填（自动获取）", text: $draft.name) }
-                    Toggle("HTTPS", isOn: protocolSelection)
-                    LucentFormField("服务器地址") { TextField("必填（127.0.0.1 / sample.com）", text: $draft.host) }
-                    LucentFormField("端口号") { TextField(defaultPort, text: $draft.port) }
-                    LucentFormField("路径") { TextField("选填（/path）", text: $draft.path) }
+                    TextField("名称", text: $draft.name, prompt: Text("选填（自动获取）"))
+                }
+                Section("服务器地址") {
+                    TextField("主机", text: $draft.host, prompt: Text("127.0.0.1 / sample.com"))
+                    TextField("路径", text: $draft.path, prompt: Text("选填（/path）"))
+                    TextField("端口号", text: $draft.port, prompt: Text(defaultPort))
+                    Toggle("HTTPS", isOn: protocolSelection).toggleStyle(.switch)
                 }
                 Section("登录") {
                     if kind != .plex { Toggle("使用访问令牌", isOn: $usesToken) }
+                    #if os(macOS)
+                    if kind == .plex {
+                        Button(authorizing ? "正在等待 Plex 授权" : "使用 Plex 账户授权") { authorizePlex() }
+                            .disabled(authorizing)
+                        if let pin = authorizationPIN {
+                            Text("授权码：\(pin.code)").font(.headline.monospaced()).textSelection(.enabled)
+                            Link("打开 Plex 授权页面", destination: URL(string: "https://plex.tv/link")!)
+                            Button("取消授权") { authorizationTask?.cancel(); authorizing = false; authorizationPIN = nil }
+                        }
+                    }
+                    #endif
                     if usesToken || kind == .plex {
                         SecureField(existingID == nil ? "访问令牌" : "留空沿用原令牌", text: $token)
                         if kind.embyKind != nil && existingID == nil { TextField("用户 ID", text: $userID) }
                     } else {
                         TextField("用户名", text: $username)
-                        LucentPasswordInput(text: $password, visible: $draft.showsPassword, placeholder: existingID == nil ? "选填" : "账户不变时可留空")
+                        LabeledContent("密码") {
+                            LucentPasswordInput(text: $password, visible: $draft.showsPassword,
+                                placeholder: existingID == nil ? "选填" : "账户不变时可留空")
+                        }
                     }
                 }
                 if let error { Section { Text(error).foregroundStyle(.red) } }
                 if busy { ProgressView("正在连接") }
-            }.modifier(LucentSettingsPageStyle()).lucentTextInput().autocorrectionDisabled()
-                .lucentPageTitle("\(existingID == nil ? "添加" : "编辑") \(kind.title)")
-                .toolbar { LucentEditorToolbar(actionTitle: existingID == nil ? "添加" : "保存", busy: busy, canSave: draft.address != nil, close: { dismiss() }, save: save) }
+            } action: {
+                Button(busy ? "正在连接" : existingID == nil ? "添加" : "保存", action: save)
+                    .disabled(busy || draft.address == nil)
+            }
+                .autocorrectionDisabled()
                 .onChange(of: draft.host) { _, _ in draft.absorbPastedAddress() }
                 .task { load() }
+                .onDisappear { authorizationTask?.cancel() }
+    }
+    private func authorizePlex() {
+        authorizationTask?.cancel(); authorizing = true; error = nil
+        authorizationTask = Task { @MainActor in
+            defer { authorizing = false }
+            do {
+                let pin = try await PlexAuthClient.createPIN()
+                try Task.checkCancellation()
+                authorizationPIN = pin
+                let received = try await PlexAuthClient.waitForToken(pin: pin)
+                try Task.checkCancellation()
+                token = received; authorizationPIN = nil
+            } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+        }
     }
     #endif
     private func load() {
@@ -546,8 +673,10 @@ struct NativeServerEditor: View {
             draft = .init(address: source.baseAddress, name: source.name)
             if draft.path == "/emby/" { draft.path = "" }
             username = source.username ?? ""
+            usesToken = username.isEmpty; userID = source.userID
         } else if let source = library.jellyfinSources.first(where: { $0.id == existingID }) {
             draft = .init(address: source.baseAddress, name: source.name); username = source.username ?? ""
+            usesToken = username.isEmpty
         } else if let source = library.plexSources.first(where: { $0.id == existingID }) {
             draft = .init(address: source.baseAddress, name: source.name); usesToken = true
         } else {

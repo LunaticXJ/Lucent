@@ -1,6 +1,9 @@
 import CloudKit
 import CryptoKit
 import Foundation
+#if os(macOS)
+import Security
+#endif
 
 struct CloudPlaybackState: Sendable {
     let key: String
@@ -36,6 +39,23 @@ struct NetworkSourceConfiguration: Codable, Equatable, Sendable {
 
 @MainActor
 enum CloudPlaybackSync {
+    /// Local Mac builds can run without a development identity. CloudKit cannot.
+    static let isAvailable: Bool = {
+        #if os(macOS)
+        var code: SecStaticCode?
+        var information: CFDictionary?
+        guard SecStaticCodeCreateWithPath(Bundle.main.bundleURL as CFURL, [], &code) == errSecSuccess,
+              let code,
+              SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &information) == errSecSuccess,
+              let values = information as? [String: Any],
+              let entitlements = values[kSecCodeInfoEntitlementsDict as String] as? [String: Any],
+              let services = entitlements["com.apple.developer.icloud-services"] as? [String] else { return false }
+        return services.contains("CloudKit")
+        #else
+        return true
+        #endif
+    }()
+
     private static let recordType = "LucentPlaybackState"
     private static let configurationRecordType = "LucentLibraryConfiguration"
 
@@ -43,6 +63,7 @@ enum CloudPlaybackSync {
         _ body: @MainActor @Sendable (CKDatabase) async throws -> R
     ) async throws -> R {
         guard UserDefaults.standard.bool(forKey: "lucent.iCloudSyncEnabled"), !Task.isCancelled else { throw CancellationError() }
+        guard isAvailable else { throw CloudSyncUnavailable() }
         let configuration = CKOperation.Configuration()
         configuration.allowsCellularAccess = NetworkUsagePolicy.allowsSync
         return try await CKContainer.default().privateCloudDatabase.configuredWith(configuration: configuration) { database in
@@ -120,7 +141,8 @@ enum CloudPlaybackSync {
     }
 
     static func available() async -> Bool {
-        (try? await CKContainer.default().accountStatus()) == .available
+        guard isAvailable else { return false }
+        return (try? await CKContainer.default().accountStatus()) == .available
     }
 
     static func fetchAll() async throws -> [String: CloudPlaybackState] {
@@ -228,4 +250,8 @@ enum CloudUserPreferences {
         }
         NetworkUsagePolicy.notifySettingsChanged()
     }
+}
+
+private struct CloudSyncUnavailable: LocalizedError {
+    var errorDescription: String? { "此构建未启用 iCloud 签名能力，影音服务器同步仍可使用。".lucentLocalized }
 }

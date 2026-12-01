@@ -8,8 +8,9 @@ model = text[text.index('@MainActor final class NativeHomeModel:'):text.index('s
 source = r'''
 import Foundation
 import Combine
-struct JellyfinItem: Sendable { let id: String; let name: String; var type = "Movie" }
+struct JellyfinItem: Codable, Sendable { let id: String; let name: String; var type = "Movie" }
 struct PlexItem: Sendable { let type: String }
+typealias EmbySource = Source
 struct Source: Sendable { let id: UUID; var baseAddress: String; var userID: String }
 struct Profile { let id: UUID }
 struct NativeCatalog: Sendable {
@@ -17,20 +18,21 @@ struct NativeCatalog: Sendable {
  @MainActor static func all(in library: LibraryStore) -> [Self] { library.embySources.map { .init(id:"emby:\($0.id)",sourceID:$0.id) } }
 }
 struct NativeMediaEntry: Sendable {
+ var id: String { catalog.id + ":" + (remote?.id ?? "local") }
  let catalog: NativeCatalog; let remote: JellyfinItem?; let plex: PlexItem?; let local: Int?
 }
 struct NativeShelf: Sendable {
  let id: String; let title: String; let entries: [NativeMediaEntry]; var landscape = false; var parentID: String? = nil
 }
 @MainActor enum LocalizationPreferences {
- struct Value { var contentLanguage = "zh-CN" }
+ struct Value { var contentLanguage = "zh-CN"; var contentID: String { contentLanguage } }
  static var current = Value()
 }
 @MainActor final class LibraryStore {
  var activeProfile: Profile? = nil
  var embySources: [Source] = []; var jellyfinSources: [Source] = []; var plexSources: [Source] = []
  func synchronizeServerHome(sourceID: UUID, emby: Bool, displayedItems: [JellyfinItem]) async throws {}
- func synchronizePlexHome(sourceID: UUID) async throws {}
+ func synchronizePlexHome(sourceID: UUID, displayedItems: [PlexItem], requestedAt: Date) {}
 }
 enum KeychainPasswordStore {
  static func embyToken(for id: UUID) throws -> String? { "fixture" }
@@ -44,6 +46,7 @@ actor Fixture {
  var reads = 0
  var latestFails = false
  func failLatest() { latestFails = true }
+ func restoreLatest() { latestFails = false }
  func release() { held = false }
  func reset(fail: Bool) { held = true; failShelf = fail }
  func count() -> Int { reads }
@@ -73,6 +76,16 @@ enum PlexClient {
  static func catalogPage(source: Source, token: String, start: Int) async throws -> [PlexItem] { [] }
 }
 '''
+source += r'''
+struct MediaCard: Codable, Sendable {
+ let legacyPresentation: JellyfinItem
+ init(server: JellyfinItem) { legacyPresentation = server }
+ var id: String { legacyPresentation.id }
+ var name: String { legacyPresentation.name }
+}
+enum TMDBService { struct DetailArtwork: Codable, Sendable { var posterURL: URL?; var logoURL: URL? } }
+'''
+source += (root/'Sources/LucentApp/HomeStartupCache.swift').read_text()
 source += model
 source += r'''
 @main struct Checks {
@@ -87,7 +100,9 @@ source += r'''
   let library = LibraryStore(); let id = UUID()
   library.embySources = [.init(id:id,baseAddress:"https://one.invalid",userID:"one")]
   let catalog = NativeCatalog(id:"emby:\(id)",sourceID:id)
-  let model = NativeHomeModel()
+  let cacheDirectory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: cacheDirectory) }
+  let model = NativeHomeModel(startupCache: HomeStartupCache(directory: cacheDirectory))
   let first = Task { await model.load(catalog:catalog,library:library) }
   try await waitForRoots(model)
   precondition(model.shelves.contains { $0.id == "latest" && !$0.entries.isEmpty })
@@ -98,7 +113,7 @@ source += r'''
   precondition(model.shelves.first { $0.id == "good" }?.entries.count == 1)
   await Fixture.shared.reset(fail:false)
   let cancelled = Task { await model.load(catalog:catalog,library:library,force:true) }
-  try await waitForRoots(model); cancelled.cancel(); await cancelled.value
+  try await Task.sleep(for: .milliseconds(40)); cancelled.cancel(); await cancelled.value
   precondition(!model.loading && model.error == nil)
   await Fixture.shared.release()
   await model.load(catalog:catalog,library:library,force:true)
@@ -121,7 +136,21 @@ source += r'''
   await model.load(catalog:catalog,library:library,force:true)
   precondition(!model.loading && model.error != nil)
   precondition(model.shelves.contains { $0.id == "continue" && !$0.entries.isEmpty })
-  print("PASS: independent root failure, root-only recommendations, staged home publication, library navigation shelf, partial errors, cancellation/loading recovery and cache separation by account/language/address")
+  await Fixture.shared.restoreLatest(); await Fixture.shared.reset(fail:false)
+  let cache = HomeStartupCache(directory: cacheDirectory)
+  let source = library.embySources[0]
+  let context = HomeStartupCache.context(source:source,language:LocalizationPreferences.current.contentID + "|default")
+  let seed = MediaCard(server:.init(id:"seed",name:"Cached item"))
+  let view = MediaCard(server:.init(id:"good",name:"good",type:"CollectionFolder"))
+  await cache.write(id:id,value:.init(version:1,context:context,savedAt:Date(),views:[view],latest:[seed],continuing:[],continuingTotal:0,shelves:[],artworks:[:],selectedHeroID:nil))
+  let restored = NativeHomeModel(startupCache:cache)
+  let revalidating = Task { await restored.load(catalog:catalog,library:library) }
+  try await waitForRoots(restored)
+  precondition(restored.shelves.first { $0.id == "latest" }?.entries.first?.remote?.id == "seed")
+  await Fixture.shared.release(); await revalidating.value
+  precondition(restored.shelves.first { $0.id == "latest" }?.entries.first?.remote?.id == "new")
+  restored.clear(); precondition(restored.shelves.isEmpty && !restored.loading && restored.localHeroes.isEmpty)
+  print("PASS: independent root failure, root-only recommendations, staged home publication, library navigation shelf, partial errors, cancellation/loading recovery cache separation by account/language/address, disk startup revalidation and reset")
  }
 }
 '''

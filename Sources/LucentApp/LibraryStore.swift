@@ -1251,7 +1251,12 @@ final class LibraryStore: ObservableObject {
             source.serverKind = kind
             source.username = username
             source.usesTokenLogin = true
-            try KeychainPasswordStore.setEmbyToken(token, for: source.id)
+            do {
+                try KeychainPasswordStore.setEmbyToken(token, for: source.id)
+            } catch {
+                errorMessage = "\(kind.title) 已通过验证，但无法保存登录凭据。\(error.localizedDescription)"
+                return false
+            }
             embySources.append(source)
             save()
             return true

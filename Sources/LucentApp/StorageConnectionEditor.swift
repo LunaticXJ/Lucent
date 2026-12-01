@@ -93,11 +93,15 @@ struct StorageConnectionEditor: View {
         return value.url?.absoluteString
     }
     @ViewBuilder var body: some View {
+        #if os(macOS)
+        connectionForm
+        #else
         if embedded {
             editorPage
         } else {
             NavigationStack { editorPage }
         }
+        #endif
     }
 
     @ViewBuilder private var editorPage: some View {
@@ -120,7 +124,36 @@ struct StorageConnectionEditor: View {
         #endif
     }
 
-    private var connectionForm: some View {
+    @ViewBuilder private var connectionLayout: some View {
+        #if os(macOS)
+        MacConnectionSheet(title: LocalizedStringKey(title), cancel: close) {
+            Section {
+                TextField("名称", text: $name, prompt: Text("必填"))
+            }
+            Section("服务器地址") {
+                TextField("主机", text: $host, prompt: Text("127.0.0.1 / sample.com"))
+                if kind == .webDAV {
+                    TextField("路径", text: $path, prompt: Text("选填（默认 /）"))
+                    TextField("端口号", text: $port, prompt: Text(https ? "443" : "80"))
+                    Toggle("HTTPS", isOn: $https).toggleStyle(.switch)
+                } else {
+                    TextField("共享名称", text: $share, prompt: Text("必填，也可从下方选择"))
+                }
+            }
+            Section("登录信息") {
+                TextField("用户名", text: $username, prompt: Text("留空以访客身份登录"))
+                LabeledContent("密码") {
+                    LucentPasswordInput(text: $password, visible: $showPassword, placeholder: "选填").privacySensitive()
+                }
+                if kind == .smb { TextField("域名", text: $domain, prompt: Text("选填")) }
+            }
+            if kind == .smb { Section { shareDiscovery } }
+            Section { Toggle("允许云端同步", isOn: $syncAllowed).toggleStyle(.switch) }
+            if let error { Section { Text(error).foregroundStyle(.red) } }
+        } action: {
+            Button(existingID == nil ? "添加" : "保存", action: save).disabled(!valid)
+        }
+        #else
         ScrollView {
             VStack(alignment: .leading, spacing: connectionFieldSpacing) {
                 LucentFormField("名称") { TextField("必填",text:$name) }
@@ -145,32 +178,7 @@ struct StorageConnectionEditor: View {
                 } else {
                     LucentFormField("域名") { TextField("选填",text:$domain) }
                     LucentFormField("共享名称") { TextField("必填，也可从下方选择",text:$share) }
-                    VStack(alignment:.leading,spacing:9) {
-                        HStack {
-                            Text("可用的共享").font(.system(size:15,weight:.semibold)).foregroundStyle(.secondary)
-                            Spacer()
-                            Button { findShares() } label: {
-                                if checking { ProgressView().controlSize(.small) } else { Text("查找") }
-                            }.disabled(host.isEmpty || checking)
-                        }.padding(.horizontal,15)
-                        if !shares.isEmpty {
-                            VStack(spacing:0) {
-                                ForEach(shares,id:\.self) { value in
-                                    Button { share = value } label: {
-                                        HStack { Text(value); Spacer(); Image(systemName:share == value ? "checkmark" : "chevron.right") }
-                                            .padding(18).contentShape(Rectangle())
-                                    }.buttonStyle(.plain)
-                                }
-                            }.background(LucentUI.panel,in:RoundedRectangle(cornerRadius:24))
-                        }
-                        ForEach(discovery.hosts,id:\.self) { server in
-                            Button { host = server; findShares() } label: {
-                                HStack { Text(server); Spacer(); Image(systemName:"chevron.right").foregroundStyle(.secondary) }
-                                    .padding(18).frame(maxWidth:.infinity)
-                                    .background(LucentUI.panel,in:RoundedRectangle(cornerRadius:24))
-                            }.buttonStyle(.plain)
-                        }
-                    }
+                    shareDiscovery
                 }
                 if let error { Text(error).font(.footnote).foregroundStyle(.red).frame(maxWidth:.infinity,alignment:.leading) }
                 #if os(tvOS)
@@ -189,8 +197,42 @@ struct StorageConnectionEditor: View {
             .padding(.bottom, 32)
         }
         .background(LucentUI.page)
+        #endif
+    }
+
+    private var shareDiscovery: some View {
+        VStack(alignment:.leading,spacing:9) {
+            HStack {
+                Text("可用的共享").font(.system(size:15,weight:.semibold)).foregroundStyle(.secondary)
+                Spacer()
+                Button { findShares() } label: {
+                    if checking { ProgressView().controlSize(.small) } else { Text("查找") }
+                }.disabled(host.isEmpty || checking)
+            }.padding(.horizontal,15)
+            if !shares.isEmpty {
+                VStack(spacing:0) {
+                    ForEach(shares,id:\.self) { value in
+                        Button { share = value } label: {
+                            HStack { Text(value); Spacer(); Image(systemName:share == value ? "checkmark" : "chevron.right") }
+                                .padding(18).contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                    }
+                }.background(LucentUI.panel,in:RoundedRectangle(cornerRadius:24))
+            }
+            ForEach(discovery.hosts,id:\.self) { server in
+                Button { host = server; findShares() } label: {
+                    HStack { Text(server); Spacer(); Image(systemName:"chevron.right").foregroundStyle(.secondary) }
+                        .padding(18).frame(maxWidth:.infinity)
+                        .background(LucentUI.panel,in:RoundedRectangle(cornerRadius:24))
+                }.buttonStyle(.plain)
+            }
+        }
+    }
+
+    private var connectionForm: some View {
+        connectionLayout
         .lucentTextInput().autocorrectionDisabled()
-        #if !os(tvOS)
+        #if os(iOS)
         .navigationTitle(title).lucentNavigationTitleStyle()
         .toolbar {
             LucentEditorToolbar(actionTitle: existingID == nil ? "添加" : "保存", canSave: valid, close: close, save: save)

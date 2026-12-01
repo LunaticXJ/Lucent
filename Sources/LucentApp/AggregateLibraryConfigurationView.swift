@@ -1,0 +1,317 @@
+import SwiftUI
+
+/// Shared configuration flow: mobile and desktop operate on the same storage and file-source models.
+struct AggregateLibraryConfigurationView: View {
+    @EnvironmentObject private var library: LibraryStore
+    @Binding var showLibraryStorageManager: Bool
+    let addStorage: () -> Void
+    @Binding var libraryDisplayName: String
+    let editStorage: (UUID) -> Void
+    // Presentation is driven by plain Bool flags; the associated values are
+    // kept until the next presentation so the destination view stays intact
+    // during the pop animation (clearing them mid-pop flashes a blank page).
+    @State private var renamingConfigLibrary = false
+    @State private var configNameDraft = ""
+    @State private var browsingConfigSource: LibraryFileSource?
+    @State private var showConfigSourceBrowser = false
+    @State private var browsingConfigStorage: LibraryStorage?
+    @State private var showConfigStorageBrowser = false
+    @State private var renamingConfigStorage: LibraryStorage?
+    @State private var removingConfigStorage: LibraryStorage?
+    @State private var configStorageName = ""
+    @State private var renamingConfigSource: LibraryFileSource?
+    @State private var removingConfigSource: LibraryFileSource?
+    @State private var configSourceName = ""
+
+    private var displayLibraryName: String {
+        libraryDisplayName.isEmpty ? "我的媒体库" : libraryDisplayName
+    }
+    private var libraryMovieCount: Int {
+        library.localCatalogCards.filter { $0.identity?.seriesName == nil }.count
+    }
+    private var librarySeriesCount: Int {
+        library.localCatalogCards.filter { $0.identity?.seriesName != nil }.count
+    }
+    private var libraryBadgeIcon: some View {
+        RoundedRectangle(cornerRadius: 12)
+            .fill(LinearGradient(colors: [Color(red: 0.36, green: 0.56, blue: 1.00),
+                                          Color(red: 0.62, green: 0.40, blue: 0.98)],
+                                 startPoint: .topLeading, endPoint: .bottomTrailing))
+            .frame(width: 52, height: 52)
+            .overlay {
+                Image(systemName: "square.stack.3d.up.fill")
+                    .font(.system(size: 22, weight: .semibold))
+                    .foregroundStyle(.white)
+            }
+            .accessibilityHidden(true)
+    }
+    private var libraryConfigVideoCount: Int {
+        library.localLibraryItems.filter { $0.missingSince == nil }.count
+    }
+    private var libraryConfigUnmatchedCount: Int {
+        library.localLibraryItems.filter { $0.metadata == nil && $0.missingSince == nil }.count
+    }
+    private var libraryConfigScanning: Bool {
+        library.fileSourceIDs.contains(where: library.isScanningFileSource)
+    }
+    private func refreshConfigLibrary() {
+        for id in library.fileSourceIDs where library.isFileSourceIncluded(id) { library.refreshFileSource(id) }
+    }
+
+    #if os(macOS)
+    private var desktopConfiguration: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                libraryConfigInfoCard
+                desktopSection("存储") {
+                    if library.libraryStorages.isEmpty {
+                        configEmptyHint("尚未添加", icon: "externaldrive.badge.plus")
+                    } else {
+                        ForEach(library.libraryStorages) { storage in
+                            configStorageRow(storage)
+                            if storage.id != library.libraryStorages.last?.id { Divider() }
+                        }
+                    }
+                }
+                desktopSection("文件源") {
+                    if library.fileSources.isEmpty {
+                        configEmptyHint("尚未导入", icon: "folder.badge.plus")
+                    } else {
+                        ForEach(library.fileSources) { source in
+                            configFileSourceRow(source)
+                            if source.id != library.fileSources.last?.id { Divider() }
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(24)
+        }
+        .background(LucentUI.page)
+    }
+
+    private func desktopSection<Rows: View>(_ title: LocalizedStringKey,
+                                             @ViewBuilder rows: () -> Rows) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+            VStack(spacing: 0, content: rows)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 4)
+                .frame(maxWidth: .infinity)
+                .background(LucentUI.panel, in: RoundedRectangle(cornerRadius: LucentUI.sectionRadius))
+        }
+    }
+    #endif
+
+    var body: some View {
+        Group {
+        #if os(macOS)
+        desktopConfiguration
+        #else
+        Form {
+            Section {
+                libraryConfigInfoCard
+                    .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                    .listRowBackground(Color.clear)
+            }
+            Section {
+                if library.libraryStorages.isEmpty {
+                    configEmptyHint("尚未添加", icon: "externaldrive.badge.plus")
+                } else {
+                    ForEach(library.libraryStorages) { storage in configStorageRow(storage) }
+                }
+            } header: {
+                Text("存储")
+            }
+            Section {
+                if library.fileSources.isEmpty {
+                    configEmptyHint("尚未导入", icon: "folder.badge.plus")
+                } else {
+                    ForEach(library.fileSources) { source in configFileSourceRow(source) }
+                }
+            } header: {
+                Text("文件源")
+            }
+        }
+        .modifier(LucentSettingsPageStyle())
+        #endif
+        }
+        .lucentPageTitle("配置聚合媒体库").lucentNavigationTitleStyle()
+        .lucentSecondaryPage()
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Menu {
+                    Button("重命名", systemImage: "pencil") {
+                        configNameDraft = libraryDisplayName
+                        renamingConfigLibrary = true
+                    }
+                    Button("添加存储", systemImage: "externaldrive.badge.plus") {
+                        addStorage()
+                    }
+                    Button("导入文件源", systemImage: "folder.badge.plus") {
+                        showLibraryStorageManager = true
+                    }
+                } label: {
+                    Label("更多", systemImage: "ellipsis").labelStyle(.iconOnly)
+                }
+                .menuIndicator(.hidden)
+            }
+        }
+        .alert("修改媒体库名称", isPresented: $renamingConfigLibrary) {
+            TextField("名称", text: $configNameDraft)
+            Button("保存") { libraryDisplayName = configNameDraft.trimmingCharacters(in: .whitespaces) }
+            Button("取消", role: .cancel) { }
+        }
+        .navigationDestination(isPresented: $showLibraryStorageManager) {
+            StorageManagementView(add: {
+                addStorage()
+            }, edit: {
+                editStorage($0)
+            }, onBack: { withAnimation { showLibraryStorageManager = false } })
+                .environmentObject(library)
+                .lucentSecondaryPage()
+        }
+        .navigationDestination(isPresented: $showConfigSourceBrowser) {
+            if let source = browsingConfigSource {
+                StorageDirectoryBrowser(storageID: source.storageID,
+                    root: .init(identifier: source.directoryID, name: source.name, path: source.path, isDirectory: true))
+                    .environmentObject(library).lucentSecondaryPage()
+            }
+        }
+        .navigationDestination(isPresented: $showConfigStorageBrowser) {
+            if let storage = browsingConfigStorage {
+                StorageDirectoryBrowser(storageID: storage.id, root: .root, allowsSelection: false)
+                    .environmentObject(library).lucentSecondaryPage()
+            }
+        }
+        .alert("重命名存储", isPresented: Binding(get: { renamingConfigStorage != nil },
+                                                set: { if !$0 { renamingConfigStorage = nil } })) {
+            TextField("名称", text: $configStorageName)
+            Button("保存") {
+                if let storage = renamingConfigStorage { library.renameLibraryStorage(storage.id, name: configStorageName) }
+                renamingConfigStorage = nil
+            }
+            Button("取消", role: .cancel) { renamingConfigStorage = nil }
+        }
+        .confirmationDialog("移除存储？", isPresented: Binding(get: { removingConfigStorage != nil },
+                                                              set: { if !$0 { removingConfigStorage = nil } }),
+                            titleVisibility: .visible) {
+            Button("移除连接及其文件源", role: .destructive) {
+                if let storage = removingConfigStorage { library.removeLibraryStorage(storage.id) }
+                removingConfigStorage = nil
+            }
+        } message: {
+            Text("同时移除 \(library.fileSources.filter { $0.storageID == removingConfigStorage?.id }.count) 个文件源。原始文件、观看记录与下载保留。")
+        }
+        .alert("重命名文件源", isPresented: Binding(get: { renamingConfigSource != nil },
+                                                set: { if !$0 { renamingConfigSource = nil } })) {
+            TextField("名称", text: $configSourceName)
+            Button("保存") {
+                if let source = renamingConfigSource { library.renameFileSource(id: source.id, name: configSourceName) }
+                renamingConfigSource = nil
+            }
+            Button("取消", role: .cancel) { renamingConfigSource = nil }
+        }
+        .confirmationDialog("移除文件源？", isPresented: Binding(get: { removingConfigSource != nil },
+                                                              set: { if !$0 { removingConfigSource = nil } }),
+                            titleVisibility: .visible) {
+            Button("从聚合媒体库移除", role: .destructive) {
+                if let source = removingConfigSource { library.removeFileScope(source.id) }
+                removingConfigSource = nil
+            }
+        } message: { Text("保留存储连接、原始文件、观看记录和已下载内容。") }
+    }
+
+    private var libraryConfigInfoCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 14) {
+                libraryBadgeIcon
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(displayLibraryName).font(.headline).lineLimit(1)
+                    Text("电影 \(libraryMovieCount) · 剧集 \(librarySeriesCount) · 文件 \(libraryConfigVideoCount) · 待匹配 \(libraryConfigUnmatchedCount)")
+                        .font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+            }
+            if libraryConfigScanning { ProgressView("正在扫描文件源").font(.footnote) }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(LucentUI.panel, in: RoundedRectangle(cornerRadius: LucentUI.sectionRadius))
+        .contextMenu {
+            Button("刷新媒体库", systemImage: "arrow.clockwise") { refreshConfigLibrary() }
+                .disabled(libraryConfigScanning)
+            Button("重试待匹配", systemImage: "arrow.triangle.2.circlepath") { library.retryLocalLibraryProcessing() }
+        }
+    }
+
+    private func configEmptyHint(_ text: String, icon: String) -> some View {
+        Label(text, systemImage: icon)
+            .font(.subheadline).foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .center)
+            .padding(.vertical, 10)
+    }
+
+    private func configStorageRow(_ storage: LibraryStorage) -> some View {
+        // Same look and long-press menu as the storage management page.
+        Button { browsingConfigStorage = storage; showConfigStorageBrowser = true } label: {
+            HStack(spacing: 14) {
+                Image(systemName: storage.icon).font(.title2).frame(width: 34)
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(storage.name).font(.headline).foregroundStyle(.primary)
+                    Text(storage.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Text("\(library.fileSources.filter { $0.storageID == storage.id }.count) 个文件源 · \(library.storageConnectionStates[storage.id] ?? "未检查")")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+            }
+            .padding(.vertical, 7)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button("浏览与导入", systemImage: "folder") { browsingConfigStorage = storage; showConfigStorageBrowser = true }
+            Button("重命名", systemImage: "pencil") { configStorageName = storage.name; renamingConfigStorage = storage }
+            Button("移除存储", systemImage: "trash", role: .destructive) { removingConfigStorage = storage }
+        }
+    }
+
+    private func configFileSourceRow(_ source: LibraryFileSource) -> some View {
+        let storage = library.libraryStorages.first { $0.id == source.storageID }
+        let contents = library.localLibraryItems.filter { source.itemIDs.contains($0.id) && $0.missingSince == nil }
+        return HStack(spacing: 12) {
+            Button { browsingConfigSource = source; showConfigSourceBrowser = true } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "folder").font(.title2).frame(width: 28).foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(source.name).font(.subheadline.weight(.semibold)).lineLimit(1)
+                        Text("\(storage?.name ?? "存储已移除") / \(source.path.isEmpty ? "根目录" : source.path)")
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                        Text(source.needsConfirmation ? "旧配置待确认" : "\(contents.count) 个视频")
+                            .font(.caption2)
+                            .foregroundStyle(source.needsConfirmation ? Color.orange : Color.secondary)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.primary)
+            Toggle("启用\(source.name)", isOn: Binding(get: { library.isFileSourceIncluded(source.id) },
+                set: { library.setFileSourceIncluded($0, id: source.id) })).labelsHidden()
+        }
+        .padding(.vertical, 6)
+        .contentShape(Rectangle())
+        .contextMenu {
+            Button("浏览目录", systemImage: "folder") { browsingConfigSource = source; showConfigSourceBrowser = true }
+            Button("重新扫描", systemImage: "arrow.clockwise") { library.scanFileScope(source.id) }
+                .disabled(!source.enabled || source.needsConfirmation)
+            if library.isScanningFileSource(source.id) {
+                Button("停止扫描", systemImage: "stop") { library.stopFileScopeScan(source.id) }
+            }
+            Button("重命名", systemImage: "pencil") { configSourceName = source.name; renamingConfigSource = source }
+            Button("移除文件源", systemImage: "trash", role: .destructive) { removingConfigSource = source }
+        }
+    }
+}

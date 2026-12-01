@@ -424,15 +424,32 @@ struct LucentPasswordInput: View {
     @Binding var visible: Bool
     let placeholder: String
     var body: some View {
-        HStack {
+        HStack(spacing: 8) {
             Group {
-                if visible { TextField(LocalizedStringKey(placeholder), text: $text) }
-                else { SecureField(LocalizedStringKey(placeholder), text: $text) }
-            }.textContentType(.password).lucentTextInput().autocorrectionDisabled()
+                if visible {
+                    TextField("密码", text: $text, prompt: Text(LocalizedStringKey(placeholder)))
+                } else {
+                    SecureField("密码", text: $text, prompt: Text(LocalizedStringKey(placeholder)))
+                }
+            }
+            .labelsHidden()
+            .textContentType(.password)
+            .lucentTextInput()
+            .autocorrectionDisabled()
+            #if os(macOS)
+            .multilineTextAlignment(.trailing)
+            #endif
             Button { visible.toggle() } label: {
-                Image(systemName: visible ? "eye.slash" : "eye").foregroundStyle(.secondary)
+                Image(systemName: visible ? "eye.slash" : "eye")
+                    .foregroundStyle(.secondary)
+                    #if os(macOS)
+                    .frame(width: 24, height: 24)
+                    #else
                     .frame(minWidth: LucentUI.controlSize, minHeight: LucentUI.controlSize)
-            }.buttonStyle(.plain).accessibilityLabel(visible ? "隐藏密码" : "显示密码")
+                    #endif
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(visible ? "隐藏密码" : "显示密码")
         }
     }
 }
@@ -884,3 +901,70 @@ struct LucentSourceLabel: View {
         }
     }
 }
+
+#if os(macOS)
+/// Shared layout for connection sheets with actions outside the scrolling form.
+struct MacConnectionSheet<Fields: View, Action: View>: View {
+    let title: LocalizedStringKey
+    var cancelTitle: LocalizedStringKey = "取消"
+    var cancelDisabled = false
+    let cancel: () -> Void
+    @ViewBuilder let fields: () -> Fields
+    @ViewBuilder let action: () -> Action
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Text(title)
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 24)
+                .padding(.vertical, 17)
+            Divider()
+            Form { fields() }
+                .formStyle(.grouped)
+                .frame(maxHeight: .infinity)
+            Divider()
+            HStack(spacing: 12) {
+                Spacer()
+                Button(cancelTitle, action: cancel)
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(cancelDisabled)
+                action().buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+            }
+            .buttonStyle(.bordered)
+            .padding(.horizontal, 24)
+            .padding(.vertical, 14)
+        }
+        .frame(width: 560, height: 580)
+    }
+}
+#endif
+
+#if os(iOS) || os(macOS)
+struct EmptyAggregateHome: View {
+    let configure: () -> Void
+    let addServer: () -> Void
+
+    var body: some View {
+        VStack(spacing: 20) {
+            Image(systemName: LucentUI.aggregateLibrarySymbol)
+                .font(.system(size: 64, weight: .light))
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            Text("首页暂无内容").font(.title3.weight(.semibold))
+            Text("配置媒体库或添加影视服务器，即可在首页浏览电影和剧集。")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            VStack(spacing: 12) {
+                Button("配置媒体库", action: configure).buttonStyle(.borderedProminent)
+                Button("添加影视服务器", action: addServer).buttonStyle(.bordered)
+            }
+        }
+        .multilineTextAlignment(.center)
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(LucentUI.page.ignoresSafeArea())
+    }
+}
+#endif

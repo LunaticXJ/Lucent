@@ -63,12 +63,19 @@ struct LucentApp: App {
             }
             .modifier(AppAppearance())
         }
+        #if os(macOS)
+        .defaultSize(width: 1200, height: 820)
+        .commands { SidebarCommands(); MacLibraryCommands() }
+        #endif
     }
 
     private var libraryRoot: some View {
         LibraryView()
             .environmentObject(library)
             .modifier(LocalizationEnvironment())
+            #if os(macOS)
+            .onAppear { AppIconChoice.restoreDockIcon() }
+            #endif
             #if os(iOS)
             .modifier(LaunchArtworkHandoff())
             #endif

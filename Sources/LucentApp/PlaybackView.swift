@@ -254,6 +254,9 @@ struct PlaybackView: View {
     #endif
     @State private var nextPromptDismissed = false
     @AppStorage("lucent.player.nextEpisodePrompt") private var nextEpisodePrompt = true
+    #if os(macOS)
+    @FocusState private var macPlaybackFocused: Bool
+    #endif
     @StateObject private var playerWindow = PlayerWindowController()
     @StateObject private var danmaku = DanmakuModel()
     @AppStorage(CustomDanmakuServers.key) private var danmakuServersData = Data()
@@ -722,10 +725,13 @@ struct PlaybackView: View {
         }
         #endif
         #if os(macOS)
+        .focusable().focusEffectDisabled().focused($macPlaybackFocused)
+        .onAppear { macPlaybackFocused = true }
+        .onChange(of: secondaryPanel) { _, panel in if panel == nil { macPlaybackFocused = true } }
         .onKeyPress(.escape) { if secondaryPanel != nil { closePanel() } else { exitPlayback() }; return .handled }
-        .onKeyPress(.space) { session.togglePlayback(); return .handled }
-        .onKeyPress(.leftArrow) { session.skip(by: -seekInterval); return .handled }
-        .onKeyPress(.rightArrow) { session.skip(by: seekInterval); return .handled }
+        .onKeyPress(.space) { guard secondaryPanel == nil else { return .ignored }; session.togglePlayback(); return .handled }
+        .onKeyPress(.leftArrow) { guard secondaryPanel == nil else { return .ignored }; session.skip(by: -seekInterval); return .handled }
+        .onKeyPress(.rightArrow) { guard secondaryPanel == nil else { return .ignored }; session.skip(by: seekInterval); return .handled }
         #endif
         .onChange(of: session.didFinish) { _, finished in
             if finished, nextItem != nil { onContinue?() }

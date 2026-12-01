@@ -188,7 +188,9 @@ enum KeychainPasswordStore {
         guard update == errSecItemNotFound else { throw KeychainError.status(update) }
         var attributes = query
         attributes[kSecValueData as String] = data
+        #if !os(macOS)
         attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        #endif
         let status = SecItemAdd(attributes as CFDictionary, nil)
         #if (os(iOS) || os(tvOS)) && targetEnvironment(simulator) && DEBUG
         if status == errSecMissingEntitlement {

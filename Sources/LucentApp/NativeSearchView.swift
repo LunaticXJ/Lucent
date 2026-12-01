@@ -1,106 +1,54 @@
 #if !os(iOS)
 import SwiftUI
 
-struct NativeSearchView: View {
-    @EnvironmentObject private var library: LibraryStore
-    @State private var query = ""
-    @State private var submitted = ""
-    @State private var scope = 1
-    @State private var results: [NativeShelf] = []
-    @State private var busy = false
-    @State private var errors: [String] = []
-    @State private var searchTask: Task<Void, Never>?
-    @State private var generation = UUID()
-    @AppStorage("lucent.search.history") private var historyData = Data()
-    @State private var recommendationBatch = 0
-    @StateObject private var recommendationModel = NativeHomeModel()
-    private var history: [String] { (try? JSONDecoder().decode([String].self, from: historyData)) ?? [] }
-    private var visible: [NativeShelf] { results.filter { scope == 0 ? $0.id == "library" : $0.id != "library" } }
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                HStack(spacing: 16) {
-                    searchField
-                    #if os(macOS)
-                    searchButton
-                    #endif
-                }
-                #if os(tvOS)
-                .frame(maxWidth: 780)
-                .frame(maxWidth: .infinity)
-                .focusSection()
-                #else
-                .padding(18)
-                .background(LucentUI.panel, in: RoundedRectangle(cornerRadius: 18))
-                #endif
-                if busy { LucentLoadingView(title: "正在搜索") }
-                if !submitted.isEmpty {
-                    Picker("搜索范围", selection: $scope) { Text("聚合媒体库").tag(0); Text("影视服务器").tag(1) }.pickerStyle(.segmented)
-                    ForEach(visible) { shelf in
-                        NavigationLink { NativeShelfGrid(shelf: shelf) } label: {
-                            HStack { Text(shelf.title).font(.title2.bold()); Spacer(); Text("\(shelf.entries.count)"); Image(systemName: "chevron.right") }
-                        }
-                        NativeSearchShelf(entries: shelf.entries)
-                    }
-                }
-                ForEach(errors, id: \.self) { Text($0).font(.callout).foregroundStyle(.secondary) }
-                if !busy && visible.isEmpty {
-                    if !submitted.isEmpty { Text("未找到匹配的电影或剧集").foregroundStyle(.secondary) }
-                    if !history.isEmpty {
-                        HStack { Text("历史搜索").font(.title2.bold()); Spacer(); Button("清空") { historyData = Data() } }
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 150))]) {
-                            ForEach(history, id: \.self) { value in Button(value) { query = value; search() }.buttonStyle(.bordered) }
-                        }
-                    }
-                    HStack { Text("推荐观看").font(.title2.bold()); Spacer(); Button("换一批") { recommendationBatch += 1 } }
-                    NativeSearchShelf(entries: recommendations)
-                }
-            }.padding(NativeLayout.pageInset)
-        }.background(LucentUI.page)
-            #if os(tvOS)
-            .toolbar(.hidden, for: .navigationBar)
-            #else
-            .lucentPageTitle(submitted.isEmpty ? "搜索" : "搜索：\(submitted)")
-            #endif
-            .task {
-                if submitted.isEmpty {
-                    scope = NativeCatalog.all(in: library).contains(where: { $0.id != "library" }) ? 1 : 0
-                }
-                guard recommendationModel.shelves.isEmpty, library.localCatalogCards.isEmpty,
-                      let server = NativeCatalog.all(in: library).first(where: { $0.id != "library" }) else { return }
-                await recommendationModel.load(catalog: server, library: library, rootOnly: true)
-            }
-            .onDisappear { searchTask?.cancel(); generation = UUID(); busy = false }
+/// Search state belongs to the shell, rather than to a transient sidebar destination.
+@MainActor final class NativeSearchModel: ObservableObject {
+    @Published var query = ""
+    @Published var submitted = ""
+    @Published var scope = 1
+    @Published var results: [NativeShelf] = []
+    @Published var busy = false
+    @Published var errors: [String] = []
+    @Published var recommendationBatch = 0
+    @Published var focusRequest = UUID()
+    @Published var history: [String] = [] {
+        didSet { if let data = try? JSONEncoder().encode(history) { UserDefaults.standard.set(String(decoding: data, as: UTF8.self), forKey: "lucent.search.history") } }
     }
-    private var searchField: some View {
-        TextField("搜索电影或剧集", text: $query).submitLabel(.search).onSubmit(search)
+    let recommendationModel = NativeHomeModel()
+    private var searchTask: Task<Void, Never>?
+    private var generation = UUID()
+    private var context: String?
+    init() {
+        history = (UserDefaults.standard.string(forKey: "lucent.search.history").map { Data($0.utf8) }
+            ?? UserDefaults.standard.data(forKey: "lucent.search.history"))
+            .flatMap { try? JSONDecoder().decode([String].self, from: $0) } ?? []
     }
-
-    private var searchButton: some View {
-        Button("搜索", systemImage: "magnifyingglass", action: search)
-            .disabled(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    static func contextKey(in library: LibraryStore) -> String {
+        let servers = library.embySources.map { "emby|\($0.id)|\($0.baseAddress)|\($0.userID)" }
+            + library.jellyfinSources.map { "jellyfin|\($0.id)|\($0.baseAddress)|\($0.userID)" }
+            + library.plexSources.map { "plex|\($0.id)|\($0.baseAddress)" }
+        return ([library.activeProfile?.id.uuidString ?? "default", LocalizationPreferences.current.contentID] + servers).joined(separator: ";")
     }
-
-    private var recommendations: [NativeMediaEntry] {
-        let visible = Set(library.visibleItems.map(\.id))
-        let values = library.localCatalogCards.filter { visible.contains($0.id) }.sorted { $0.addedAt > $1.addedAt }
-        guard !values.isEmpty else {
-            let remote = recommendationModel.shelves.filter { !$0.landscape }.flatMap(\.entries)
-            guard !remote.isEmpty else { return [] }
-            let start = (recommendationBatch * 10) % remote.count
-            return (0..<min(10, remote.count)).map { remote[(start + $0) % remote.count] }
-        }
-        let catalog = NativeCatalog(id: "library", name: "聚合媒体库", asset: nil)
-        let start = (recommendationBatch * 10) % values.count
-        return (0..<min(10, values.count)).map { .init(catalog: catalog, remote: nil, plex: nil, local: values[(start + $0) % values.count]) }
+    func prepare(in library: LibraryStore) {
+        let key = Self.contextKey(in: library)
+        guard context != key else { return }
+        cancel(); context = key
+        submitted = ""; query = ""; results = []; errors = []
+        scope = NativeCatalog.all(in: library).contains(where: { $0.id != "library" }) ? 1 : 0
+        recommendationModel.clear()
     }
-    private func search() {
+    func cancel() {
+        searchTask?.cancel(); searchTask = nil; generation = UUID(); busy = false
+    }
+    func search(in library: LibraryStore) {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        prepare(in: library)
+        query = term
         guard !term.isEmpty else { return }
         searchTask?.cancel(); let request = UUID(); generation = request
         submitted = term; busy = true; results = []; errors = []
         var terms = history.filter { $0 != term }; terms.insert(term, at: 0)
-        historyData = (try? JSONEncoder().encode(Array(terms.prefix(20)))) ?? Data()
+        history = Array(terms.prefix(20))
         searchTask = Task { @MainActor in
             defer { if generation == request { busy = false } }
             let catalogs = NativeCatalog.all(in: library)
@@ -141,6 +89,184 @@ struct NativeSearchView: View {
     }
 }
 
+#if os(macOS)
+struct MacSidebarSearchField: View {
+    @EnvironmentObject private var library: LibraryStore
+    @ObservedObject var model: NativeSearchModel
+    @FocusState private var focused: Bool
+    let showSearch: () -> Void
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+            TextField("搜索影片和剧集", text: $model.query)
+                .textFieldStyle(.plain)
+                .focused($focused)
+                .onSubmit {
+                    showSearch()
+                    model.search(in: library)
+                }
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+        .onChange(of: focused) { _, active in
+            if active {
+                model.prepare(in: library)
+                showSearch()
+            }
+        }
+        .onChange(of: model.focusRequest) { _, _ in focused = true }
+    }
+}
+#endif
+
+struct NativeSearchView: View {
+    @Environment(\.contentLocalizationID) private var contentLocalizationID
+    @EnvironmentObject private var library: LibraryStore
+    @ObservedObject var model: NativeSearchModel
+    @FocusState private var searchFocused: Bool
+    @ObservedObject private var recommendationModel: NativeHomeModel
+    init(model: NativeSearchModel) {
+        self.model = model
+        recommendationModel = model.recommendationModel
+    }
+    private var visible: [NativeShelf] {
+        #if os(macOS)
+        model.results
+        #else
+        model.results.filter { model.scope == 0 ? $0.id == "library" : $0.id != "library" }
+        #endif
+    }
+
+    private var hasResults: Bool { model.results.contains { !$0.entries.isEmpty } }
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                #if os(tvOS)
+                searchField
+                    .frame(maxWidth: 780)
+                    .frame(maxWidth: .infinity)
+                    .focusSection()
+                #endif
+                #if os(macOS)
+                searchHistory
+                #endif
+                if model.busy { LucentLoadingView(title: "正在搜索") }
+                if !model.submitted.isEmpty && hasResults {
+                    #if os(tvOS)
+                    Picker("搜索范围", selection: $model.scope) {
+                        Text("聚合媒体库").tag(0)
+                        Text("影视服务器").tag(1)
+                    }.pickerStyle(.segmented)
+                    #endif
+                    ForEach(visible) { shelf in
+                        NavigationLink { NativeShelfGrid(shelf: shelf) } label: {
+                            HStack {
+                                LucentSourceLabel(title: shelf.title, asset: shelf.entries.first?.catalog.asset)
+                                    .font(.title2.bold())
+                                Spacer()
+                                Text("\(shelf.entries.count)")
+                                Image(systemName: "chevron.right")
+                            }
+                        }
+                        NativeSearchShelf(entries: shelf.entries)
+                    }
+                }
+                ForEach(model.errors, id: \.self) { Text($0).font(.callout).foregroundStyle(.secondary) }
+                if !model.busy && visible.isEmpty {
+                    if !model.submitted.isEmpty { Text("未找到匹配的电影或剧集").foregroundStyle(.secondary) }
+                    #if os(tvOS)
+                    searchHistory
+                    #endif
+                    let entries = recommendations
+                    if !entries.isEmpty {
+                        HStack {
+                            Text("推荐观看").font(.title2.bold())
+                            Spacer()
+                            Button("换一批") { model.recommendationBatch += 1 }
+                                .disabled(recommendationCount <= 10)
+                        }
+                        NativeSearchShelf(entries: entries)
+                    } else if recommendationModel.loading {
+                        LucentLoadingView(title: "正在读取内容")
+                    } else if model.submitted.isEmpty {
+                        Label("搜索聚合媒体库和影音服务器内容", systemImage: "magnifyingglass")
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, minHeight: 160)
+                    }
+                }
+            }.padding(NativeLayout.pageInset)
+        }.background(LucentUI.page)
+            #if os(tvOS)
+            .toolbar(.hidden, for: .navigationBar)
+            #else
+            .lucentPageTitle(model.submitted.isEmpty ? "搜索" : "搜索：\(model.submitted)")
+            #endif
+            .task(id: NativeSearchModel.contextKey(in: library) + "|" + contentLocalizationID) {
+                model.prepare(in: library)
+                if model.submitted.isEmpty {
+                    model.scope = NativeCatalog.all(in: library).contains(where: { $0.id != "library" }) ? 1 : 0
+                }
+                guard recommendationEntries.isEmpty else { return }
+                for server in NativeCatalog.all(in: library) where server.id != "library" {
+                    guard !Task.isCancelled else { return }
+                    await recommendationModel.load(catalog: server, library: library, rootOnly: false)
+                    if !recommendationEntries.isEmpty { break }
+                }
+            }
+            .onDisappear { model.cancel() }
+    }
+    @ViewBuilder private var searchHistory: some View {
+        if !model.history.isEmpty {
+            HStack {
+                Text("历史搜索").font(.title2.bold())
+                Spacer()
+                Button("清空") { model.history = [] }
+            }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150))]) {
+                ForEach(model.history, id: \.self) { value in
+                    Button(value) {
+                        model.query = value
+                        search()
+                    }.buttonStyle(.bordered)
+                }
+            }
+        }
+    }
+
+    private var searchField: some View {
+        TextField("搜索电影或剧集", text: $model.query).submitLabel(.search).onSubmit(search)
+            .focused($searchFocused)
+            .task(id: model.focusRequest) { searchFocused = true }
+    }
+
+    private var recommendationEntries: [NativeMediaEntry] {
+        let visible = Set(library.visibleItems.map(\.id))
+        let values = library.localCatalogCards.filter { visible.contains($0.id) && $0.missingSince == nil }
+            .sorted { $0.addedAt > $1.addedAt }
+        if !values.isEmpty {
+            let catalog = NativeCatalog(id: "library", name: "聚合媒体库", asset: nil)
+            return values.map { .init(catalog: catalog, remote: nil, plex: nil, local: $0) }
+        }
+        var seen = Set<String>()
+        return recommendationModel.shelves.filter { !$0.landscape }.flatMap(\.entries).filter { entry in
+            let playableTitle = ["Movie", "Series"].contains(entry.remote?.type ?? "")
+                || ["movie", "show"].contains(entry.plex?.type ?? "")
+            return playableTitle && seen.insert(entry.id).inserted
+        }
+    }
+
+    private var recommendationCount: Int { recommendationEntries.count }
+
+    private var recommendations: [NativeMediaEntry] {
+        let entries = recommendationEntries
+        guard !entries.isEmpty else { return [] }
+        let start = (model.recommendationBatch * 10) % entries.count
+        return (0..<min(10, entries.count)).map { entries[(start + $0) % entries.count] }
+    }
+    private func search() { model.search(in: library) }
+}
 private enum NativeSearchRequest: Sendable {
     case emby(NativeCatalog, EmbySource, String)
     case jellyfin(NativeCatalog, JellyfinSource, String)

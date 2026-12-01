@@ -67,7 +67,11 @@ enum NativeAppPage: String, CaseIterable, Identifiable {
 
 struct NativeAppShell<Home: View, Sources: View, Search: View, Settings: View>: View {
     @Binding var page: NativeAppPage
+    let searchModel: NativeSearchModel
     let refreshCatalog: (NativeCatalog) -> Void
+    #if os(macOS)
+    @State private var showsPreferences = false
+    #endif
     #if os(tvOS)
     @EnvironmentObject private var library: LibraryStore
     @AppStorage("lucent.home.selectedCatalog") private var selectedCatalog = "auto"
@@ -89,17 +93,40 @@ struct NativeAppShell<Home: View, Sources: View, Search: View, Settings: View>: 
     var body: some View {
         #if os(macOS)
         NavigationSplitView {
-            List(NativeAppPage.allCases, selection: $page) { value in
+            List([NativeAppPage.home, .sources], selection: Binding<NativeAppPage?>(
+                get: { page == .home || page == .sources ? page : nil },
+                set: { if let destination = $0 { page = destination } }
+            )) { value in
                 Label(LocalizedStringKey(value.title), systemImage: value.symbol).tag(value)
-            }.lucentPageTitle("Lucent").navigationSplitViewColumnWidth(min: 180, ideal: 220)
+            }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                MacSidebarSearchField(model: searchModel) { page = .search }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+            }
+            .safeAreaInset(edge: .bottom) {
+                Button { showsPreferences = true } label: {
+                    Label("设置", systemImage: "gearshape")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                }.buttonStyle(.plain).padding(14)
+            }
+            .lucentPageTitle("Lucent").navigationSplitViewColumnWidth(min: 180, ideal: 220)
         } detail: {
             switch page {
             case .home: NavigationStack { home() }
             case .sources: sources()
             case .search: NavigationStack { search() }
-            case .settings: NavigationStack { settings() }
+            case .settings: NavigationStack { home() }
             }
         }.frame(minWidth: 900, minHeight: 640)
+        .onChange(of: page) { previous, current in
+            if current == .settings {
+                page = previous == .settings ? .home : previous
+                showsPreferences = true
+            }
+        }
+        .sheet(isPresented: $showsPreferences) { settings() }
         #else
         TabView(selection: $page) {
             NavigationStack {
@@ -775,7 +802,7 @@ struct NativeCatalog: Identifiable, Hashable, Sendable {
     let asset: String?
     var sourceID: UUID? { id.split(separator: ":").last.flatMap { UUID(uuidString: String($0)) } }
     @MainActor static func all(in library: LibraryStore) -> [Self] {
-        [.init(id: "library", name: "聚合媒体库", asset: nil)] +
+        [.init(id: "library", name: UserDefaults.standard.string(forKey: "lucent.library.displayName").flatMap { $0.isEmpty ? nil : $0 } ?? "聚合媒体库", asset: nil)] +
         library.embySources.map { .init(id: "emby:\($0.id)", name: $0.name, asset: $0.kind.assetName) } +
         library.jellyfinSources.map { .init(id: "jellyfin:\($0.id)", name: $0.name, asset: "JellyfinBrand") } +
         library.plexSources.map { .init(id: "plex:\($0.id)", name: $0.name, asset: "PlexBrand") }
@@ -901,6 +928,23 @@ struct NativeMediaCard: View {
                 LucentPosterCaption(title: entry.title, subtitle: showsProgress && landscape && !entry.isMovie ? nil : entry.yearText, lines: 1)
             }
         }.contentShape(Rectangle())
+        .contextMenu {
+            if entry.local != nil || ["Movie", "Series", "Episode", "Video"].contains(entry.remote?.type ?? "") || entry.plex?.type == "movie" {
+                Button("切换观看状态", systemImage: "checkmark.circle") {
+                    guard let item = entry.open(in: library) else { return }
+                    if item.watched { library.markUnwatched(id: item.id) } else { library.markWatched(id: item.id) }
+                }
+                Button("切换收藏状态", systemImage: "heart") {
+                    if let item = entry.open(in: library) { library.toggleFavorite(id: item.id) }
+                }
+                if entry.isMovie || entry.local != nil {
+                    Button("下载", systemImage: "arrow.down.circle") {
+                        guard let item = entry.open(in: library) else { return }
+                        Task { await library.download(id: item.id) }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -924,11 +968,39 @@ struct NativeShelf: Identifiable, Hashable, Sendable {
     @Published var shelfErrors: [String: String] = [:]
     private struct Snapshot { let date: Date; let shelves: [NativeShelf]; let errors: [String: String]; let rootError: String? }
     private var snapshots: [String: Snapshot] = [:]
+    private let startupCache: HomeStartupCache
+    init(startupCache: HomeStartupCache = .shared) { self.startupCache = startupCache }
+    private var heroArtworks: [String: TMDBService.DetailArtwork] = [:]
+    func cachedHeroArtwork(_ key: String) -> TMDBService.DetailArtwork? { heroArtworks[key] }
+    func storeHeroArtwork(_ value: TMDBService.DetailArtwork, for key: String) {
+        if heroArtworks.count >= 64, let old = heroArtworks.keys.first { heroArtworks[old] = nil }
+        heroArtworks[key] = value
+    }
+    @Published private(set) var localHeroes: [NativeMediaEntry] = []
+    private var localHeroContext = ""
+    private var localHeroDate = Date.distantPast
+    func clear() {
+        generation = UUID(); displayedContext = nil; snapshots = [:]
+        shelves = []; localShelves = []; localProfileID = nil; localHeroes = []
+        loading = false; error = nil; shelfErrors = [:]
+    }
+    func updateLocalHeroes(_ candidates: [NativeMediaEntry], context: String) {
+        let available = Dictionary(candidates.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        let preserve = localHeroContext == context && Date().timeIntervalSince(localHeroDate) < 86_400
+        let kept = preserve ? localHeroes.compactMap { available[$0.id] } : []
+        localHeroes = kept + candidates.filter { candidate in !kept.contains { $0.id == candidate.id } }.shuffled().prefix(max(0, 8 - kept.count))
+        if !preserve { localHeroDate = Date() }
+        localHeroContext = context
+    }
     private enum RootResult: Sendable {
         case latest([JellyfinItem]), resume([JellyfinItem]), libraries([JellyfinItem]), failure(String?)
     }
     private var generation = UUID()
     private var displayedContext: String?
+
+    private func startupContext(source: EmbySource, library: LibraryStore) -> String {
+        HomeStartupCache.context(source: source, language: LocalizationPreferences.current.contentID + "|" + (library.activeProfile?.id.uuidString ?? "default"))
+    }
 
     func isDisplaying(catalog: NativeCatalog, library: LibraryStore) -> Bool {
         displayedContext == contextKey(catalog, library)
@@ -940,30 +1012,45 @@ struct NativeShelf: Identifiable, Hashable, Sendable {
         else if let source = library.jellyfinSources.first(where: { $0.id == id }) { connection = source.baseAddress + "|" + source.userID }
         else if let source = library.plexSources.first(where: { $0.id == id }) { connection = source.baseAddress }
         else { connection = "" }
-        return catalog.id + "|" + connection + "|" + (library.activeProfile?.id.uuidString ?? "default") + "|" + LocalizationPreferences.current.contentLanguage
+        return catalog.id + "|" + connection + "|" + (library.activeProfile?.id.uuidString ?? "default") + "|" + LocalizationPreferences.current.contentID
     }
     func load(catalog: NativeCatalog, library: LibraryStore, force: Bool = false, rootOnly: Bool = false) async {
         let request = UUID(); generation = request
         error = nil; shelfErrors = [:]
         guard catalog.id != "library" else { displayedContext = nil; shelves = []; loading = false; return }
         let cacheKey = contextKey(catalog, library)
-        #if os(tvOS)
+        loading = true
+        defer { if generation == request { loading = false } }
+        var restoredFromDisk = false
+        if !force, !rootOnly, snapshots[cacheKey] == nil,
+           let id = catalog.sourceID, let source = library.embySources.first(where: { $0.id == id }) {
+            let context = startupContext(source: source, library: library)
+            if let seed = await startupCache.read(id: id, context: context) {
+                guard generation == request, !Task.isCancelled else { return }
+                func entries(_ values: [MediaCard]) -> [NativeMediaEntry] {
+                    values.map { .init(catalog: catalog, remote: $0.legacyPresentation, plex: nil, local: nil) }
+                }
+                let roots: [NativeShelf] = [
+                    .init(id: "continue", title: "继续观看", entries: entries(seed.continuing), landscape: true),
+                    .init(id: "latest", title: "最近入库", entries: entries(seed.latest)),
+                    .init(id: "libraries", title: "我的媒体", entries: entries(seed.views), landscape: true)
+                ]
+                let categories = seed.shelves.map {
+                    NativeShelf(id: $0.view.id, title: $0.view.name, entries: entries($0.items), parentID: $0.view.id)
+                }
+                snapshots[cacheKey] = .init(date: seed.savedAt, shelves: (roots + categories).filter { !$0.entries.isEmpty }, errors: [:], rootError: nil)
+                for (key, artwork) in seed.artworks { heroArtworks[catalog.id + ":" + key + "|" + LocalizationPreferences.current.contentID] = artwork }
+                restoredFromDisk = true
+            }
+            guard generation == request, !Task.isCancelled else { return }
+        }
         let keepsExistingContent = displayedContext == cacheKey && !shelves.isEmpty
-        #else
-        let keepsExistingContent = false
-        #endif
         displayedContext = cacheKey
         if !force, let saved = snapshots[cacheKey], Date().timeIntervalSince(saved.date) < 86_400 {
             shelves = saved.shelves; shelfErrors = saved.errors; error = saved.rootError
-            if saved.rootError == nil && saved.errors.isEmpty && Date().timeIntervalSince(saved.date) < 60 { loading = false; return }
+            if !restoredFromDisk && saved.rootError == nil && saved.errors.isEmpty && Date().timeIntervalSince(saved.date) < 60 { loading = false; return }
         } else if !keepsExistingContent { shelves = [] }
-        #if os(tvOS)
         let publishIncrementally = shelves.isEmpty
-        #else
-        let publishIncrementally = true
-        #endif
-        loading = true
-        defer { if generation == request { loading = false } }
         do {
             var result: [NativeShelf] = []
             if let id = catalog.sourceID, let source = library.embySources.first(where: { $0.id == id }) {
@@ -997,9 +1084,7 @@ struct NativeShelf: Identifiable, Hashable, Sendable {
                             .init(id: "latest", title: "最近入库", entries: new.filter { $0.type != "Episode" }.map { .init(catalog: catalog, remote: $0, plex: nil, local: nil) }),
                             .init(id: "libraries", title: "我的媒体", entries: libraries.map { .init(catalog: catalog, remote: $0, plex: nil, local: nil) }, landscape: true)
                         ]
-                        #if os(macOS)
-                        shelves = result.filter { !$0.entries.isEmpty }
-                        #endif
+                        if publishIncrementally { shelves = result.filter { !$0.entries.isEmpty } }
                     }
                 }
                 try Task.checkCancellation()
@@ -1063,6 +1148,22 @@ struct NativeShelf: Identifiable, Hashable, Sendable {
             snapshots = snapshots.filter { key, value in Date().timeIntervalSince(value.date) < 86_400 && active.contains(String(key.split(separator: "|").first ?? "")) }
             if snapshots.count >= 8, let oldest = snapshots.min(by: { $0.value.date < $1.value.date })?.key { snapshots[oldest] = nil }
             snapshots[cacheKey] = .init(date: Date(), shelves: shelves, errors: shelfErrors, rootError: error)
+            if !rootOnly, error == nil, let id = catalog.sourceID,
+               let source = library.embySources.first(where: { $0.id == id }) {
+                func cards(_ entries: [NativeMediaEntry]) -> [MediaCard] { entries.compactMap { $0.remote.map(MediaCard.init(server:)) } }
+                let context = startupContext(source: source, library: library)
+                let views = shelves.first { $0.id == "libraries" }.map { cards($0.entries) } ?? []
+                let latest = shelves.first { $0.id == "latest" }.map { cards($0.entries) } ?? []
+                let continuing = shelves.first { $0.id == "continue" }.map { cards($0.entries) } ?? []
+                let categories: [HomeStartupSnapshot.Shelf] = views.map { view in
+                    .init(view: view, items: shelves.first { $0.id == view.id }.map { cards($0.entries) } ?? [])
+                }
+                let artwork = await startupCache.read(id: id, context: context)?.artworks ?? [:]
+                guard generation == request, !Task.isCancelled else { return }
+                await startupCache.write(id: id, value: .init(version: 1, context: context, savedAt: Date(),
+                    views: views, latest: latest, continuing: continuing, continuingTotal: continuing.count,
+                    shelves: categories, artworks: artwork, selectedHeroID: nil))
+            }
         } catch is CancellationError { return }
         catch { if generation == request && !Task.isCancelled { self.error = error.localizedDescription } }
         if generation == request { loading = false }
@@ -1201,6 +1302,14 @@ struct NativeHomeView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.contentLocalizationID) private var contentLocalizationID
     @State private var heroArtwork: TMDBService.DetailArtwork?
+    #if os(macOS)
+    @Environment(\.colorScheme) private var macColorScheme
+    @State private var macHeroColors: (dark: Color, light: Color)?
+    private var macHomeBackground: Color {
+        guard !heroes.isEmpty, let macHeroColors else { return LucentUI.page }
+        return macColorScheme == .dark ? macHeroColors.dark : macHeroColors.light
+    }
+    #endif
     #if os(tvOS)
     @Environment(\.focusTelevisionHomeTab) private var focusTelevisionHomeTab
     @Environment(\.televisionCatalogChoicesOpen) private var televisionCatalogChoicesOpen
@@ -1224,6 +1333,13 @@ struct NativeHomeView: View {
     }
     #endif
     private var currentHeroIndex: Int { min(max(0, heroIndex), max(0, heroes.count - 1)) }
+    #if os(macOS)
+    let configureLibrary: () -> Void
+    let addServer: () -> Void
+    private var aggregateHomeEmpty: Bool {
+        library.fileSources.isEmpty || library.localLibraryItems.allSatisfy { $0.missingSince != nil }
+    }
+    #endif
     let showSources: () -> Void
     private var catalogs: [NativeCatalog] { NativeCatalog.all(in: library) }
     private var catalog: NativeCatalog {
@@ -1244,23 +1360,26 @@ struct NativeHomeView: View {
         let values = await Task.detached(priority: .utility) {
             let cards = LocalCatalogIndex(files: files).cards
             let categories = [LocalCatalogCollection.continueWatching, .favorites, .unwatched] + LocalCatalogCollection.homeCategories + [.other]
-            return categories.compactMap { category -> NativeShelf? in
+            let shelves: [NativeShelf] = categories.compactMap { category -> NativeShelf? in
                 let values = category.items(cards: cards, files: files)
                 return values.isEmpty ? nil : .init(id: category.rawValue, title: category.title,
                     entries: values.map { .init(catalog: context, remote: nil, plex: nil, local: $0) }, landscape: category == .continueWatching)
             }
+            let latest = cards.sorted { $0.addedAt > $1.addedAt }.prefix(40)
+            let heroes: [NativeMediaEntry] = latest.map { .init(catalog: context, remote: nil, plex: nil, local: $0) }
+            return (shelves, heroes)
         }.value
         guard !Task.isCancelled, catalog.id == context.id, library.activeProfile?.id == profileID else { return }
-        model.localShelves = values; model.localProfileID = profileID
+        model.localShelves = values.0; model.localProfileID = profileID
+        model.updateLocalHeroes(values.1,
+            context: (profileID?.uuidString ?? "default") + "|" + LocalizationPreferences.current.contentID)
         #if os(tvOS)
         loadedLocalProfile = localProfileKey
         #endif
     }
     private var shelves: [NativeShelf] {
         if catalog.id == "library" { return localShelves }
-        #if os(tvOS)
         guard model.isDisplaying(catalog: catalog, library: library) else { return [] }
-        #endif
         return model.shelves
     }
     #if os(tvOS)
@@ -1284,7 +1403,12 @@ struct NativeHomeView: View {
         shelves
         #endif
     }
-    private var heroes: [NativeMediaEntry] { Array((shelves.first(where: { !$0.landscape })?.entries ?? []).prefix(8)) }
+    private var heroes: [NativeMediaEntry] {
+        if catalog.id == "library" {
+            return model.localProfileID == library.activeProfile?.id ? model.localHeroes : []
+        }
+        return Array((shelves.first(where: { $0.id == "latest" })?.entries ?? []).prefix(8))
+    }
     private var homeScroll: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 30) {
@@ -1318,11 +1442,17 @@ struct NativeHomeView: View {
         }
         .ignoresSafeArea(edges: [.leading, .trailing])
         #else
-        .background(LucentUI.page)
+        .background(macHomeBackground)
         .lucentPageTitle(catalog.name)
         #endif
         #if os(macOS)
-        .toolbar {
+        .toolbar { macHomeToolbar }
+        #endif
+    }
+
+    #if os(macOS)
+    @ToolbarContentBuilder private var macHomeToolbar: some ToolbarContent {
+        if catalogs.count > 1 || !aggregateHomeEmpty {
             ToolbarItem(placement: .primaryAction) {
                 NavigationLink { LucentFavoritesView().environmentObject(library) } label: {
                     Image(systemName: "heart").accessibilityLabel("收藏")
@@ -1330,23 +1460,53 @@ struct NativeHomeView: View {
             }
             ToolbarItem(placement: .primaryAction) {
                 Menu {
-                    Picker("首页内容", selection: Binding(get: { catalog.id }, set: { selection = $0 })) {
-                        ForEach(catalogs) { value in
-                            if let asset = value.asset { Label(value.name, image: asset).tag(value.id) }
-                            else { Label(value.name, systemImage: "rectangle.stack").tag(value.id) }
+                    ForEach(catalogs) { value in
+                        Button {
+                            selection = value.id
+                        } label: {
+                            Label {
+                                Text(value.name)
+                            } icon: {
+                                if value.id == catalog.id {
+                                    Image(systemName: "checkmark")
+                                } else if let asset = value.asset, let icon = NativeServerKind.macMenuIcon(asset: asset) {
+                                    Image(nsImage: icon)
+                                } else {
+                                    Image(systemName: LucentUI.aggregateLibrarySymbol)
+                                }
+                            }
                         }
                     }
-                    Button("刷新首页", systemImage: "arrow.clockwise") { refresh() }
-                } label: { Image(systemName: "rectangle.stack").accessibilityLabel("首页内容") }
-                .labelStyle(.iconOnly)
+                    if catalog.id != "library" {
+                        Divider()
+                        Button("刷新首页", systemImage: "arrow.clockwise") { refresh() }
+                    }
+                } label: {
+                    if let asset = catalog.asset, let icon = NativeServerKind.macMenuIcon(asset: asset) {
+                        Image(nsImage: icon)
+                    } else { Image(systemName: LucentUI.aggregateLibrarySymbol) }
+                }
+                .accessibilityLabel("首页片源：\(catalog.name)")
             }
         }
-        #endif
     }
+    #endif
 
     var body: some View {
-        homeScroll
-        .task(id: "\(catalog.id)|\(localRebuild)") { await rebuildLocalShelves() }
+        Group {
+            #if os(macOS)
+            if catalog.id == "library" && aggregateHomeEmpty {
+                EmptyAggregateHome(configure: configureLibrary, addServer: addServer)
+                    .lucentPageTitle("首页")
+                    .toolbar { macHomeToolbar }
+            } else {
+                homeScroll
+            }
+            #else
+            homeScroll
+            #endif
+        }
+        .task(id: "\(catalog.id)|\(localRebuild)|\(library.activeProfile?.id.uuidString ?? "default")|\(contentLocalizationID)") { await rebuildLocalShelves() }
         .onReceive(library.$catalogStructureRevision.debounce(for: .milliseconds(250), scheduler: RunLoop.main)) { _ in localRebuild = UUID() }
         .onReceive(library.$items.debounce(for: .milliseconds(250), scheduler: RunLoop.main)) { _ in localRebuild = UUID() }
         .task(id: catalog.id + "|" + (library.activeProfile?.id.uuidString ?? "default") + "|" + contentLocalizationID) { await model.load(catalog: catalog, library: library) }
@@ -1522,7 +1682,8 @@ struct NativeHomeView: View {
                                isContinuing: isContinuing, captionSpacing: homeCaptionSpacing)
             .frame(width: cardWidth(shelf.landscape))
         #else
-        return NativeMediaCard(entry: entry, landscape: shelf.landscape, showsProgress: shelf.id == "continue")
+        let isContinuing = shelf.id == "continue" || shelf.id == LocalCatalogCollection.continueWatching.rawValue
+        return NativeMediaCard(entry: entry, landscape: shelf.landscape, showsProgress: isContinuing, isContinuing: isContinuing)
             .frame(width: cardWidth(shelf.landscape))
         #endif
     }
@@ -1562,6 +1723,13 @@ struct NativeHomeView: View {
         #endif
     }
     private var hero: some View {
+        #if os(macOS)
+        MacHomeHero(index: $heroIndex, entries: heroes, model: model,
+            open: { selected = $0.destination(in: library) }, theme: { id, colors in
+                guard heroes.indices.contains(currentHeroIndex), heroes[currentHeroIndex].id == id else { return }
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.6)) { macHeroColors = colors }
+            })
+        #else
         let entry = heroes[currentHeroIndex]
         return Group {
             #if os(tvOS)
@@ -1663,6 +1831,7 @@ struct NativeHomeView: View {
                     language: TMDBService.deviceLanguage, token: token, displayWidthPixels: LucentDisplay.maximumArtworkPixels)
                 guard !Task.isCancelled else { return }; heroArtwork = artwork
             }
+            #endif
     }
     #if os(tvOS)
     private func heroFocusButton(_ entry: NativeMediaEntry) -> some View {
@@ -1737,7 +1906,14 @@ struct NativeHomeView: View {
     }
     #endif
 
-    private func refresh() { Task { await model.load(catalog: catalog, library: library, force: true) }; if catalog.id == "library" { library.refreshFolders() } }
+    private func refresh() {
+        let currentCatalog = catalog
+        if currentCatalog.id == "library" {
+            library.refreshFolders()
+        } else {
+            Task { await model.load(catalog: currentCatalog, library: library, force: true) }
+        }
+    }
 }
 
 struct NativeShelfGrid: View {
@@ -1759,19 +1935,20 @@ struct NativeShelfGrid: View {
 #endif
 
 #if !os(iOS)
-private struct NativeHeroBackground: View {
+struct NativeHeroBackground: View {
     @EnvironmentObject private var library: LibraryStore
     let entry: NativeMediaEntry
+    var preferredURL: URL? = nil
     var onImage: ((LucentPlatformImage) -> Void)? = nil
     var body: some View {
         if let id = entry.catalog.sourceID,
            let source = library.embySources.first(where: { $0.id == id }), let remote = entry.remote {
-            SeriesArtwork(baseAddress: source.baseAddress, token: try? KeychainPasswordStore.embyToken(for: id), itemID: remote.id, backdrop: true, fallback: nil, maximumWidth: 1800, onImage: onImage)
+            SeriesArtwork(baseAddress: source.baseAddress, token: try? KeychainPasswordStore.embyToken(for: id), itemID: remote.id, backdrop: true, fallback: nil, preferredURL: preferredURL, maximumWidth: 1800, onImage: onImage)
         } else if let id = entry.catalog.sourceID,
                   let source = library.jellyfinSources.first(where: { $0.id == id }), let remote = entry.remote {
-            SeriesArtwork(baseAddress: source.baseAddress, token: try? KeychainPasswordStore.jellyfinToken(for: id), itemID: remote.id, backdrop: true, fallback: nil, maximumWidth: 1800, onImage: onImage)
+            SeriesArtwork(baseAddress: source.baseAddress, token: try? KeychainPasswordStore.jellyfinToken(for: id), itemID: remote.id, backdrop: true, fallback: nil, preferredURL: preferredURL, maximumWidth: 1800, onImage: onImage)
         } else {
-            LucentRemoteArtwork(request: entry.artwork(in: library, landscape: true), cacheKey: "hero|\(entry.id)", maximumPixels: 1800, onImage: onImage)
+            LucentRemoteArtwork(request: preferredURL.map { URLRequest(url: $0) } ?? entry.artwork(in: library, landscape: true), cacheKey: "hero|\(entry.id)|\(preferredURL?.absoluteString ?? "")", maximumPixels: 1800, onImage: onImage)
         }
     }
 }

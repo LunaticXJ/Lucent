@@ -24,6 +24,7 @@ enum PlaybackServiceScope { case subtitles, danmaku }
 
 struct PlaybackServicesView: View {
     let scope: PlaybackServiceScope
+    @AppStorage("lucent.danmaku.scrollFixedComments") private var scrollFixedComments = false
     @AppStorage("lucent.danmaku.blocked") private var blockedDanmakuWords = ""
     @AppStorage(CustomDanmakuServers.key) private var danmakuServersData = Data()
     @State private var editingDanmakuServer: CustomDanmakuServer?
@@ -38,7 +39,7 @@ struct PlaybackServicesView: View {
         Form {
             if scope == .subtitles {
                 Section {
-                    SecureField("API Key", text: $key)
+                    SecureField("API Key", text: $key).tvFirstSetting()
                     TextField("OpenSubtitles 用户名（可选）", text: $username)
                     SecureField("密码", text: $password)
                     Button(loggedIn ? "重新登录" : "登录账户") { login() }
@@ -55,6 +56,14 @@ struct PlaybackServicesView: View {
                 }
             }
             if scope == .danmaku {
+                Section {
+                    Toggle("固定弹幕改为滚动", isOn: $scrollFixedComments)
+                        .tvFirstSetting()
+                } header: {
+                    Text("显示")
+                } footer: {
+                    Text("开启后，顶部和底部的固定弹幕都会从右向左滚动。")
+                }
                 Section {
                     ForEach(danmakuServers) { server in danmakuServerRow(server) }
                     if danmakuServers.isEmpty {
@@ -138,6 +147,7 @@ struct PlaybackServicesView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .tvFirstSetting(server.id == danmakuServers.first?.id)
             Toggle("启用", isOn: Binding(get: { server.enabled }, set: { enabled in
                 var value = server; value.enabled = enabled; storeDanmakuServer(value)
             })).labelsHidden().accessibilityLabel("启用：\(server.displayName)")

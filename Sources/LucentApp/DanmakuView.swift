@@ -104,11 +104,17 @@ import SwiftUI
 
 /// Precomputes collision-free lanes; drawing only visits the current time window.
 struct DanmakuLayout: Sendable {
-    struct Entry: Sendable { let comment: DanmakuComment; let lane: Int; let width: Double }
+    struct Entry: Sendable {
+        let comment: DanmakuComment
+        let lane: Int
+        let width: Double
+        let mode: DanmakuComment.Mode
+    }
     let entries: [Entry]
     let duration: Double
     let lanes: Int
-    init(comments: [DanmakuComment], width: Double, height: Double, fontSize: Double, area: Double, duration: Double) {
+    init(comments: [DanmakuComment], width: Double, height: Double, fontSize: Double,
+         area: Double, duration: Double, scrollFixedComments: Bool) {
         self.duration = duration
         lanes = max(1, min(24, Int(max(0, height - 80) * area / (fontSize + 9))))
         var moving = [Entry?](repeating: nil, count: lanes)
@@ -117,7 +123,8 @@ struct DanmakuLayout: Sendable {
         for comment in comments {
             let length = comment.text.unicodeScalars.reduce(0.0) { $0 + ($1.value < 128 ? 0.62 : 1) }
             let textWidth = max(fontSize, length * fontSize) + 16
-            if comment.mode == .scroll {
+            let mode = scrollFixedComments ? .scroll : comment.mode
+            if mode == .scroll {
                 if let lane = moving.indices.first(where: { index in
                     guard let previous = moving[index] else { return true }
                     let gap = comment.time - previous.comment.time
@@ -127,12 +134,12 @@ struct DanmakuLayout: Sendable {
                     guard cleared > 24 else { return false }
                     return speed <= oldSpeed || cleared - (speed - oldSpeed) * max(0, duration - gap) > 24
                 }) {
-                    let entry = Entry(comment: comment, lane: lane, width: textWidth)
+                    let entry = Entry(comment: comment, lane: lane, width: textWidth, mode: mode)
                     moving[lane] = entry; result.append(entry)
                 }
             } else if let lane = fixed.indices.first(where: { fixed[$0] <= comment.time }) {
                 fixed[lane] = comment.time + duration
-                result.append(.init(comment: comment, lane: lane, width: textWidth))
+                result.append(.init(comment: comment, lane: lane, width: textWidth, mode: mode))
             }
         }
         entries = result
@@ -166,6 +173,7 @@ struct DanmakuOverlay: View {
     @AppStorage("lucent.danmaku.duration") private var duration = 12.0
     @AppStorage("lucent.danmaku.offset") private var offset = 0.0
     @AppStorage("lucent.danmaku.blocked") private var blocked = ""
+    @AppStorage("lucent.danmaku.scrollFixedComments") private var scrollFixedComments = false
     @State private var layout: DanmakuLayout?
     @State private var anchorDate = Date()
     @State private var anchorTime: Double?
@@ -192,9 +200,9 @@ struct DanmakuOverlay: View {
                     for entry in layout.active(at: clock) {
                         let comment = entry.comment
                         let progress = min(1, max(0, (clock - comment.time) / layout.duration))
-                        let x = comment.mode == .scroll ? size.width - progress * (size.width + entry.width) : (size.width - entry.width) / 2
+                        let x = entry.mode == .scroll ? size.width - progress * (size.width + entry.width) : (size.width - entry.width) / 2
                         let top = 12.0 + Double(entry.lane) * (fontSize + 9)
-                        let y = comment.mode == .bottom ? size.height - 100 - Double(entry.lane) * (fontSize + 9) : top
+                        let y = entry.mode == .bottom ? size.height - 100 - Double(entry.lane) * (fontSize + 9) : top
                         let color = Color(red: Double((comment.color >> 16) & 255) / 255,
                                           green: Double((comment.color >> 8) & 255) / 255,
                                           blue: Double(comment.color & 255) / 255)
@@ -205,13 +213,15 @@ struct DanmakuOverlay: View {
                     }
                 }
             }
-            .task(id: "\(geometry.size)|\(comments.count)|\(fontSize)|\(area)|\(duration)|\(blocked)") {
+            .task(id: "\(geometry.size)|\(comments.count)|\(fontSize)|\(area)|\(duration)|\(blocked)|\(scrollFixedComments)") {
                 let comments = self.comments, size = geometry.size
                 let words = blocked.components(separatedBy: .newlines).filter { !$0.isEmpty }
                 let font = fontSize, area = area, duration = duration
+                let scrollFixedComments = self.scrollFixedComments
                 let value = await Task.detached(priority: .userInitiated) {
                     DanmakuLayout(comments: comments.filter { comment in !words.contains { comment.text.localizedCaseInsensitiveContains($0) } },
-                                  width: size.width, height: size.height, fontSize: font, area: area, duration: duration)
+                                  width: size.width, height: size.height, fontSize: font, area: area,
+                                  duration: duration, scrollFixedComments: scrollFixedComments)
                 }.value
                 guard !Task.isCancelled else { return }; layout = value
             }
@@ -227,6 +237,10 @@ struct DanmakuSettingsView: View {
     @ObservedObject var model: DanmakuModel
     let item: MediaItem
     let close: () -> Void
+    #if os(tvOS)
+    var panelFocus: FocusState<String?>.Binding? = nil
+    static let toggleFocusID = "danmaku-enabled"
+    #endif
     @AppStorage("lucent.danmaku.enabled") private var enabled = false
     @AppStorage("lucent.danmaku.opacity") private var opacity = 0.8
     @AppStorage("lucent.danmaku.fontSize") private var savedFontSize = DanmakuFontSize.defaultValue
@@ -252,8 +266,17 @@ struct DanmakuSettingsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 settingsSection("弹幕状态") {
+                    #if os(tvOS)
+                    if let panelFocus {
+                        Toggle("显示弹幕", isOn: $enabled)
+                            .focused(panelFocus, equals: Self.toggleFocusID)
+                    } else {
+                        Toggle("显示弹幕", isOn: $enabled)
+                    }
+                    #else
                     Toggle("显示弹幕", isOn: $enabled)
                         .tint(.gray)
+                    #endif
                     LabeledContent("当前来源", value: model.source == "未选择弹幕" ? "未选择弹幕".lucentLocalized : model.source)
                     if !model.comments.isEmpty { Button("移除此影片弹幕", role: .destructive) { model.clear(for: item.id) } }
                 }
@@ -311,6 +334,17 @@ struct DanmakuSettingsView: View {
                     }
                 }
                 settingsSection("时间同步") {
+                    #if os(tvOS)
+                    televisionAdjustment("时间偏移", value: "\(offset.formatted(.number.precision(.fractionLength(1)))) 秒",
+                                         decreaseLabel: "提前半秒", increaseLabel: "延后半秒",
+                                         decrease: { offset = max(-120, offset - 0.5) },
+                                         increase: { offset = min(120, offset + 0.5) })
+                    Text("正值延后，负值提前。").font(.caption).foregroundStyle(.secondary)
+                    Button { offset = 0 } label: {
+                        Text("重置偏移").frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .focusSection()
+                    #else
                     LabeledContent("时间偏移") {
                         HStack {
                             Button { offset = max(-120, offset - 0.5) } label: {
@@ -329,6 +363,7 @@ struct DanmakuSettingsView: View {
                     }
                     Text("正值延后，负值提前。").font(.caption).foregroundStyle(.secondary)
                     Button("重置偏移") { offset = 0 }.disabled(offset == 0)
+                    #endif
                 }
             }
             .font(.system(size: PlayerControlStyle.scaled(13)))
@@ -379,6 +414,13 @@ struct DanmakuSettingsView: View {
     private func displayPicker(_ title: LocalizedStringKey, selection: Binding<Double>,
                                values: [Double], format: @escaping (Double) -> String) -> some View {
         let current = selection.wrappedValue
+        #if os(tvOS)
+        return televisionAdjustment(title, value: format(current), decreaseLabel: "减小", increaseLabel: "增大") {
+            if let previous = values.last(where: { $0 < current }) { selection.wrappedValue = previous }
+        } increase: {
+            if let next = values.first(where: { $0 > current }) { selection.wrappedValue = next }
+        }
+        #else
         let options = values.contains(current) ? values : (values + [current]).sorted()
         return settingsMenu(title, value: format(current)) {
             Picker(title, selection: selection) {
@@ -387,7 +429,34 @@ struct DanmakuSettingsView: View {
                 }
             }
         }
+        #endif
     }
+
+    #if os(tvOS)
+    private func televisionAdjustment(_ title: LocalizedStringKey, value: String,
+                                      decreaseLabel: LocalizedStringKey, increaseLabel: LocalizedStringKey,
+                                      decrease: @escaping () -> Void, increase: @escaping () -> Void) -> some View {
+        HStack(spacing: 5) {
+            Text(title)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            Button(action: decrease) {
+                Label(decreaseLabel, systemImage: "minus").labelStyle(.iconOnly)
+            }
+            Text(value)
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .frame(width: 105)
+                .layoutPriority(1)
+            Button(action: increase) {
+                Label(increaseLabel, systemImage: "plus").labelStyle(.iconOnly)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .focusSection()
+    }
+    #endif
 
     private func settingsMenu<Content: View>(_ title: LocalizedStringKey, value: String,
                                               @ViewBuilder content: () -> Content) -> some View {

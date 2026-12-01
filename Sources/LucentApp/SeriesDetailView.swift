@@ -215,6 +215,7 @@ struct DetailTitleArtwork: View {
 struct SeriesDetailView: View {
     #if os(tvOS)
     @Namespace private var detailFocusScope
+    @FocusState private var detailPlayFocused: Bool
     #endif
     @Environment(\.discPlaybackControlsHidden) private var discControlsHidden
 
@@ -228,12 +229,44 @@ struct SeriesDetailView: View {
     var onBack: (() -> Void)? = nil
 
     @Environment(\.colorScheme) private var colorScheme
-    @State private var posterLightColor = Color(red: 0.94, green: 0.95, blue: 0.96)
+    #if os(tvOS)
+    @Environment(\.accessibilityReduceMotion) private var reducePosterMotion
+    @State private var posterColors: (dark: Color, light: Color)?
+    private var detailBackground: Color {
+        guard let posterColors else { return LucentUI.page }
+        return colorScheme == .dark ? posterColors.dark : posterColors.light
+    }
+    #else
+    @State private var posterLightColor = Color(red: 0.98, green: 0.95, blue: 0.96)
     private var detailBackground: Color { colorScheme == .dark ? Color(red: 0.25, green: 0.19, blue: 0.22) : posterLightColor }
+    #endif
+
+    private func updatePosterColors(_ image: LucentPlatformImage) {
+        #if os(tvOS)
+        let colors = DetailPosterPalette.colors(from: image, darkFallback: .black)
+        withAnimation(reducePosterMotion ? nil : .easeInOut(duration: 0.55)) { posterColors = colors }
+        #else
+        posterLightColor = DetailPosterPalette.lightColor(from: image)
+        #endif
+    }
     private var detailInk: Color { colorScheme == .dark ? .white : .black }
     @State private var page: ServerEpisodeClient.SeriesPage?
     @State private var season = 1
     @State private var episodePage = 0
+    #if os(iOS)
+    @State private var visibleEpisodeID: String?
+    @State private var browsingEpisodes = false
+    #endif
+    #if os(tvOS)
+    @FocusState private var focusedEpisodePage: Int?
+    @FocusState private var focusedEpisodeID: String?
+    @State private var episodeJump: EpisodeJump?
+
+    private struct EpisodeJump: Equatable {
+        let id: String
+        let movesFocus: Bool
+    }
+    #endif
     @State private var showAllEpisodes = false
     @State private var editingEpisodes = false
     @State private var selectedEpisodeIDs: Set<String> = []
@@ -284,8 +317,11 @@ struct SeriesDetailView: View {
     private var seasons: [Int] { Array(Set(episodes.compactMap(\.parentIndexNumber))).sorted() }
     private var seasonEpisodes: [JellyfinItem] { episodes.filter { $0.parentIndexNumber == season } }
     private var shownEpisodes: [JellyfinItem] {
-        let start = episodePage * 10
-        return Array(seasonEpisodes.dropFirst(start).prefix(10))
+        #if os(iOS) || os(tvOS)
+        seasonEpisodes
+        #else
+        Array(seasonEpisodes.dropFirst(episodePage * 10).prefix(10))
+        #endif
     }
     private var activeEpisode: JellyfinItem? {
         if let selectedEpisodeID, let selected = episodes.first(where: { $0.id == selectedEpisodeID }) {
@@ -401,7 +437,14 @@ struct SeriesDetailView: View {
                     StretchyHeroHeader(height: (max(550, geometry.size.height * detailHeroFraction) * posterDisplayScale).rounded(.up) / posterDisplayScale) { height, pull in
                         hero(height: height, width: geometry.size.width, pull: pull)
                     }
-                    VStack(alignment: .leading, spacing: 24) {
+                    #if os(tvOS)
+                    let sectionSpacing: CGFloat = 60
+                    let contentTopInset: CGFloat = 28
+                    #else
+                    let sectionSpacing: CGFloat = 24
+                    let contentTopInset: CGFloat = 14
+                    #endif
+                    VStack(alignment: .leading, spacing: sectionSpacing) {
                         #if !os(tvOS)
                         if let summary = page?.series.overview ?? (isSeriesEntry ? item.metadata?.summary ?? item.serverSummary : nil),
                            !summary.isEmpty { synopsisPreview(summary, title: "剧集简介", lines: 3) }
@@ -417,8 +460,13 @@ struct SeriesDetailView: View {
                         if loading { DetailMediaSkeleton() }
                         else { mediaSection }
                     }
-                    .padding(.horizontal, 22).padding(.top, 14).padding(.bottom, 48)
+                    #if os(tvOS)
+                    .padding(.horizontal, LucentUI.detailPageInset)
+                    #else
+                    .padding(.horizontal, 22)
                     .frame(maxWidth: LucentUI.detailContentWidth)
+                    #endif
+                    .padding(.top, contentTopInset).padding(.bottom, 48)
                     .frame(maxWidth: .infinity)
                 }
                 .frame(width: geometry.size.width, alignment: .leading)
@@ -437,14 +485,10 @@ struct SeriesDetailView: View {
         .toolbarBackground(.hidden, for: .navigationBar)
         .toolbar { ToolbarItem(placement: .topBarTrailing) { if !discControlsHidden { navigationActions } } }
         #elseif os(tvOS)
+        .ignoresSafeArea()
         .focusScope(detailFocusScope)
         .toolbar(.hidden, for: .tabBar)
-        .toolbarBackground(.hidden, for: .navigationBar)
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                if !discControlsHidden { navigationActions }
-            }
-        }
+        .toolbar(.hidden, for: .navigationBar)
         #else
         .overlay(alignment: .top) {
             topControls
@@ -533,9 +577,6 @@ struct SeriesDetailView: View {
     #if os(tvOS)
     private var televisionMetadata: String {
         var values: [String] = []
-        if let rating = page?.series.communityRating ?? item.metadata?.rating, rating > 0 {
-            values.append("★ " + rating.formatted(.number.precision(.fractionLength(1))))
-        }
 
         if let genres = page?.series.genres, !genres.isEmpty { values.append(genres.prefix(3).joined(separator: "、")) }
         return values.joined(separator: "  ·  ")
@@ -561,7 +602,7 @@ struct SeriesDetailView: View {
                                       preferredURL: artwork?.posterURL,
                                       maximumWidth: min(4096, Int((max(width, (height - pull) * 16 / 9) * posterDisplayScale).rounded(.up))), fallbackToBackdrop: true,
                                       targetPixelSize: CGSize(width: (width * posterDisplayScale).rounded(), height: ((height - pull) * posterDisplayScale).rounded()),
-                                      onImage: { posterLightColor = DetailPosterPalette.lightColor(from: $0) })
+                                      onImage: updatePosterColors)
                     } else { DetailSkeletonBlock(cornerRadius: 0) }
                 }
                 .frame(width: width, height: height)
@@ -576,19 +617,51 @@ struct SeriesDetailView: View {
                                startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.30))
             }
             .frame(width: width, height: height)
-            .mask { HeroArtworkFade() }
             #if os(tvOS)
-            TVDetailHero(summary: page?.series.overview ?? item.metadata?.summary ?? item.serverSummary ?? "", information: details, metadata: televisionMetadata) {
+            .overlay {
+                LinearGradient(stops: [
+                    .init(color: .clear, location: 0.45),
+                    .init(color: .black.opacity(0.24), location: 0.70),
+                    .init(color: .black.opacity(0.65), location: 1)
+                ], startPoint: .top, endPoint: .bottom)
+            }
+            .mask { TVDetailArtworkFade() }
+            #else
+            .mask { HeroArtworkFade() }
+            #endif
+            #if os(tvOS)
+            let summary = page?.series.overview ?? item.metadata?.summary ?? item.serverSummary ?? ""
+            let heroLoading = loading
+            TVDetailHero(summary: summary, information: details, metadata: televisionMetadata, rating: page?.series.communityRating ?? item.metadata?.rating,
+                         isLoading: heroLoading, isTitleLoading: !artworkResolved || heroLoading) {
                 DetailTitleArtwork(url: artwork?.logoURL, title: artwork?.localizedTitle ?? seriesName,
-                                   maximumWidth: 500, maximumHeight: 160, foreground: detailInk)
+                                   maximumWidth: 480, maximumHeight: 160, foreground: .white)
             } actions: {
-                VStack(spacing: 24) {
-                    LucentPlayButton(resumeTime: activeIsInProgress ? clock(activeProgressSeconds) : nil, episodeLabel: activeEpisodeLabel, enabled: !isSeriesEntry || activeEpisode != nil, isLoading: loading) { play(activeEpisode) }
+                VStack(alignment: .leading, spacing: 20) {
+                    LucentPlayButton(resumeTime: activeIsInProgress ? clock(activeProgressSeconds) : nil, episodeLabel: activeEpisodeLabel, startingTitle: seriesName, enabled: !isSeriesEntry || activeEpisode != nil, isLoading: heroLoading) { play(activeEpisode) }
+                        .focused($detailPlayFocused)
                         .prefersDefaultFocus(true, in: detailFocusScope)
-                    HStack(spacing: 28) {
-                        Button { toggleSeriesFavorite() } label: { Image(systemName: isSeriesFavorite ? "heart.fill" : "heart") }.disabled(!canFavoriteSeries)
-                        Button { toggleSeriesWatched() } label: { Image(systemName: isSeriesWatched ? "flag.fill" : "flag") }.disabled(episodes.isEmpty || loading)
-                    }.buttonStyle(.bordered).font(.title3)
+                        .task(id: !heroLoading && (!isSeriesEntry || activeEpisode != nil)) {
+                            guard !heroLoading && (!isSeriesEntry || activeEpisode != nil) else { return }
+                            await Task.yield()
+                            guard !Task.isCancelled else { return }
+                            detailPlayFocused = true
+                        }
+                        .frame(width: 480)
+                        .lucentDetailFocusRow()
+                    if heroLoading {
+                        TVDetailActionSkeleton()
+                    } else {
+                        HStack(spacing: 28) {
+                            Button { toggleSeriesFavorite() } label: { Image(systemName: isSeriesFavorite ? "heart.fill" : "heart").frame(maxWidth: .infinity) }.disabled(!canFavoriteSeries)
+                            Button { toggleSeriesWatched() } label: { Image(systemName: isSeriesWatched ? "flag.fill" : "flag").frame(maxWidth: .infinity) }.disabled(episodes.isEmpty || loading)
+                        }
+                        .lucentNativeGlassButton(expands: true)
+                        .font(.caption)
+                        .frame(minHeight: 30)
+                        .frame(width: 480)
+                        .lucentDetailFocusRow()
+                    }
                 }
             }
             #else
@@ -697,7 +770,7 @@ struct SeriesDetailView: View {
     }
 
     private var episodeSection: some View {
-        VStack(alignment: .leading, spacing: 15) {
+        VStack(alignment: .leading, spacing: LucentUI.detailTitleSpacing(15)) {
             if loading {
                 HStack {
                     DetailSkeletonBlock().frame(width: 78, height: 22)
@@ -721,20 +794,41 @@ struct SeriesDetailView: View {
                         HStack(spacing: 5) { Text(MediaIdentity.seasonTitle(season)); Image(systemName: "chevron.down").font(.caption) }
                     }
                     .disabled(seasons.isEmpty)
+                    #if os(tvOS)
+                    .lucentNativeGlassButton()
+                    #endif
                     Spacer()
+                    #if os(tvOS)
+                    HStack(spacing: 6) {
+                        Button("跳至第一集", systemImage: "backward.end") { jumpToSeasonEdge(last: false) }
+                            .labelStyle(.iconOnly)
+                            .disabled(seasonEpisodes.isEmpty)
+                        Button("跳至最后一集", systemImage: "forward.end") { jumpToSeasonEdge(last: true) }
+                            .labelStyle(.iconOnly)
+                            .disabled(seasonEpisodes.isEmpty)
+                        Button("查看全部") { showAllEpisodes = true }
+                            .disabled(seasonEpisodes.isEmpty)
+                    }
+                    .lucentNativeGlassButton()
+                    #else
                     Button { showAllEpisodes = true } label: {
                         HStack(spacing: 3) { Text("查看全部"); Image(systemName: "chevron.right") }
                     }
                         .font(.subheadline.weight(.semibold))
                         .disabled(episodes.isEmpty)
+                    #endif
                 }
-                .font(.title3.bold()).foregroundStyle(detailInk)
+                .font(LucentUI.detailSectionTitleFont)
+                #if !os(tvOS)
+                .foregroundStyle(detailInk)
+                #endif
+                .lucentDetailFocusRow()
             }
             if loading {
-                HStack(spacing: 13) {
+                HStack(spacing: LucentUI.episodeCardSpacing) {
                     ForEach(0..<2, id: \.self) { _ in
                         VStack(alignment: .leading, spacing: 8) {
-                            DetailSkeletonBlock().frame(width: LucentUI.detailSize(210), height: LucentUI.detailSize(122))
+                            DetailSkeletonBlock().frame(width: LucentUI.detailEpisodeImageWidth, height: LucentUI.detailEpisodeImageHeight)
                             DetailSkeletonBlock().frame(width: 160, height: 14)
                             DetailSkeletonBlock().frame(width: 190, height: 12)
                         }
@@ -745,49 +839,159 @@ struct SeriesDetailView: View {
             else if let loadError { Text(loadError).font(.footnote).foregroundStyle(detailInk.opacity(0.72)) }
             else if episodes.isEmpty { Text("暂无剧集信息").foregroundStyle(detailInk.opacity(0.7)) }
             else {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(alignment: .top, spacing: 13) {
-                        ForEach(shownEpisodes, id: \.id) { episode in
-                            episodeCard(episode).id(episode.id)
+                #if os(tvOS)
+                ScrollViewReader { proxy in
+                    episodeShelf
+                        .task(id: episodeJump) {
+                            guard let jump = episodeJump else { return }
+                            defer { episodeJump = nil }
+                            guard seasonEpisodes.contains(where: { $0.id == jump.id }) else { return }
+                            proxy.scrollTo(jump.id, anchor: jump.movesFocus ? .center : .leading)
+                            if jump.movesFocus { focusedEpisodeID = jump.id }
                         }
-                    }
-                }
-                if seasonEpisodes.count > 10 {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(0..<Int(ceil(Double(seasonEpisodes.count) / 10)), id: \.self) { index in
-                                Button("\(index * 10 + 1)–\(min((index + 1) * 10, seasonEpisodes.count))") {
-                                    episodePage = index
-                                }
-                                .font(.caption.weight(episodePage == index ? .semibold : .regular))
-                                .lucentNativeGlassButton()
-                                .frame(minHeight: 30)
-                                .clipShape(Capsule())
-                                .accessibilityAddTraits(episodePage == index ? .isSelected : [])
+                        .onChange(of: season) { _, _ in
+                            if episodeJump == nil, let firstID = seasonEpisodes.first?.id {
+                                proxy.scrollTo(firstID, anchor: .leading)
                             }
                         }
+                        .onChange(of: focusedEpisodeID) { _, id in
+                            guard let id, let index = seasonEpisodes.firstIndex(where: { $0.id == id }) else { return }
+                            episodePage = index / 10
+                        }
+                }
+                #else
+                episodeShelf
+                #endif
+                if seasonEpisodes.count > 10 {
+                    ScrollViewReader { proxy in
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(0..<Int(ceil(Double(seasonEpisodes.count) / 10)), id: \.self) { index in
+                                    Button("\(index * 10 + 1)–\(min((index + 1) * 10, seasonEpisodes.count))") {
+                                        #if os(tvOS)
+                                        jumpToEpisodePage(index, movesFocus: true)
+                                        #elseif os(iOS)
+                                        let target = seasonEpisodes[index * 10].id
+                                        episodePage = index
+                                        withAnimation { visibleEpisodeID = target }
+                                        #else
+                                        episodePage = index
+                                        #endif
+                                    }
+                                    .font(.caption.weight(episodePage == index ? .semibold : .regular))
+                                    .lucentNativeGlassButton()
+                                    .frame(minHeight: 30)
+                                    .clipShape(Capsule())
+                                    #if os(tvOS)
+                                    .focused($focusedEpisodePage, equals: index)
+                                    #endif
+                                    .id(index)
+                                    .accessibilityAddTraits(episodePage == index ? .isSelected : [])
+                                }
+                            }
+                        }
+                        #if os(tvOS)
+                        .onChange(of: focusedEpisodePage) { _, page in
+                            if let page { jumpToEpisodePage(page, movesFocus: false) }
+                        }
+                        #endif
+                        .lucentGlassScrollSurface()
+                        .font(.caption)
+                        .lucentDetailFocusRow()
+                        #if os(iOS) || os(tvOS)
+                        .onChange(of: episodePage) { _, page in
+                            proxy.scrollTo(page, anchor: .center)
+                        }
+                        #endif
                     }
-                    .lucentGlassScrollSurface()
-                    .font(.caption)
                 }
             }
         }
     }
 
+    private var episodeShelf: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            LazyHStack(alignment: .top, spacing: LucentUI.episodeCardSpacing) {
+                ForEach(shownEpisodes, id: \.id) { episode in
+                    episodeCard(episode).id(episode.id)
+                }
+            }
+            #if os(iOS)
+            .scrollTargetLayout()
+            #endif
+        }
+        #if os(iOS)
+        .scrollPosition(id: $visibleEpisodeID, anchor: .leading)
+        .onScrollPhaseChange { oldPhase, phase in
+            if phase == .interacting { browsingEpisodes = true }
+            if phase == .idle {
+                if browsingEpisodes && oldPhase != .animating { updateMobileEpisodePage() }
+                browsingEpisodes = false
+            }
+        }
+        .onChange(of: visibleEpisodeID) { _, _ in
+            if browsingEpisodes { updateMobileEpisodePage() }
+        }
+        .onChange(of: season) { _, _ in
+            if !seasonEpisodes.contains(where: { $0.id == visibleEpisodeID }) {
+                visibleEpisodeID = seasonEpisodes.first?.id
+            }
+        }
+        #elseif os(tvOS)
+        .contentMargins(.horizontal, 0, for: .scrollContent)
+        .scrollClipDisabled()
+        .lucentDetailFocusRow()
+        #endif
+    }
+
+    #if os(iOS)
+    private func updateMobileEpisodePage() {
+        guard let visibleEpisodeID,
+              let index = seasonEpisodes.firstIndex(where: { $0.id == visibleEpisodeID }) else { return }
+        episodePage = index / 10
+    }
+    #endif
+
+    #if os(tvOS)
+    private func jumpToSeasonEdge(last: Bool) {
+        let episodes = seasonEpisodes
+        guard let episode = last ? episodes.last : episodes.first else { return }
+        episodePage = last ? (episodes.count - 1) / 10 : 0
+        episodeJump = EpisodeJump(id: episode.id, movesFocus: true)
+    }
+
+    private func jumpToEpisodePage(_ page: Int, movesFocus: Bool) {
+        let episodes = seasonEpisodes
+        let index = page * 10
+        guard episodes.indices.contains(index) else { return }
+        episodePage = page
+        episodeJump = EpisodeJump(id: episodes[index].id, movesFocus: movesFocus)
+    }
+    #endif
+
     private func episodeCard(_ episode: JellyfinItem) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
+        #if os(tvOS)
+        let titleSpacing: CGFloat = 20
+        #else
+        let titleSpacing: CGFloat = 7
+        #endif
+        return VStack(alignment: .leading, spacing: titleSpacing) {
             Button { selectOrPlay(episode) } label: {
                 VStack(alignment: .leading, spacing: 7) {
                     SeriesArtwork(baseAddress: server?.base, token: server?.token,
                                   itemID: episode.id, backdrop: false, fallback: nil, preferredURL: episodeArtworkURL(episode))
-                        .frame(width: LucentUI.detailSize(210), height: LucentUI.detailSize(122)).clipShape(RoundedRectangle(cornerRadius: 14))
+                        .frame(width: LucentUI.detailEpisodeImageWidth, height: LucentUI.detailEpisodeImageHeight).clipShape(RoundedRectangle(cornerRadius: 14))
                         .overlay {
                             if episode.id == activeEpisode?.id {
                                 Image(systemName: "play.fill")
                                     .font(.title3.weight(.semibold))
                                     .foregroundStyle(.white)
                                     .frame(width: LucentUI.detailSize(44), height: LucentUI.detailSize(44))
+                                    #if os(tvOS)
+                                    .shadow(color: .black.opacity(0.65), radius: 3, y: 2)
+                                    #else
                                     .background(.black.opacity(0.55), in: Circle())
+                                    #endif
                                     .allowsHitTesting(false)
                                     .accessibilityHidden(true)
                             }
@@ -813,53 +1017,73 @@ struct SeriesDetailView: View {
                                 .frame(height: 3).padding(.horizontal, 10).padding(.bottom, 8)
                             }
                         }
-                        .overlay(RoundedRectangle(cornerRadius: 14)
-                            .stroke(episode.id == activeEpisode?.id ? .white : .clear, lineWidth: 2))
+                        .overlay {
+                            if episode.id == activeEpisode?.id {
+                                let outline = RoundedRectangle(cornerRadius: 14)
+                                #if os(tvOS)
+                                outline.strokeBorder(.white, lineWidth: 4)
+                                    .allowsHitTesting(false)
+                                #else
+                                outline.stroke(.white, lineWidth: 2)
+                                #endif
+                            }
+                        }
+                    #if !os(tvOS)
                     Text("E\(String(format: "%02d", episode.indexNumber ?? 0)) · \(episode.name)")
                         .font(.footnote.weight(.semibold)).lineLimit(2)
+                    #endif
                 }
             }
             .lucentContentButtonStyle()
             .accessibilityAddTraits(episode.id == activeEpisode?.id ? .isSelected : [])
+            #if os(tvOS)
+            .focused($focusedEpisodeID, equals: episode.id)
+            .accessibilityLabel(Text(episode.name))
+            #endif
+            #if os(tvOS)
+            Text(episode.indexNumber.map { "\($0). \(episode.name)" } ?? episode.name)
+                .font(.system(size: 26, weight: .semibold))
+                .lineLimit(1)
+                .accessibilityHidden(true)
+            #else
             if let summary = episode.overview, !summary.isEmpty {
                 synopsisPreview(summary, title: "第 \(episode.indexNumber ?? 0) 集简介", lines: 3,
                                 font: .caption, opacity: 0.65)
             }
+            #endif
         }
-        .frame(width: LucentUI.detailSize(210), alignment: .leading)
+        .frame(width: LucentUI.detailEpisodeImageWidth, alignment: .leading)
     }
 
-    private var castSection: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            if let people = page?.series.people?.filter({ $0.role != nil || !$0.name.isEmpty }), !people.isEmpty {
-                Text("演职人员").font(.title3.bold()).foregroundStyle(detailInk)
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(alignment: .top, spacing: 13) {
-                        ForEach(Array(people.prefix(16)), id: \.stableID) { person in
-                            VStack(alignment: .leading, spacing: 5) {
-                                Group {
-                                    if person.primaryImageTag != nil {
-                                        SeriesArtwork(baseAddress: server?.base, token: server?.token,
-                                                      itemID: person.id, backdrop: false, fallback: nil,
-                                                      preferredURL: server == nil ? person.primaryImageTag.flatMap { URL(string: "https://image.tmdb.org/t/p/w185\($0)") } : nil)
-                                    } else {
-                                        RoundedRectangle(cornerRadius: 13)
-                                            .fill(.white.opacity(0.12))
-                                            .overlay(Text(String(person.name.prefix(1)))
-                                                .font(.title2.weight(.medium))
-                                                .foregroundStyle(detailInk.opacity(0.8)))
-                                    }
-                                }
-                                .frame(width: LucentUI.detailSize(88), height: LucentUI.detailSize(112))
-                                .clipShape(RoundedRectangle(cornerRadius: 13))
-                                Text(person.name).font(.caption.weight(.semibold)).foregroundStyle(detailInk).lineLimit(1)
-                                if let role = person.role {
-                                    Text(role).font(.caption2).foregroundStyle(detailInk.opacity(0.6)).lineLimit(1)
+    @ViewBuilder private var castSection: some View {
+        if let people = page?.series.people?.filter({ $0.role != nil || !$0.name.isEmpty }), !people.isEmpty {
+            VStack(alignment: .leading, spacing: LucentUI.detailTitleSpacing(14)) {
+                Text("演职人员").font(LucentUI.detailSectionTitleFont).foregroundStyle(detailInk)
+                LucentDetailCastLayout {
+                    ForEach(Array(people.prefix(16)), id: \.stableID) { person in
+                        VStack(alignment: .leading, spacing: 5) {
+                            Group {
+                                if person.primaryImageTag != nil {
+                                    SeriesArtwork(baseAddress: server?.base, token: server?.token,
+                                                  itemID: person.id, backdrop: false, fallback: nil,
+                                                  preferredURL: server == nil ? person.primaryImageTag.flatMap { URL(string: "https://image.tmdb.org/t/p/w185\($0)") } : nil)
+                                } else {
+                                    RoundedRectangle(cornerRadius: 13)
+                                        .fill(.white.opacity(0.12))
+                                        .overlay(Text(String(person.name.prefix(1)))
+                                            .font(.title2.weight(.medium))
+                                            .foregroundStyle(detailInk.opacity(0.8)))
                                 }
                             }
-                            .frame(width: LucentUI.detailSize(88), alignment: .leading)
-                            .lucentReadableFocus()
+                            .frame(width: LucentUI.detailCastImageWidth, height: LucentUI.detailCastImageHeight)
+                            .clipShape(RoundedRectangle(cornerRadius: 13))
+                            Text(person.name).font(LucentUI.detailCastNameFont).foregroundStyle(detailInk).lineLimit(1)
+                            if let role = person.role {
+                                Text(role).font(LucentUI.detailCastRoleFont).foregroundStyle(detailInk.opacity(0.6)).lineLimit(1)
+                            }
                         }
+                        .frame(width: LucentUI.detailCastImageWidth, alignment: .leading)
+                        .modifier(LucentDetailCardFocus())
                     }
                 }
             }
@@ -1176,6 +1400,12 @@ struct SeriesDetailView: View {
         guard let server, let remoteID else {
             updateLocalPage()
             if let currentSeason = activeEpisode?.parentIndexNumber { season = currentSeason }
+            #if os(iOS)
+            if let index = seasonEpisodes.firstIndex(where: { $0.id == activeEpisode?.id }) {
+                visibleEpisodeID = seasonEpisodes[index].id
+                episodePage = index / 10
+            }
+            #endif
             return
         }
         loading = true
@@ -1191,6 +1421,13 @@ struct SeriesDetailView: View {
             if let currentSeason = activeEpisode?.parentIndexNumber { season = currentSeason }
             let currentIndex = seasonEpisodes.firstIndex { $0.id == activeEpisode?.id } ?? 0
             episodePage = currentIndex / 10
+            #if os(tvOS)
+            if currentIndex > 0, let currentID = activeEpisode?.id {
+                episodeJump = EpisodeJump(id: currentID, movesFocus: false)
+            }
+            #elseif os(iOS)
+            visibleEpisodeID = seasonEpisodes.indices.contains(currentIndex) ? seasonEpisodes[currentIndex].id : nil
+            #endif
         } catch {
             loadError = error.localizedDescription
         }
@@ -1281,10 +1518,10 @@ struct DetailMediaMetadataPanel: View {
     var foreground: Color = .white
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 24) {
+        VStack(alignment: .leading, spacing: mediaInfoSectionSpacing) {
             if !links.isEmpty {
-                VStack(alignment: .leading, spacing: 14) {
-                    Text("链接").font(.title3.bold()).foregroundStyle(foreground)
+                VStack(alignment: .leading, spacing: LucentUI.detailTitleSpacing(14)) {
+                    Text("链接").font(LucentUI.detailSectionTitleFont).foregroundStyle(foreground)
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 10) {
                             ForEach(links) { link in
@@ -1299,23 +1536,33 @@ struct DetailMediaMetadataPanel: View {
                         }
                     }
                     .lucentGlassScrollSurface()
+                    .lucentDetailFocusRow()
                 }
             }
-            VStack(alignment: .leading, spacing: 14) {
-                Text("媒体信息").font(.title3.bold()).foregroundStyle(foreground)
+            VStack(alignment: .leading, spacing: LucentUI.detailTitleSpacing(14)) {
+                Text("媒体信息").font(LucentUI.detailSectionTitleFont).foregroundStyle(foreground)
                 if streams.isEmpty {
                     Text("暂无媒体流信息").font(.subheadline).foregroundStyle(foreground.opacity(0.65))
                 } else {
                     ScrollView(.horizontal, showsIndicators: false) {
-                        MediaInfoCardRow(spacing: 12) {
+                        MediaInfoCardRow(spacing: trackCardSpacing) {
                             ForEach(Array(streams.enumerated()), id: \.offset) { _, stream in
                                 streamCard(stream)
                             }
                         }
+                        #if os(tvOS)
+                        .padding(.vertical, 16)
+                        #else
                         .padding(.vertical, 2)
+                        #endif
                     }
+                    #if os(tvOS)
+                    .contentMargins(.horizontal, 0, for: .scrollContent)
+                    #else
                     .contentMargins(.trailing, 22)
+                    #endif
                     .lucentGlassScrollSurface()
+                    .lucentDetailFocusRow()
                 }
                 if let path, !path.isEmpty {
                     VStack(spacing: 4) {
@@ -1337,16 +1584,58 @@ struct DetailMediaMetadataPanel: View {
         }
     }
 
+    private var mediaInfoSectionSpacing: CGFloat {
+        #if os(tvOS)
+        60
+        #else
+        24
+        #endif
+    }
+
+    private var mediaInfoTrackWidth: CGFloat {
+        #if os(tvOS)
+        416
+        #else
+        238
+        #endif
+    }
+
+    private var trackCardSpacing: CGFloat {
+        #if os(tvOS)
+        34
+        #else
+        12
+        #endif
+    }
+
+    private var metadataLabelWidth: CGFloat {
+        #if os(tvOS)
+        116
+        #else
+        72
+        #endif
+    }
+
     private func streamCard(_ stream: JellyfinItem.MediaSource.Stream) -> some View {
         let kind = stream.type ?? "媒体流"
-        return VStack(alignment: .leading, spacing: 9) {
+        #if os(tvOS)
+        let rowSpacing: CGFloat = 13
+        #else
+        let rowSpacing: CGFloat = 9
+        #endif
+        return VStack(alignment: .leading, spacing: rowSpacing) {
             HStack(spacing: 8) {
                 Image(systemName: kind == "Video" ? "video" : kind == "Audio" ? "speaker.wave.2" : "captions.bubble")
                 Text(LocalizedStringKey(kind == "Video" ? "视频" : kind == "Audio" ? "音频" : "字幕"))
                 Spacer()
                 if stream.isDefault == true { Image(systemName: "checkmark") }
             }
-            .font(.headline).foregroundStyle(foreground)
+            #if os(tvOS)
+            .font(.system(size: 27, weight: .semibold))
+            #else
+            .font(.headline)
+            #endif
+            .foregroundStyle(foreground)
             metadataRow("标题", stream.displayTitle)
             metadataRow("语言", stream.language)
             metadataRow("编码", stream.codec)
@@ -1370,17 +1659,23 @@ struct DetailMediaMetadataPanel: View {
             metadataRow("像素格式", stream.pixelFormat)
         }
         .padding(17)
-        .frame(width: LucentUI.detailSize(238), alignment: .topLeading)
+        .frame(width: mediaInfoTrackWidth, alignment: .topLeading)
         .fixedSize(horizontal: false, vertical: true)
         .frame(minHeight: LucentUI.mediaInfoCardHeight, maxHeight: .infinity, alignment: .topLeading)
-        .lucentReadableFocus()
         .modifier(LucentGlass(shape: RoundedRectangle(cornerRadius: 24)))
+        .modifier(LucentDetailCardFocus(scale: 1.04))
     }
 
     @ViewBuilder private func metadataRow(_ label: String, _ value: String?) -> some View {
         if let value, !value.isEmpty {
             HStack(alignment: .top, spacing: 9) {
-                Text(LocalizedStringKey(label)).foregroundStyle(foreground.opacity(0.9)).frame(width: 72, alignment: .leading)
+                Text(LocalizedStringKey(label))
+                    .foregroundStyle(foreground.opacity(0.9))
+                    #if os(tvOS)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.82)
+                    #endif
+                    .frame(width: metadataLabelWidth, alignment: .leading)
                 Text(label == "语言" ? LocalizationPreferences.current.displayLocale.localizedString(forLanguageCode: value) ?? value : (value == "是" || value == "否" ? value.lucentLocalized : value)).foregroundStyle(foreground.opacity(0.62)).lineLimit(2)
                 Spacer(minLength: 0)
             }

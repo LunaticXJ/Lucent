@@ -134,7 +134,7 @@ struct PlaybackGestureSettings: View {
     var body: some View {
         Form {
             Section {
-                Picker("双击画面", selection: $doubleTap) {
+                LucentSettingsPicker("双击画面", selection: $doubleTap) {
                     Text("左右快进退 · 中间播放暂停").tag("regional")
                     Text("播放 / 暂停").tag("playPause")
                     Text("关闭").tag("off")
@@ -143,7 +143,7 @@ struct PlaybackGestureSettings: View {
             Section("滑动") {
                 Toggle("横滑调整进度", isOn: $seek)
                 if seek {
-                    Picker("横滑一屏时长", selection: $seekSpan) {
+                    LucentSettingsPicker("横滑一屏时长", selection: $seekSpan) {
                         ForEach([60.0, 120.0, 300.0], id: \.self) { Text("\(Int($0)) 秒").tag($0) }
                     }
                 }
@@ -154,7 +154,7 @@ struct PlaybackGestureSettings: View {
             Section {
                 Toggle("长按临时倍速", isOn: $hold)
                 if hold {
-                    Picker("长按倍速", selection: $holdRate) {
+                    LucentSettingsPicker("长按倍速", selection: $holdRate) {
                         ForEach([1.5, 2.0, 3.0], id: \.self) { Text("\($0.formatted(.number.locale(LocalizationPreferences.current.displayLocale)))×").tag($0) }
                     }
                 }
@@ -163,7 +163,6 @@ struct PlaybackGestureSettings: View {
         }
             .modifier(LucentSettingsPageStyle())
         .navigationTitle("播放手势")
-        .tint(.gray)
     }
 }
 #endif

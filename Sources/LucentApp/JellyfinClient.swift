@@ -51,7 +51,8 @@ struct JellyfinItem: Codable, Sendable {
     }
     struct ImageTags: Codable, Sendable {
         let primary: String?
-        enum CodingKeys: String, CodingKey { case primary = "Primary" }
+        let thumb: String?
+        enum CodingKeys: String, CodingKey { case primary = "Primary", thumb = "Thumb" }
     }
     struct Person: Codable, Sendable, Identifiable {
         let id: String?
@@ -98,6 +99,7 @@ struct JellyfinItem: Codable, Sendable {
     let userData: UserData?
     let overview: String?
     let imageTags: ImageTags?
+    let backdropImageTags: [String]?
     let path: String?
     let container: String?
     let mediaSources: [MediaSource]?
@@ -127,6 +129,7 @@ struct JellyfinItem: Codable, Sendable {
          userData: UserData? = nil,
          overview: String? = nil,
          imageTags: ImageTags? = nil,
+         backdropImageTags: [String]? = nil,
          path: String? = nil,
          container: String? = nil,
          mediaSources: [MediaSource]? = nil,
@@ -155,6 +158,7 @@ struct JellyfinItem: Codable, Sendable {
         self.userData = userData
         self.overview = overview
         self.imageTags = imageTags
+        self.backdropImageTags = backdropImageTags
         self.path = path
         self.container = container
         self.mediaSources = mediaSources
@@ -180,7 +184,7 @@ struct JellyfinItem: Codable, Sendable {
         case runTimeTicks = "RunTimeTicks"
         case userData = "UserData"
         case overview = "Overview"
-        case imageTags = "ImageTags"
+        case imageTags = "ImageTags", backdropImageTags = "BackdropImageTags"
         case path = "Path", container = "Container", mediaSources = "MediaSources"
         case collectionType = "CollectionType", criticRating = "CriticRating"
         case officialRating = "OfficialRating"

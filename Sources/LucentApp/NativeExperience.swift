@@ -1,10 +1,32 @@
 #if !os(iOS)
 import SwiftUI
 import Combine
+#if os(tvOS)
+import UIKit
+import CryptoKit
+import TVServices
+#if DEBUG
+import OSLog
+#endif
+#endif
+
+#if os(tvOS)
+private extension EnvironmentValues {
+    @Entry var focusTelevisionHomeTab: () -> Void = {}
+    @Entry var televisionCatalogChoicesOpen = false
+    @Entry var televisionTopActionsVisibilityChanged: (Bool) -> Void = { _ in }
+}
+#endif
 
 enum NativeLayout {
     #if os(tvOS)
     static let pageInset: CGFloat = 60
+    /// Child pages hide the tab bar and draw their own title row. This band
+    /// puts that row's visible bottom edge on the system tab bar's bottom edge.
+    static let sourceHeaderBottom: CGFloat = 116
+    /// Fixed distance from the shared header line to the action row below it.
+    static let sourceActionSpacing: CGFloat = 48
+    static var sourceActionTop: CGFloat { sourceHeaderBottom + sourceActionSpacing }
     static let posterWidth: CGFloat = 230
     static let landscapeWidth: CGFloat = 370
     static let gridMinimum: CGFloat = 220
@@ -23,13 +45,43 @@ enum NativeLayout {
 // The page graph is shared; only the navigation chrome differs by input device.
 enum NativeAppPage: String, CaseIterable, Identifiable {
     case home, sources, search, settings
+
     var id: String { rawValue }
-    var title: String { switch self { case .home: "首页"; case .sources: "片源"; case .search: "搜索"; case .settings: "设置" } }
-    var symbol: String { switch self { case .home: "house"; case .sources: "externaldrive"; case .search: "magnifyingglass"; case .settings: "gearshape" } }
+    var title: String {
+        switch self {
+        case .home: "首页"
+        case .sources: "片源"
+        case .search: "搜索"
+        case .settings: "设置"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .home: "house"
+        case .sources: "externaldrive"
+        case .search: "magnifyingglass"
+        case .settings: "gearshape"
+        }
+    }
 }
 
 struct NativeAppShell<Home: View, Sources: View, Search: View, Settings: View>: View {
     @Binding var page: NativeAppPage
+    let refreshCatalog: (NativeCatalog) -> Void
+    #if os(tvOS)
+    @EnvironmentObject private var library: LibraryStore
+    @AppStorage("lucent.home.selectedCatalog") private var selectedCatalog = "auto"
+    @State private var showFavorites = false
+    @AppStorage("lucent.library.displayName") private var libraryDisplayName = ""
+    @State private var showCatalogChoices = false
+    private enum TelevisionAction: Hashable { case library, favorites }
+    @FocusState private var focusedAction: TelevisionAction?
+    @FocusState private var focusedCatalogRow: String?
+    @State private var actionFocusFrame = CGRect.zero
+    @State private var showTelevisionTopActions = true
+    @State private var tabFocus = TelevisionTabFocus()
+
+    #endif
     @ViewBuilder let home: () -> Home
     @ViewBuilder let sources: () -> Sources
     @ViewBuilder let search: () -> Search
@@ -50,16 +102,326 @@ struct NativeAppShell<Home: View, Sources: View, Search: View, Settings: View>: 
         }.frame(minWidth: 900, minHeight: 640)
         #else
         TabView(selection: $page) {
-            NavigationStack { home() }.tabItem { Label("首页", systemImage: "house") }.tag(NativeAppPage.home)
+            NavigationStack {
+                home()
+                    .environment(\.focusTelevisionHomeTab, returnFocusFromHero)
+                    .environment(\.televisionCatalogChoicesOpen, showCatalogChoices)
+                    .environment(\.televisionTopActionsVisibilityChanged, updateTopActionsVisibility)
+                    .overlay(alignment: .topLeading) {
+                        GeometryReader { geometry in
+                            if showTelevisionTopActions {
+                                televisionActions
+                                    .frame(width: geometry.size.width * 0.30,
+                                           height: max(geometry.safeAreaInsets.top, 100),
+                                           alignment: .leading)
+                                    .focusSection()
+                                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
+                                        actionFocusFrame = $0
+                                    }
+                                    .frame(maxHeight: .infinity, alignment: .topLeading)
+                                    .ignoresSafeArea(edges: .top)
+                            }
+                        }
+                        .onReceive(NotificationCenter.default.publisher(for: UIFocusSystem.didUpdateNotification)) {
+                            updateHomeNavigationFocus($0)
+                        }
+                        .onReceive(NotificationCenter.default.publisher(for: UIFocusSystem.movementDidFailNotification)) {
+                            bridgeTopNavigationFocus($0)
+                        }
+                    }
+            }.tabItem { Label("首页", systemImage: "house") }.tag(NativeAppPage.home)
             sources().tabItem { Label("片源", systemImage: "externaldrive") }.tag(NativeAppPage.sources)
             NavigationStack { search() }.tabItem { Label("搜索", systemImage: "magnifyingglass") }.tag(NativeAppPage.search)
-            NavigationStack {
-                TVSettingsLayout(title: "设置", symbol: "play.rectangle.on.rectangle") { settings() }
+            GeometryReader { geometry in
+                NavigationStack {
+                    TVSettingsLayout(title: "设置", symbol: "play.rectangle.on.rectangle") { settings() }
+                }
+                .environment(\.tvSettingsPageWidth, geometry.size.width)
             }.tabItem { Label("设置", systemImage: "gearshape") }.tag(NativeAppPage.settings)
         }
         .background(TVAmbientBackground())
+        .fullScreenCover(isPresented: $showFavorites) {
+            NavigationStack {
+                LucentFavoritesView()
+                    .onExitCommand { showFavorites = false }
+                    .modifier(TVSecondaryPageChrome(title: "收藏", actionTitle: "返回",
+                                                    action: { showFavorites = false }))
+            }
+            .background { TVAmbientBackground() }
+        }
         #endif
     }
+
+    #if os(tvOS)
+    private final class TelevisionTabFocus {
+        weak var homeItem: (any UIFocusItem)?
+    }
+
+    private func isNativeHomeTabCandidate(_ item: any UIFocusItem) -> Bool {
+        guard !actionFocusFrame.isEmpty else { return false }
+        if let view = item as? UIView, let window = view.window {
+            var ancestor: UIView? = view
+            while let current = ancestor {
+                if current is UITabBar { return true }
+                ancestor = current.superview
+            }
+            let frame = view.convert(view.bounds, to: window)
+            return frame.midX >= actionFocusFrame.maxX
+                && frame.midY >= actionFocusFrame.minY
+                && frame.midY <= actionFocusFrame.maxY
+        }
+        return false
+    }
+
+    private func updateTopActionsVisibility(_ visible: Bool) {
+        showTelevisionTopActions = visible
+        if !visible { showCatalogChoices = false }
+    }
+
+    private func updateHomeNavigationFocus(_ notification: Notification) {
+        guard page == .home, !showFavorites,
+              let context = notification.userInfo?[UIFocusSystem.focusUpdateContextUserInfoKey] as? UIFocusUpdateContext else { return }
+        if let item = context.nextFocusedItem, isNativeHomeTabCandidate(item) {
+            tabFocus.homeItem = item
+            showTelevisionTopActions = true
+        } else if context.focusHeading.contains(.up), isHomeHero(context.previouslyFocusedItem) {
+            returnFocusFromHero()
+        }
+    }
+
+    private func isHomeHero(_ item: (any UIFocusItem)?) -> Bool {
+        guard let item, let window = homeWindow, !actionFocusFrame.isEmpty else { return false }
+        let frame: CGRect
+        if let view = item as? UIView {
+            frame = view.convert(view.bounds, to: window)
+        } else if let space = item.parentFocusEnvironment?.focusItemContainer?.coordinateSpace {
+            frame = space.convert(item.frame, to: window)
+        } else {
+            return false
+        }
+        return frame.height > window.bounds.height * 0.45
+            && frame.midX > window.bounds.width * 0.30
+            && frame.midX < window.bounds.width * 0.45
+            && frame.midY > actionFocusFrame.maxY
+    }
+
+    private var homeWindow: UIWindow? {
+        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows).first(where: \.isKeyWindow)
+    }
+
+    private func returnFocusFromHero() {
+        Task { @MainActor in
+            guard page == .home, !showFavorites, let window = homeWindow else { return }
+            if let current = UIFocusSystem(for: window)?.focusedItem, isNativeHomeTabCandidate(current) {
+                return
+            }
+            focusHomeTab()
+        }
+    }
+
+    private func focusHomeTab() {
+        if let item = tabFocus.homeItem, let system = UIFocusSystem(for: item) {
+            system.requestFocusUpdate(to: item)
+            system.updateFocusIfNeeded()
+            return
+        }
+
+        guard let window = homeWindow,
+              let tabBar = visibleTabBar(in: window),
+              let system = UIFocusSystem(for: tabBar) else { return }
+        system.requestFocusUpdate(to: tabBar)
+        system.updateFocusIfNeeded()
+    }
+
+    private func visibleTabBar(in view: UIView) -> UITabBar? {
+        guard !view.isHidden, view.alpha > 0 else { return nil }
+        if let tabBar = view as? UITabBar { return tabBar }
+        return view.subviews.lazy.compactMap { visibleTabBar(in: $0) }.first
+    }
+
+    private func bridgeTopNavigationFocus(_ notification: Notification) {
+        guard page == .home, !showFavorites,
+              let context = notification.userInfo?[UIFocusSystem.focusUpdateContextUserInfoKey] as? UIFocusUpdateContext else { return }
+        if context.focusHeading.contains(.up), isHomeHero(context.previouslyFocusedItem) {
+            returnFocusFromHero()
+            return
+        }
+        guard showTelevisionTopActions else { return }
+        if showCatalogChoices {
+            if context.focusHeading.contains(.right) { moveCatalogFocusToFavorites() }
+            return
+        }
+        if context.focusHeading.contains(.left) {
+            if focusedAction == .favorites {
+                focusedAction = .library
+            } else if focusedAction == nil,
+                      let item = context.previouslyFocusedItem, isNativeHomeTabCandidate(item) {
+                tabFocus.homeItem = item
+                focusedAction = .favorites
+            }
+        } else if context.focusHeading.contains(.right) {
+            if focusedAction == .library { focusedAction = .favorites }
+            else if focusedAction == .favorites { focusHomeTab() }
+        }
+    }
+
+    private var televisionActions: some View {
+        let aggregateName = libraryDisplayName.isEmpty ? "我的媒体库" : libraryDisplayName
+        let catalogs = NativeCatalog.all(in: library).map { catalog in
+            catalog.id == "library" ? NativeCatalog(id: catalog.id, name: aggregateName, asset: nil) : catalog
+        }
+        let current = catalogs.first { $0.id == selectedCatalog }
+            ?? (selectedCatalog == "auto" && library.localLibraryItems.isEmpty
+                ? catalogs.first { $0.id != "library" } : nil)
+            ?? catalogs[0]
+
+        return HStack(spacing: 16) {
+            Button {
+                showCatalogChoices = true
+            } label: {
+                Group {
+                    if let asset = current.asset {
+                        Image(asset).resizable().scaledToFit()
+                    } else {
+                        Image(systemName: "rectangle.stack")
+                    }
+                }
+                .frame(width: 32, height: 32)
+                .modifier(TelevisionActionAppearance(focused: focusedAction == .library || showCatalogChoices))
+                .accessibilityLabel("首页片源：\(current.name)")
+            }
+            .buttonStyle(TelevisionActionButtonStyle())
+            .focusEffectDisabled()
+            .focused($focusedAction, equals: .library)
+            .overlay(alignment: .topLeading) {
+                if showCatalogChoices {
+                    GeometryReader { anchor in
+                        catalogChoices(catalogs, current: current)
+                            .offset(y: anchor.size.height + 12)
+                    }
+                }
+            }
+            .zIndex(1)
+
+            Button { showFavorites = true } label: {
+                Label("收藏", systemImage: "heart")
+                    .labelStyle(.iconOnly)
+                    .frame(width: 32, height: 32)
+                    .modifier(TelevisionActionAppearance(focused: focusedAction == .favorites))
+            }
+            .buttonStyle(TelevisionActionButtonStyle())
+            .focusEffectDisabled()
+            .focused($focusedAction, equals: .favorites)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 4)
+        .modifier(LucentGlass(shape: Capsule()))
+        .padding(.leading, NativeLayout.pageInset)
+    }
+    private func catalogChoices(_ catalogs: [NativeCatalog], current: NativeCatalog) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(catalogs) { catalog in
+                    Button {
+                        selectedCatalog = catalog.id
+                        page = .home
+                        dismissCatalogChoices()
+                    } label: {
+                        HStack(spacing: 14) {
+                            Group {
+                                if let asset = catalog.asset {
+                                    Image(asset).resizable().scaledToFit()
+                                } else {
+                                    Image(systemName: "rectangle.stack")
+                                }
+                            }
+                            .frame(width: 28, height: 28)
+                            Text(catalog.name)
+                            Spacer(minLength: 8)
+                            if current.id == catalog.id { Image(systemName: "checkmark") }
+                        }
+                        .modifier(TelevisionCatalogRowAppearance(focused: focusedCatalogRow == catalog.id))
+                    }
+                    .focused($focusedCatalogRow, equals: catalog.id)
+                    .accessibilityAddTraits(current.id == catalog.id ? .isSelected : [])
+                }
+                if current.id != "library" {
+                    Divider()
+                    Button {
+                        refreshCatalog(current)
+                        dismissCatalogChoices()
+                    } label: {
+                        Label("刷新首页", systemImage: "arrow.clockwise")
+                            .modifier(TelevisionCatalogRowAppearance(focused: focusedCatalogRow == "refresh"))
+                    }
+                    .focused($focusedCatalogRow, equals: "refresh")
+                }
+            }
+            .buttonStyle(TelevisionActionButtonStyle())
+            .focusEffectDisabled()
+            .padding(16)
+        }
+        .frame(width: 420, height: min(CGFloat(catalogs.count) * 68 + (current.id == "library" ? 32 : 110), 448))
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 28))
+        .focusSection()
+        .onExitCommand { dismissCatalogChoices() }
+        .onMoveCommand { direction in
+            if direction == .right { moveCatalogFocusToFavorites() }
+        }
+        .onChange(of: focusedCatalogRow) { old, new in
+            if old != nil, new == nil, showCatalogChoices { showCatalogChoices = false }
+        }
+        .task { focusedCatalogRow = current.id }
+    }
+
+    private func moveCatalogFocusToFavorites() {
+        showCatalogChoices = false
+        focusedAction = .favorites
+    }
+
+    private func dismissCatalogChoices() {
+        showCatalogChoices = false
+        focusedAction = .library
+    }
+
+    private struct TelevisionActionButtonStyle: ButtonStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label
+        }
+    }
+
+    private struct TelevisionCatalogRowAppearance: ViewModifier {
+        let focused: Bool
+
+        func body(content: Content) -> some View {
+            content
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 14)
+                .frame(minHeight: 60)
+                .background {
+                    if focused {
+                        RoundedRectangle(cornerRadius: 14).fill(.primary.opacity(0.16))
+                    }
+                }
+                .contentShape(RoundedRectangle(cornerRadius: 14))
+        }
+    }
+
+    private struct TelevisionActionAppearance: ViewModifier {
+        let focused: Bool
+
+        func body(content: Content) -> some View {
+            content
+                .foregroundStyle(focused ? AnyShapeStyle(Color.black) : AnyShapeStyle(.primary))
+                .padding(8)
+                .background {
+                    if focused { Circle().fill(.white) }
+                }
+                .contentShape(Circle())
+        }
+    }
+    #endif
 }
 
 #if os(tvOS)
@@ -74,64 +436,337 @@ struct TVAmbientBackground: View {
     }
 }
 
+struct TVDetailArtworkFade: View {
+    var body: some View {
+        LinearGradient(stops: [
+            .init(color: .black, location: 0.93),
+            .init(color: .clear, location: 1)
+        ], startPoint: .top, endPoint: .bottom)
+    }
+}
+
 struct TVDetailHero<Title: View, Actions: View>: View {
     let summary: String
     let information: String
     var metadata: String = ""
+    var rating: Double? = nil
+    let isLoading: Bool
+    let isTitleLoading: Bool
     @ViewBuilder let title: () -> Title
     @ViewBuilder let actions: () -> Actions
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 28) {
-            title().frame(maxWidth: 500, alignment: .leading)
-            HStack(alignment: .top, spacing: 64) {
-                actions().frame(width: 480).focusSection()
-                VStack(alignment: .leading, spacing: 20) {
-                    if !metadata.isEmpty {
-                        Text(metadata).font(.system(size: 28, weight: .semibold))
+        ZStack(alignment: .bottomLeading) {
+            VStack(alignment: .leading, spacing: 30) {
+                Group {
+                    if isTitleLoading {
+                        DetailSkeletonBlock().frame(width: 330, height: 94)
+                            .frame(height: 160, alignment: .bottomLeading)
+                            .accessibilityHidden(true)
+                    } else {
+                        title()
                     }
-                    if !information.isEmpty {
-                        Text(information).font(.system(size: 26)).foregroundStyle(.secondary)
-                    }
-                    Text(summary).font(.system(size: 26)).lineLimit(3).lineSpacing(4)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(width: 480, alignment: .leading)
+                actions()
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            VStack(alignment: .leading, spacing: 10) {
+                if isLoading {
+                    DetailSkeletonBlock().frame(width: 390, height: 26)
+                    DetailSkeletonBlock().frame(width: 290, height: 22)
+                    VStack(alignment: .leading, spacing: 12) {
+                        DetailSkeletonBlock().frame(maxWidth: 820).frame(height: 21)
+                        DetailSkeletonBlock().frame(maxWidth: 640).frame(height: 21)
+                    }
+                    .padding(.top, 14)
+                } else {
+                    informationContent
+                }
+            }
+            .accessibilityHidden(isLoading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, 540)
+            .allowsHitTesting(false)
         }
-        .padding(.horizontal, 80)
+        .padding(.horizontal, LucentUI.detailPageInset)
         .padding(.bottom, 48)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
+
+    @ViewBuilder private var informationContent: some View {
+        if rating.map({ $0 > 0 }) == true || !metadata.isEmpty {
+            HStack(spacing: 12) {
+                if let rating, rating > 0 {
+                    HStack(spacing: 6) {
+                        Image(systemName: "star.fill").foregroundStyle(LucentUI.ratingTint)
+                        Text(rating, format: .number.precision(.fractionLength(1)))
+                    }
+                }
+                if !metadata.isEmpty { Text(metadata).lineLimit(1) }
+            }
+            .font(.system(size: 29, weight: .semibold))
+            .foregroundStyle(.white)
+        }
+        if !information.isEmpty {
+            Text(information)
+                .font(.system(size: 24, weight: .medium))
+                .foregroundStyle(.white.opacity(0.84))
+                .lineLimit(1)
+        }
+        if !summary.isEmpty {
+            Text(summary)
+                .font(.system(size: 26, weight: .medium))
+                .foregroundStyle(.white)
+                .lineLimit(2)
+                .lineSpacing(4)
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, 14)
+        }
+    }
+}
+
+struct TVDetailActionSkeleton: View {
+    var body: some View {
+        HStack(spacing: 28) {
+            DetailSkeletonBlock(cornerRadius: 24).frame(height: LucentUI.controlSize)
+            DetailSkeletonBlock(cornerRadius: 24).frame(height: LucentUI.controlSize)
+        }
+        .frame(width: 480)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityHidden(true)
+    }
+}
+
+struct TVSettingsHelp {
+    let title: LocalizedStringKey
+    let detail: LocalizedStringKey
+}
+
+extension FocusedValues {
+    @Entry var tvSettingsHelp: TVSettingsHelp?
+}
+
+extension EnvironmentValues {
+    @Entry var tvSettingsPageWidth: CGFloat?
+    @Entry var tvSettingsFocusScope: Namespace.ID?
 }
 
 struct TVSettingsLayout<Content: View>: View {
     let title: String
     let symbol: String
+    var illustrationAsset: String? = nil
+    var horizontalInset: CGFloat = 80
+    var initialHelp: LocalizedStringKey? = nil
+    private var showsFocusedHelp: Bool { initialHelp != nil }
+    @Environment(\.tvSettingsPageWidth) private var settingsPageWidth
+    @Namespace private var settingsFocus
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        HStack(spacing: 90) {
+        if title.isEmpty {
+            columns(settingsWidth: nil, illustrationWidth: nil)
+        } else {
+            GeometryReader { geometry in
+                let pageWidth = settingsPageWidth ?? geometry.size.width
+                let availableWidth = max(0, pageWidth - 2 * horizontalInset)
+                let formWidth = min(900, availableWidth * 0.56)
+                let illustrationWidth = max(0, availableWidth - columnSpacing - formWidth)
+                columns(settingsWidth: formWidth, illustrationWidth: illustrationWidth)
+                    .frame(maxWidth: .infinity)
+            }
+            .environment(\.tvSettingsFocusScope, showsFocusedHelp ? settingsFocus : nil)
+            .focusScope(settingsFocus)
+        }
+    }
+
+    private let columnSpacing: CGFloat = 90
+
+    private func columns(settingsWidth: CGFloat?, illustrationWidth: CGFloat?) -> some View {
+        HStack(spacing: columnSpacing) {
             VStack(spacing: 28) {
-                if title == "设置" {
-                    Image("AppIconGraphiteIcePreview")
+                if let illustrationAsset {
+                    Image(illustrationAsset)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 200, height: 200)
+                } else if title == "设置" {
+                    Image("AppIconPreview")
                         .resizable().scaledToFit().frame(width: 420, height: 420)
                         .clipShape(RoundedRectangle(cornerRadius: 80))
                 } else {
                     Image(systemName: symbol)
                         .font(.system(size: 170, weight: .ultraLight))
-                    Text(title).font(.largeTitle.weight(.semibold))
+                        .frame(height: showsFocusedHelp ? 200 : nil)
                 }
             }
             .frame(maxWidth: .infinity)
-            .accessibilityElement(children: .combine)
-            content()
-                .frame(maxWidth: 900, maxHeight: .infinity)
-                .focusSection()
+            .frame(width: illustrationWidth)
+            .accessibilityLabel(Text(LocalizedStringKey(title)))
+            .overlay(alignment: .top) {
+                if let initialHelp { TVSettingsFocusedHelp(initialHelp: initialHelp) }
+            }
+            if let settingsWidth {
+                content()
+                    .multilineTextAlignment(.leading)
+                    .scrollClipDisabled()
+                    .contentMargins(.horizontal, 32, for: .scrollContent)
+                    .frame(width: settingsWidth)
+                    .frame(maxHeight: .infinity, alignment: .topLeading)
+                    .focusSection()
+                    #if DEBUG
+                    .modifier(TVSettingsPositionDiagnostics())
+                    #endif
+            } else {
+                content()
+                    .multilineTextAlignment(.leading)
+                    .labeledContentStyle(TVLeadingFormFields())
+                    .frame(maxWidth: 900, maxHeight: .infinity, alignment: .topLeading)
+                    .focusSection()
+            }
         }
-        .padding(.horizontal, 80)
+        .padding(.horizontal, horizontalInset)
         .background(TVAmbientBackground())
     }
 }
+
+#if DEBUG
+private struct TVSettingsPositionDiagnostics: ViewModifier {
+    private static let log = Logger(subsystem: "com.lucent.app", category: "TVSettingsLayout")
+
+    func body(content: Content) -> some View {
+        content
+            .onGeometryChange(for: CGSize.self) { geometry in
+                let frame = geometry.frame(in: .global)
+                return CGSize(width: frame.minX, height: frame.width)
+            } action: { previous, current in
+                Self.log.notice("Form x/width: \(previous.width, privacy: .public)/\(previous.height, privacy: .public) → \(current.width, privacy: .public)/\(current.height, privacy: .public)")
+            }
+            .onScrollGeometryChange(for: CGFloat.self) { geometry in
+                geometry.contentOffset.x + geometry.contentInsets.leading
+            } action: { previous, current in
+                Self.log.notice("Form horizontal scroll: \(previous, privacy: .public) → \(current, privacy: .public)")
+            }
+    }
+}
+#endif
+
+private struct TVSettingsFocusedHelp: View {
+    let initialHelp: LocalizedStringKey
+    @FocusedValue(\.tvSettingsHelp) private var focusedHelp
+
+    var body: some View {
+        Text(focusedHelp?.detail ?? initialHelp)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: 450)
+            .padding(.horizontal, 24)
+            .padding(.top, 220)
+            .allowsHitTesting(false)
+    }
+}
+
+struct TVConnectionSubmitButton: View {
+    let title: LocalizedStringKey
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(title).frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.borderedProminent)
+        .buttonBorderShape(.capsule)
+    }
+}
+
+private struct TVLeadingFormFields: LabeledContentStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(alignment: .center, spacing: 24) {
+            configuration.label
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(width: 220, alignment: .leading)
+            configuration.content
+                .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+    }
+}
+
+struct TVSecondaryFormLayout<Content: View>: View {
+    @Environment(\.dismiss) private var dismiss
+    let title: LocalizedStringKey
+    var storageSymbol: String? = nil
+    var illustrationAsset: String? = nil
+    var cancel: (() -> Void)? = nil
+    var cancelDisabled = false
+    @ViewBuilder let content: () -> Content
+
+    @ViewBuilder private var pageContent: some View {
+        if storageSymbol != nil || illustrationAsset != nil {
+            TVSettingsLayout(title: "", symbol: storageSymbol ?? "server.rack",
+                             illustrationAsset: illustrationAsset, horizontalInset: 0, content: content)
+        } else {
+            content()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    var body: some View {
+        pageContent
+            .modifier(TVSecondaryPageChrome(title: title, actionTitle: "取消", actionDisabled: cancelDisabled,
+                                            actionSize: .regular, horizontalInset: 0, matchesSourceTab: true) {
+                if let cancel { cancel() } else { dismiss() }
+            })
+            .frame(maxWidth: LucentUI.sourceContentWidth)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, NativeLayout.pageInset)
+    }
+}
+
+struct TVSecondaryPageChrome: ViewModifier {
+    let title: LocalizedStringKey
+    var actionTitle: LocalizedStringKey? = nil
+    var actionDisabled = false
+    var actionSize: ControlSize = .small
+    var horizontalInset: CGFloat = NativeLayout.pageInset
+    var matchesSourceTab = false
+    var action: () -> Void = {}
+
+    func body(content: Content) -> some View {
+        content
+            .safeAreaInset(edge: .top, spacing: 0) {
+                ZStack(alignment: .trailing) {
+                    Text(title)
+                        .font(.title2.bold())
+                        .frame(maxWidth: .infinity)
+                        .accessibilityAddTraits(.isHeader)
+                    if let actionTitle {
+                        Button(action: action) {
+                            Text(actionTitle).font(actionSize == .regular ? .callout : .caption)
+                        }
+                        .controlSize(actionSize)
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.capsule)
+                        .disabled(actionDisabled)
+                    }
+                }
+                .frame(minHeight: actionSize == .regular ? LucentUI.controlSize : nil)
+                .padding(.horizontal, horizontalInset)
+                .padding(.top, matchesSourceTab ? 0 : NativeLayout.pageInset)
+                .frame(height: matchesSourceTab ? NativeLayout.sourceHeaderBottom : nil, alignment: .bottom)
+                .padding(.bottom, matchesSourceTab ? NativeLayout.sourceActionSpacing : 0)
+                .focusSection()
+            }
+            .ignoresSafeArea(edges: .top)
+            .background(TVAmbientBackground())
+            .navigationBarBackButtonHidden(true)
+            .toolbar(.hidden, for: .navigationBar)
+            .toolbar(.hidden, for: .tabBar)
+    }
+}
+
 #endif
 
 struct NativeCatalog: Identifiable, Hashable, Sendable {
@@ -213,11 +848,46 @@ struct NativeMediaCard: View {
     let entry: NativeMediaEntry
     var landscape = false
     var showsProgress = true
+    var isContinuing = false
+    var captionSpacing: CGFloat = 9
+
+    private var continuingItem: MediaCard? {
+        if let remote = entry.remote { return MediaCard(server: remote) }
+        if let local = entry.local { return MediaCard(local: local, asSeries: false) }
+        return nil
+    }
+
+    private var cachedYear: String? {
+        guard let sourceID = entry.catalog.sourceID, let itemID = entry.remote?.id else { return nil }
+        return library.cardMetadata[LibraryStore.cardKey(sourceID: sourceID, itemID: itemID)]?.year
+    }
+
+    private var embyContinuingMovie: Bool {
+        landscape && isContinuing && entry.isMovie && entry.catalog.id.hasPrefix("emby:")
+    }
+
+    private var landscapeMovieArtwork: URLRequest? {
+        guard embyContinuingMovie, let item = entry.remote, let id = entry.catalog.sourceID,
+              let source = library.embySources.first(where: { $0.id == id }),
+              let token = try? KeychainPasswordStore.embyToken(for: id) else { return nil }
+        return EmbyClient.landscapeMovieRequest(source: source, token: token, item: item)
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            LucentRemoteArtwork(request: entry.artwork(in: library, landscape: landscape), cacheKey: "native|\(entry.id)|\(landscape)", maximumPixels: landscape ? 1280 : 750)
+        let wideArtwork = landscapeMovieArtwork
+        let artworkKey = wideArtwork?.url.map { "native|\(entry.id)|\($0.path)" } ?? "native|\(entry.id)|\(landscape)"
+        VStack(alignment: .leading, spacing: captionSpacing) {
+            LucentRemoteArtwork(request: wideArtwork ?? entry.artwork(in: library, landscape: landscape),
+                                cacheKey: artworkKey, maximumPixels: landscape ? 1280 : 750,
+                                fitsImage: embyContinuingMovie && wideArtwork == nil)
                 .aspectRatio(landscape ? 16.0 / 9 : 2.0 / 3, contentMode: .fit)
-                .overlay(alignment: .bottomTrailing) { if let rating = entry.rating { LucentRatingBadge(rating: rating).padding(.trailing, 4).padding(.bottom, landscape ? 44 : 4) } }
+                .frame(width: isContinuing ? NativeLayout.landscapeWidth : nil,
+                       height: isContinuing ? NativeLayout.landscapeWidth * 9 / 16 : nil)
+                .overlay(alignment: .bottomTrailing) {
+                    if !isContinuing, let rating = entry.rating {
+                        LucentRatingBadge(rating: rating).padding(.trailing, 4).padding(.bottom, landscape ? 44 : 4)
+                    }
+                }
                 .overlay(alignment: .bottom) {
                     if landscape && showsProgress { LucentPlaybackProgressOverlay(position: entry.position, duration: entry.duration, progress: entry.progress) }
                 }
@@ -225,7 +895,11 @@ struct NativeMediaCard: View {
                 #if os(tvOS)
                 .hoverEffect(.highlight)
                 #endif
-            LucentPosterCaption(title: entry.title, subtitle: showsProgress && landscape && !entry.isMovie ? nil : entry.yearText, lines: 1)
+            if isContinuing, let item = continuingItem {
+                HomeContinuingCaption(item: item, cachedYear: cachedYear)
+            } else {
+                LucentPosterCaption(title: entry.title, subtitle: showsProgress && landscape && !entry.isMovie ? nil : entry.yearText, lines: 1)
+            }
         }.contentShape(Rectangle())
     }
 }
@@ -254,6 +928,11 @@ struct NativeShelf: Identifiable, Hashable, Sendable {
         case latest([JellyfinItem]), resume([JellyfinItem]), libraries([JellyfinItem]), failure(String?)
     }
     private var generation = UUID()
+    private var displayedContext: String?
+
+    func isDisplaying(catalog: NativeCatalog, library: LibraryStore) -> Bool {
+        displayedContext == contextKey(catalog, library)
+    }
     private func contextKey(_ catalog: NativeCatalog, _ library: LibraryStore) -> String {
         let id = catalog.sourceID
         let connection: String
@@ -266,12 +945,23 @@ struct NativeShelf: Identifiable, Hashable, Sendable {
     func load(catalog: NativeCatalog, library: LibraryStore, force: Bool = false, rootOnly: Bool = false) async {
         let request = UUID(); generation = request
         error = nil; shelfErrors = [:]
-        guard catalog.id != "library" else { shelves = []; loading = false; return }
+        guard catalog.id != "library" else { displayedContext = nil; shelves = []; loading = false; return }
         let cacheKey = contextKey(catalog, library)
+        #if os(tvOS)
+        let keepsExistingContent = displayedContext == cacheKey && !shelves.isEmpty
+        #else
+        let keepsExistingContent = false
+        #endif
+        displayedContext = cacheKey
         if !force, let saved = snapshots[cacheKey], Date().timeIntervalSince(saved.date) < 86_400 {
             shelves = saved.shelves; shelfErrors = saved.errors; error = saved.rootError
             if saved.rootError == nil && saved.errors.isEmpty && Date().timeIntervalSince(saved.date) < 60 { loading = false; return }
-        } else { shelves = [] }
+        } else if !keepsExistingContent { shelves = [] }
+        #if os(tvOS)
+        let publishIncrementally = shelves.isEmpty
+        #else
+        let publishIncrementally = true
+        #endif
         loading = true
         defer { if generation == request { loading = false } }
         do {
@@ -307,16 +997,20 @@ struct NativeShelf: Identifiable, Hashable, Sendable {
                             .init(id: "latest", title: "最近入库", entries: new.filter { $0.type != "Episode" }.map { .init(catalog: catalog, remote: $0, plex: nil, local: nil) }),
                             .init(id: "libraries", title: "我的媒体", entries: libraries.map { .init(catalog: catalog, remote: $0, plex: nil, local: nil) }, landscape: true)
                         ]
+                        #if os(macOS)
                         shelves = result.filter { !$0.entries.isEmpty }
+                        #endif
                     }
                 }
                 try Task.checkCancellation()
                 guard generation == request else { return }
-                if rootOnly { return }
+                if rootOnly { shelves = result.filter { !$0.entries.isEmpty }; return }
                 // Bound server concurrency and keep the server's library order.
                 var pages: [String: [JellyfinItem]] = [:]
-                let roots = result
-                shelves = roots + libraries.map { .init(id: $0.id, title: $0.name, entries: [], parentID: $0.id) }
+                let roots = result.filter { !$0.entries.isEmpty }
+                if publishIncrementally {
+                    shelves = roots + libraries.map { .init(id: $0.id, title: $0.name, entries: [], parentID: $0.id) }
+                }
                 for start in stride(from: 0, to: libraries.count, by: 4) {
                     let batch = Array(libraries[start..<min(start + 4, libraries.count)])
                     let values = await withTaskGroup(of: (String, [JellyfinItem], String?).self) { group in
@@ -338,9 +1032,11 @@ struct NativeShelf: Identifiable, Hashable, Sendable {
                     pages.merge(values) { _, new in new }
                     try Task.checkCancellation()
                     guard generation == request else { return }
-                    shelves = roots + libraries.map { view in
-                        .init(id: view.id, title: view.name,
-                            entries: (pages[view.id] ?? []).map { .init(catalog: catalog, remote: $0, plex: nil, local: nil) }, parentID: view.id)
+                    if publishIncrementally {
+                        shelves = roots + libraries.map { view in
+                            .init(id: view.id, title: view.name,
+                                entries: (pages[view.id] ?? []).map { .init(catalog: catalog, remote: $0, plex: nil, local: nil) }, parentID: view.id)
+                        }
                     }
                 }
                 result += libraries.map { view in .init(id: view.id, title: view.name, entries: (pages[view.id] ?? []).map { .init(catalog: catalog, remote: $0, plex: nil, local: nil) }, parentID: view.id) }
@@ -373,17 +1069,161 @@ struct NativeShelf: Identifiable, Hashable, Sendable {
     }
 }
 
+#if os(tvOS)
+extension NativeHomeModel {
+    func topShelfRoute(for poster: RecentTopShelf.Poster, catalogID: String, library: LibraryStore) async -> NativeEntryRoute? {
+        let prefix = catalogID + ":"
+        guard poster.id.hasPrefix(prefix) else { return nil }
+        let itemID = String(poster.id.dropFirst(prefix.count))
+        if catalogID == "library" {
+            guard let id = UUID(uuidString: itemID),
+                  library.visibleItems.contains(where: { $0.id == id && $0.missingSince == nil }) else { return nil }
+            return .detail(id)
+        }
+        guard let catalog = NativeCatalog.all(in: library).first(where: { $0.id == catalogID }),
+              let sourceID = catalog.sourceID,
+              let source = library.embySources.first(where: { $0.id == sourceID }),
+              let token = try? KeychainPasswordStore.embyToken(for: sourceID) else { return nil }
+        if isDisplaying(catalog: catalog, library: library),
+           let entry = shelves.first(where: { $0.id == "continue" })?.entries.first(where: { $0.id == poster.id }) {
+            return entry.destination(in: library)
+        }
+        let profileID = library.activeProfile?.id
+        guard let remote = try? await ServerDetailClient.item(baseAddress: source.baseAddress, userID: source.userID, itemID: itemID, token: token),
+              library.activeProfile?.id == profileID,
+              library.embySources.contains(where: { $0.id == sourceID && $0.baseAddress == source.baseAddress && $0.userID == source.userID }) else { return nil }
+        return .detail(library.openEmbyItem(sourceID: sourceID, remote: remote).id)
+    }
+
+    func publishTopShelf(catalogID: String, entries: [NativeMediaEntry]?, library: LibraryStore) async {
+        guard !Task.isCancelled, let directory = RecentTopShelf.directory else { return }
+        let profileID = library.activeProfile?.id
+        var previous = RecentTopShelf.read(from: directory)
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            if let snapshot = previous, snapshot.profileID != profileID || snapshot.catalogID != catalogID {
+                let empty = RecentTopShelf(catalogID: catalogID, profileID: profileID, posters: [])
+                try empty.write(to: directory)
+                TVTopShelfContentProvider.topShelfContentDidChange()
+                previous = empty
+            }
+            guard let entries else { return }
+            var posters: [RecentTopShelf.Poster] = []
+            for entry in entries {
+                guard !Task.isCancelled, library.activeProfile?.id == profileID else { return }
+                if let poster = await topShelfPoster(for: entry, directory: directory, profileID: profileID, library: library) {
+                    posters.append(poster)
+                }
+            }
+            guard !Task.isCancelled, library.activeProfile?.id == profileID else { return }
+            let snapshot = RecentTopShelf(catalogID: catalogID, profileID: profileID, posters: posters)
+            if snapshot != previous {
+                try snapshot.write(to: directory)
+                TVTopShelfContentProvider.topShelfContentDidChange()
+            }
+            let retained = Set(posters.map(\.filename))
+            for file in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+                where file.pathExtension == "jpg" && !retained.contains(file.lastPathComponent) {
+                try? FileManager.default.removeItem(at: file)
+            }
+        } catch {
+            // Keep the last complete snapshot if the shared container cannot be updated.
+        }
+    }
+
+    private func topShelfArtwork(for entry: NativeMediaEntry, library: LibraryStore) -> (request: URLRequest, id: String)? {
+        if let local = entry.local, local.identity?.seriesName != nil {
+            guard let poster = local.metadata?.posterURL else { return nil }
+            return (URLRequest(url: library.posterURL(for: local) ?? poster), entry.id)
+        }
+        if let remote = entry.remote, remote.type == "Episode" {
+            guard let seriesID = remote.seriesId, !seriesID.isEmpty, let sourceID = entry.catalog.sourceID else { return nil }
+            let id = entry.catalog.id + ":" + seriesID
+            if let source = library.embySources.first(where: { $0.id == sourceID }),
+               let token = try? KeychainPasswordStore.embyToken(for: sourceID),
+               let request = EmbyClient.posterRequest(source: source, token: token, itemID: seriesID) {
+                return (request, id)
+            }
+            if let source = library.jellyfinSources.first(where: { $0.id == sourceID }),
+               let token = try? KeychainPasswordStore.jellyfinToken(for: sourceID),
+               let request = JellyfinClient.posterRequest(source: source, token: token, itemID: seriesID) {
+                return (request, id)
+            }
+            return nil
+        }
+        guard entry.plex?.type != "episode", let request = entry.artwork(in: library) else { return nil }
+        return (request, entry.id)
+    }
+
+    private func topShelfPoster(for entry: NativeMediaEntry, directory: URL, profileID: UUID?, library: LibraryStore) async -> RecentTopShelf.Poster? {
+        guard let artwork = topShelfArtwork(for: entry, library: library), let url = artwork.request.url else { return nil }
+        var request = artwork.request
+        request.timeoutInterval = 8
+        let imageRequest = request
+        let key = "\(profileID?.uuidString ?? "default")|\(artwork.id)|\(url.absoluteString)"
+        let filename = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined() + ".jpg"
+        let destination = directory.appendingPathComponent(filename)
+        do {
+            if !FileManager.default.fileExists(atPath: destination.path) {
+                if url.isFileURL {
+                    try FileManager.default.copyItem(at: url, to: destination)
+                } else {
+                    let data = try await LocalMediaCache.shared.imageData(key: "native|\(artwork.id)|false") {
+                        let (data, response) = try await URLSession.shared.data(for: imageRequest)
+                        guard let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode),
+                              response.mimeType?.hasPrefix("image/") == true, data.count <= 5_000_000 else {
+                            throw URLError(.badServerResponse)
+                        }
+                        return data
+                    }
+                    try Task.checkCancellation()
+                    try data.write(to: destination, options: .atomic)
+                }
+            }
+            return .init(id: entry.id, title: entry.title, filename: filename)
+        } catch {
+            return nil
+        }
+    }
+}
+#endif
+
 struct NativeHomeView: View {
     @EnvironmentObject private var library: LibraryStore
     @AppStorage("lucent.home.selectedCatalog") private var selection = "auto"
     @ObservedObject var model: NativeHomeModel
+    #if os(tvOS)
+    @Binding var topShelfSelection: NativeEntryRoute?
+    #endif
     @State private var selected: NativeEntryRoute?
     @SceneStorage("lucent.home.nativeHeroIndex") private var heroIndex = 0
     @State private var allShelf: NativeShelf?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.contentLocalizationID) private var contentLocalizationID
     @State private var heroArtwork: TMDBService.DetailArtwork?
-    @State private var heroVisible = true
+    #if os(tvOS)
+    @Environment(\.focusTelevisionHomeTab) private var focusTelevisionHomeTab
+    @Environment(\.televisionCatalogChoicesOpen) private var televisionCatalogChoicesOpen
+    @Environment(\.televisionTopActionsVisibilityChanged) private var televisionTopActionsVisibilityChanged
+    @FocusState private var heroFocused: Bool
+    @State private var topNavigationInset: CGFloat = 0
+    @State private var loadedLocalProfile: String?
+    private var localProfileKey: String { library.activeProfile?.id.uuidString ?? "default" }
+    private var isHomeLoading: Bool {
+        if catalog.id == "library" {
+            return loadedLocalProfile != localProfileKey && !library.localLibraryItems.isEmpty
+        }
+        return !model.isDisplaying(catalog: catalog, library: library) || model.loading
+    }
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var heroColors: (dark: Color, light: Color)?
+    private var homeBackground: Color {
+        guard !heroes.isEmpty, let heroColors else { return LucentUI.page }
+        return colorScheme == .dark ? heroColors.dark : heroColors.light
+    }
+    #endif
+    private var currentHeroIndex: Int { min(max(0, heroIndex), max(0, heroes.count - 1)) }
     let showSources: () -> Void
     private var catalogs: [NativeCatalog] { NativeCatalog.all(in: library) }
     private var catalog: NativeCatalog {
@@ -412,106 +1252,76 @@ struct NativeHomeView: View {
         }.value
         guard !Task.isCancelled, catalog.id == context.id, library.activeProfile?.id == profileID else { return }
         model.localShelves = values; model.localProfileID = profileID
+        #if os(tvOS)
+        loadedLocalProfile = localProfileKey
+        #endif
     }
-    private var shelves: [NativeShelf] { catalog.id == "library" ? localShelves : model.shelves }
+    private var shelves: [NativeShelf] {
+        if catalog.id == "library" { return localShelves }
+        #if os(tvOS)
+        guard model.isDisplaying(catalog: catalog, library: library) else { return [] }
+        #endif
+        return model.shelves
+    }
+    #if os(tvOS)
+    private var topShelfEntries: [NativeMediaEntry]? {
+        if catalog.id == "library" {
+            guard loadedLocalProfile == localProfileKey || library.localLibraryItems.isEmpty else { return nil }
+        } else {
+            guard model.isDisplaying(catalog: catalog, library: library),
+                  !model.loading || shelves.contains(where: { $0.id == "continue" }) else { return nil }
+            if model.error != nil, !shelves.contains(where: { $0.id == "continue" }) { return nil }
+        }
+        let shelfID = catalog.id == "library" ? LocalCatalogCollection.continueWatching.rawValue : "continue"
+        return Array(shelves.first { $0.id == shelfID }?.entries.prefix(Self.homeShelfLimit) ?? [])
+    }
+    #endif
+    private static let homeShelfLimit = 24
+    private var visibleShelves: [NativeShelf] {
+        #if os(tvOS)
+        shelves.filter { $0.id != "latest" }
+        #else
+        shelves
+        #endif
+    }
     private var heroes: [NativeMediaEntry] { Array((shelves.first(where: { !$0.landscape })?.entries ?? []).prefix(8)) }
-    var body: some View {
+    private var homeScroll: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 30) {
-                if !heroes.isEmpty {
-                    hero
-                        .onScrollVisibilityChange(threshold: 0.5) { visible in
-                            withAnimation(.easeInOut(duration: 0.35)) { heroVisible = visible }
-                        }
-                }
-                if catalog.id == "library", !library.localLibraryItems.isEmpty {
-                    NavigationLink { LocalCatalogCollectionView(collection: .mediaLibraries, detailPresented: .constant(false)) } label: {
-                        Label("我的媒体", systemImage: "square.grid.2x2").font(.title2.bold())
-                    }
-                }
-                if model.loading { LucentLoadingView(title: "正在读取内容").frame(maxWidth: .infinity).padding(50) }
-                if let error = model.error { LucentStateView(title: "读取失败", symbol: "wifi.exclamationmark", message: error, actionTitle: "重试") { refresh() } }
-                if !model.loading && model.error == nil && shelves.isEmpty {
-                    LucentStateView(title: catalog.id == "library" ? "空空如也" : "暂无影片", symbol: "film",
-                        actionTitle: catalog.id == "library" ? "配置聚合媒体库" : "添加片源") {
-                        if catalog.id == "library" { UserDefaults.standard.set(0, forKey: "lucent.sources.selectedKind") }
-                        showSources()
-                    }.frame(maxWidth: .infinity, minHeight: 400)
-                }
-                ForEach(shelves) { shelf in
-                    VStack(alignment: .leading, spacing: 16) {
-                        HStack {
-                            Text(LocalizedStringKey(shelf.title)).font(.title2.bold())
-                            Spacer()
-                            Button("查看全部") { allShelf = shelf }
-                        }
-                        if let message = model.shelfErrors[shelf.id] {
-                            LucentStateView(title: "读取失败", message: message, actionTitle: "重试") { refresh() }
-                        } else if shelf.entries.isEmpty && model.loading {
-                            ProgressView().frame(maxWidth: .infinity).padding(30)
-                        }
-                        ScrollView(.horizontal) {
-                            LazyHStack(alignment: .top, spacing: 22) {
-                                ForEach(shelf.entries.prefix(24)) { entry in
-                                    Button { selected = entry.destination(in: library) } label: { NativeMediaCard(entry: entry, landscape: shelf.landscape, showsProgress: shelf.id == "continue").frame(width: cardWidth(shelf.landscape)) }
-                                        .buttonStyle(.borderless).buttonBorderShape(.roundedRectangle)
-                                }
-                            }.padding(20)
-                        }
-                        .scrollClipDisabled()
-                        .focusSection()
-                    }
-                }
+                #if os(tvOS)
+                if !heroes.isEmpty { hero }
+                else if isHomeLoading { homeHeroSkeleton }
+                #else
+                if !heroes.isEmpty { hero }
+                #endif
+                homeSections
             }
+            #if os(macOS)
             .padding(.horizontal, contentInset)
+            #endif
             .padding(.bottom, contentInset)
         }
-        .background(LucentUI.page)
         #if os(tvOS)
+        .background { homeBackground.ignoresSafeArea() }
+        .onScrollGeometryChange(for: Bool.self) { geometry in
+            geometry.contentOffset.y + geometry.contentInsets.top <= 44
+        } action: { _, visible in
+            televisionTopActionsVisibilityChanged(visible)
+        }
         .contentMargins(.horizontal, 0, for: .scrollContent)
-        .background {
-            GeometryReader { geometry in
-                if !heroes.isEmpty {
-                    NativeHeroBackground(entry: heroes[min(heroIndex, heroes.count - 1)])
-                        .frame(width: geometry.size.width, height: geometry.size.height)
-                        .clipped()
-                        .overlay {
-                            Rectangle().fill(.regularMaterial)
-                                .mask {
-                                    LinearGradient(stops: [
-                                        .init(color: .black, location: 0),
-                                        .init(color: .black.opacity(heroVisible ? 0.1 : 1), location: 0.65),
-                                        .init(color: .clear, location: 1)
-                                    ], startPoint: .bottom, endPoint: .top)
-                                }
-                        }
-                }
-            }
-            .ignoresSafeArea()
-        }
+        .scrollClipDisabled()
+        .lucentHideTopScrollEdge()
         .toolbar(.hidden, for: .navigationBar)
-        .ignoresSafeArea(edges: .top)
-        .overlay(alignment: .topLeading) {
-            HStack(spacing: 24) {
-                Menu {
-                    Picker("首页内容", selection: $selection) {
-                        ForEach(catalogs) { value in Text(value.name).tag(value.id) }
-                    }
-                    Button("刷新首页", systemImage: "arrow.clockwise") { refresh() }
-                } label: {
-                    HStack(spacing: 12) {
-                        if let asset = catalog.asset { Image(asset).resizable().scaledToFit().frame(width: 32, height: 32) }
-                        Text(catalog.name).font(.callout.weight(.semibold))
-                    }
-                }
-                NavigationLink { LucentFavoritesView().environmentObject(library) } label: { Image(systemName: "heart") }
-            }
-            .buttonStyle(.borderless)
-            .padding(.leading, 60).padding(.top, 38)
+        .toolbarBackground(.hidden, for: .tabBar)
+        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: {
+            topNavigationInset = $0
         }
+        .ignoresSafeArea(edges: [.leading, .trailing])
         #else
+        .background(LucentUI.page)
         .lucentPageTitle(catalog.name)
         #endif
+        #if os(macOS)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 NavigationLink { LucentFavoritesView().environmentObject(library) } label: {
@@ -531,11 +1341,24 @@ struct NativeHomeView: View {
                 .labelStyle(.iconOnly)
             }
         }
+        #endif
+    }
+
+    var body: some View {
+        homeScroll
         .task(id: "\(catalog.id)|\(localRebuild)") { await rebuildLocalShelves() }
         .onReceive(library.$catalogStructureRevision.debounce(for: .milliseconds(250), scheduler: RunLoop.main)) { _ in localRebuild = UUID() }
         .onReceive(library.$items.debounce(for: .milliseconds(250), scheduler: RunLoop.main)) { _ in localRebuild = UUID() }
         .task(id: catalog.id + "|" + (library.activeProfile?.id.uuidString ?? "default") + "|" + contentLocalizationID) { await model.load(catalog: catalog, library: library) }
+        #if os(tvOS)
+        .task(id: [catalog.id, localProfileKey, contentLocalizationID, String(topShelfEntries != nil)] + (topShelfEntries ?? []).map(\.id)) {
+            await model.publishTopShelf(catalogID: catalog.id, entries: topShelfEntries, library: library)
+        }
+        #endif
         .navigationDestination(item: $selected) { NativeEntryPage(route: $0).environmentObject(library) }
+        #if os(tvOS)
+        .navigationDestination(item: $topShelfSelection) { NativeEntryPage(route: $0).environmentObject(library) }
+        #endif
         .navigationDestination(item: $allShelf) { shelf in
             if let context = shelf.entries.first?.catalog,
                let id = context.sourceID, let source = library.embySources.first(where: { $0.id == id }),
@@ -549,6 +1372,181 @@ struct NativeHomeView: View {
             } else { NativeShelfGrid(shelf: shelf).environmentObject(library) }
         }
     }
+    private var showsHomeLoading: Bool {
+        #if os(tvOS)
+        isHomeLoading
+        #else
+        model.loading
+        #endif
+    }
+
+    #if os(tvOS)
+    private var homeHeroSkeleton: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            DetailSkeletonBlock().frame(width: 430, height: 126)
+            DetailSkeletonBlock().frame(width: 144, height: 24)
+            DetailSkeletonBlock().frame(width: 570, height: 22)
+            DetailSkeletonBlock().frame(width: 420, height: 22)
+        }
+        .padding(.horizontal, contentInset)
+        .padding(.bottom, 54)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .containerRelativeFrame(.vertical, alignment: .bottomLeading) { height, _ in height * 0.89 }
+        .background {
+            GeometryReader { geometry in
+                DetailSkeletonBlock(cornerRadius: 0)
+                    .frame(height: geometry.size.height + topNavigationInset)
+                    .mask { HeroArtworkFade(start: UnitPoint(x: 0.5, y: 0.56)) }
+                    .offset(y: -topNavigationInset)
+            }
+        }
+        .accessibilityHidden(true)
+        .allowsHitTesting(false)
+    }
+
+    private func shelfSkeleton(landscape: Bool) -> some View {
+        let width = cardWidth(landscape)
+        return HStack(spacing: homeCardSpacing) {
+            ForEach(0..<4) { _ in
+                VStack(alignment: .leading, spacing: homeCaptionSpacing) {
+                    DetailSkeletonBlock(cornerRadius: LucentUI.cardRadius)
+                        .frame(width: width, height: landscape ? width * 9 / 16 : width * 1.5)
+                    DetailSkeletonBlock().frame(width: width * 0.65, height: 20)
+                    DetailSkeletonBlock().frame(width: width * 0.33, height: 15)
+                }
+            }
+        }
+        .padding(.vertical, 20)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityHidden(true)
+        .allowsHitTesting(false)
+    }
+    #endif
+
+    private var homeSections: some View {
+        LazyVStack(alignment: .leading, spacing: 30) {
+            #if os(tvOS)
+            if isHomeLoading && visibleShelves.isEmpty {
+                VStack(alignment: .leading, spacing: 16) {
+                    DetailSkeletonBlock().frame(width: 136, height: 24)
+                        .frame(height: 44)
+                    shelfSkeleton(landscape: true)
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("正在读取内容")
+            }
+            #else
+            localMediaShortcut
+            if model.loading { LucentLoadingView(title: "正在读取内容").frame(maxWidth: .infinity).padding(50) }
+            #endif
+            if let error = model.error { LucentStateView(title: "读取失败", symbol: "wifi.exclamationmark", message: error, actionTitle: "重试") { refresh() } }
+            if !showsHomeLoading && model.error == nil && shelves.isEmpty {
+                LucentStateView(title: catalog.id == "library" ? "空空如也" : "暂无影片", symbol: "film",
+                    actionTitle: catalog.id == "library" ? "配置聚合媒体库" : "添加片源") {
+                    if catalog.id == "library" { UserDefaults.standard.set(0, forKey: "lucent.sources.selectedKind") }
+                    showSources()
+                }.frame(maxWidth: .infinity, minHeight: 400)
+            }
+            ForEach(visibleShelves) { shelf in
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack {
+                        #if os(tvOS)
+                        Button { allShelf = shelf } label: {
+                            Text(LocalizedStringKey(shelf.title))
+                                .font(LucentUI.detailSectionTitleFont)
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        Spacer(minLength: 0)
+                        #else
+                        Text(LocalizedStringKey(shelf.title)).font(.title2.bold())
+                        Spacer()
+                        Button("查看全部") { allShelf = shelf }
+                        #endif
+                    }
+                    #if os(tvOS)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .focusSection()
+                    #endif
+                    if let message = model.shelfErrors[shelf.id] {
+                        LucentStateView(title: "读取失败", message: message, actionTitle: "重试") { refresh() }
+                    } else if shelf.entries.isEmpty && model.loading {
+                        #if os(tvOS)
+                        shelfSkeleton(landscape: shelf.landscape)
+                        #else
+                        ProgressView().frame(maxWidth: .infinity).padding(30)
+                        #endif
+                    }
+                    if !shelf.entries.isEmpty {
+                        ScrollView(.horizontal) {
+                            LazyHStack(alignment: .top, spacing: homeCardSpacing) {
+                                ForEach(shelf.entries.prefix(Self.homeShelfLimit)) { entry in
+                                    Button { selected = entry.destination(in: library) } label: {
+                                        homeShelfCard(entry, shelf: shelf)
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .buttonBorderShape(.roundedRectangle)
+                                }
+                            }
+                            .padding(.vertical, 20)
+                            #if os(macOS)
+                            .padding(.horizontal, 20)
+                            #endif
+                        }
+                        #if os(tvOS)
+                        .contentMargins(.horizontal, 0, for: .scrollContent)
+                        #endif
+                        .scrollClipDisabled()
+                        .focusSection()
+                    }
+                }
+            }
+            #if os(tvOS)
+            localMediaShortcut
+            #endif
+        }
+        #if os(tvOS)
+        .padding(.horizontal, contentInset)
+        #endif
+    }
+
+    #if os(tvOS)
+    private var homeCaptionSpacing: CGFloat { 30 }
+    #endif
+
+    private func homeShelfCard(_ entry: NativeMediaEntry, shelf: NativeShelf) -> some View {
+        #if os(tvOS)
+        let isContinuing = shelf.id == "continue" || shelf.id == LocalCatalogCollection.continueWatching.rawValue
+        return NativeMediaCard(entry: entry, landscape: shelf.landscape, showsProgress: isContinuing,
+                               isContinuing: isContinuing, captionSpacing: homeCaptionSpacing)
+            .frame(width: cardWidth(shelf.landscape))
+        #else
+        return NativeMediaCard(entry: entry, landscape: shelf.landscape, showsProgress: shelf.id == "continue")
+            .frame(width: cardWidth(shelf.landscape))
+        #endif
+    }
+
+    @ViewBuilder private var localMediaShortcut: some View {
+        if catalog.id == "library", !library.localLibraryItems.isEmpty {
+            NavigationLink { LocalCatalogCollectionView(collection: .mediaLibraries, detailPresented: .constant(false)) } label: {
+                #if os(tvOS)
+                Label("我的媒体", systemImage: "square.grid.2x2").font(.title3.weight(.semibold))
+                #else
+                Label("我的媒体", systemImage: "square.grid.2x2").font(.title2.bold())
+                #endif
+            }
+        }
+    }
+
+    private var homeCardSpacing: CGFloat {
+        #if os(tvOS)
+        44
+        #else
+        22
+        #endif
+    }
+
     private var contentInset: CGFloat {
         #if os(tvOS)
         60
@@ -563,16 +1561,14 @@ struct NativeHomeView: View {
         landscape ? 280 : 160
         #endif
     }
-    private var heroHeight: CGFloat {
-        #if os(tvOS)
-        820
-        #else
-        440
-        #endif
-    }
     private var hero: some View {
-        let entry = heroes[min(heroIndex, heroes.count - 1)]
-        return VStack(alignment: .leading, spacing: 16) {
+        let entry = heroes[currentHeroIndex]
+        return Group {
+            #if os(tvOS)
+            televisionHero(entry)
+                .accessibilityHidden(true)
+            #else
+            VStack(alignment: .leading, spacing: 16) {
                 DetailTitleArtwork(url: heroArtwork?.logoURL, title: heroArtwork?.localizedTitle ?? entry.title).frame(maxWidth: 420, alignment: .leading)
                 if let rating = entry.rating { Label(rating.formatted(.number.precision(.fractionLength(1))), systemImage: "star.fill").font(.caption).foregroundStyle(.yellow) }
                 Text(entry.overview).font(.footnote).foregroundStyle(.white).lineLimit(3).frame(maxWidth: 720, alignment: .leading)
@@ -584,9 +1580,19 @@ struct NativeHomeView: View {
                     Button("下一部", systemImage: "chevron.right") { heroIndex = (heroIndex + 1) % heroes.count }
                 }
         }
+            #endif
+        }
+        #if os(macOS)
         .padding(32)
+        #endif
         .frame(maxWidth: .infinity, alignment: .leading)
-        .frame(height: heroHeight, alignment: .bottomLeading)
+        #if os(tvOS)
+        .containerRelativeFrame(.vertical, alignment: .bottomLeading) { viewportHeight, _ in
+            viewportHeight * 0.89
+        }
+        #else
+        .frame(height: 440, alignment: .bottomLeading)
+        #endif
         #if !os(tvOS)
         .background {
             GeometryReader { geometry in
@@ -597,8 +1603,54 @@ struct NativeHomeView: View {
         }
         #endif
         #if os(tvOS)
-        .padding(.horizontal, -contentInset)
-        .focusSection()
+        .background {
+            GeometryReader { geometry in
+                NativeHeroBackground(entry: entry) { image in
+                    guard heroes.indices.contains(currentHeroIndex), heroes[currentHeroIndex].id == entry.id else { return }
+                    let colors = DetailPosterPalette.colors(from: image, darkFallback: .black)
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.55)) { heroColors = colors }
+                }
+                .id(entry.id)
+                .frame(width: geometry.size.width, height: geometry.size.height + topNavigationInset)
+                .clipped()
+                .mask { HeroArtworkFade(start: UnitPoint(x: 0.5, y: 0.56)) }
+                .offset(y: -topNavigationInset)
+            }
+            .allowsHitTesting(false)
+        }
+        .overlay {
+            GeometryReader { geometry in
+                // The section accepts focus from every column while the button stays under Home.
+                heroFocusButton(entry)
+                    .frame(width: geometry.size.width * 0.08, height: geometry.size.height)
+                    .position(x: geometry.size.width * 0.37, y: geometry.size.height / 2)
+            }
+            .focusSection()
+        }
+        .overlay(alignment: .bottom) {
+            if heroes.count > 1 {
+                HStack(spacing: 8) {
+                    ForEach(heroes.indices, id: \.self) { index in
+                        Circle()
+                            .fill(.white.opacity(index == currentHeroIndex ? 1 : 0.42))
+                            .frame(width: 8, height: 8)
+                    }
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("第 \(currentHeroIndex + 1) 张，共 \(heroes.count) 张")
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 5)
+                    .background(.black.opacity(0.38), in: Capsule())
+                    .padding(.bottom, 16)
+                    .allowsHitTesting(false)
+            }
+        }
+        .overlay(alignment: .leading) {
+            if heroFocused && heroes.count > 1 { carouselArrow("chevron.left").padding(.leading, contentInset) }
+        }
+        .overlay(alignment: .trailing) {
+            if heroFocused && heroes.count > 1 { carouselArrow("chevron.right").padding(.trailing, contentInset) }
+        }
         #else
         .clipShape(RoundedRectangle(cornerRadius: 24)).focusSection()
         #endif
@@ -612,6 +1664,79 @@ struct NativeHomeView: View {
                 guard !Task.isCancelled else { return }; heroArtwork = artwork
             }
     }
+    #if os(tvOS)
+    private func heroFocusButton(_ entry: NativeMediaEntry) -> some View {
+        Button { selected = entry.destination(in: library) } label: {
+            Color.clear.contentShape(Rectangle())
+        }
+        .buttonStyle(HeroArtworkButtonStyle())
+        .disabled(televisionCatalogChoicesOpen)
+        .focusEffectDisabled()
+        .focused($heroFocused)
+        .accessibilityLabel(heroArtwork?.localizedTitle ?? entry.title)
+        .onMoveCommand { direction in
+            guard heroFocused else { return }
+            switch direction {
+            case .up: focusTelevisionHomeTab()
+            case .left where heroes.count > 1:
+                heroIndex = (currentHeroIndex + heroes.count - 1) % heroes.count
+            case .right where heroes.count > 1:
+                heroIndex = (currentHeroIndex + 1) % heroes.count
+            default: break
+            }
+        }
+    }
+
+    private func televisionHero(_ entry: NativeMediaEntry) -> some View {
+        let genres = entry.remote?.genres ?? entry.local?.metadata?.genres ?? []
+        let type = genres.isEmpty
+            ? (entry.isMovie ? "电影".lucentLocalized : "剧集".lucentLocalized)
+            : genres.prefix(2).joined(separator: "、")
+
+        return VStack(alignment: .leading, spacing: 20) {
+            DetailTitleArtwork(
+                url: heroArtwork?.logoURL,
+                title: heroArtwork?.localizedTitle ?? entry.title,
+                maximumWidth: 500, maximumHeight: 180, foreground: .white
+            )
+            HStack(spacing: 18) {
+                if let rating = entry.rating, rating > 0 {
+                    HStack(spacing: 7) {
+                        Image(systemName: "star.fill").foregroundStyle(.orange)
+                        Text(rating.formatted(.number.precision(.fractionLength(1))))
+                    }
+                }
+                if let year = entry.yearText { Text(year) }
+                Text(type).lineLimit(1)
+            }
+            .font(.system(size: 24, weight: .semibold))
+            if !entry.overview.isEmpty {
+                Text(entry.overview).font(.system(size: 27)).lineLimit(3).lineSpacing(5)
+            }
+        }
+        .foregroundStyle(.white)
+        .frame(maxWidth: 650, alignment: .leading)
+        .padding(.horizontal, contentInset)
+        .padding(.bottom, 54)
+    }
+
+    private struct HeroArtworkButtonStyle: ButtonStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label
+        }
+    }
+
+    private func carouselArrow(_ symbol: String) -> some View {
+        Image(systemName: symbol)
+            .font(.title3.weight(.semibold))
+            .foregroundStyle(.white)
+            .frame(width: 64, height: 64)
+            .background(.black.opacity(0.45), in: Circle())
+            .accessibilityHidden(true)
+            .allowsHitTesting(false)
+    }
+    #endif
+
     private func refresh() { Task { await model.load(catalog: catalog, library: library, force: true) }; if catalog.id == "library" { library.refreshFolders() } }
 }
 
@@ -637,15 +1762,16 @@ struct NativeShelfGrid: View {
 private struct NativeHeroBackground: View {
     @EnvironmentObject private var library: LibraryStore
     let entry: NativeMediaEntry
+    var onImage: ((LucentPlatformImage) -> Void)? = nil
     var body: some View {
         if let id = entry.catalog.sourceID,
            let source = library.embySources.first(where: { $0.id == id }), let remote = entry.remote {
-            SeriesArtwork(baseAddress: source.baseAddress, token: try? KeychainPasswordStore.embyToken(for: id), itemID: remote.id, backdrop: true, fallback: nil, maximumWidth: 1800)
+            SeriesArtwork(baseAddress: source.baseAddress, token: try? KeychainPasswordStore.embyToken(for: id), itemID: remote.id, backdrop: true, fallback: nil, maximumWidth: 1800, onImage: onImage)
         } else if let id = entry.catalog.sourceID,
                   let source = library.jellyfinSources.first(where: { $0.id == id }), let remote = entry.remote {
-            SeriesArtwork(baseAddress: source.baseAddress, token: try? KeychainPasswordStore.jellyfinToken(for: id), itemID: remote.id, backdrop: true, fallback: nil, maximumWidth: 1800)
+            SeriesArtwork(baseAddress: source.baseAddress, token: try? KeychainPasswordStore.jellyfinToken(for: id), itemID: remote.id, backdrop: true, fallback: nil, maximumWidth: 1800, onImage: onImage)
         } else {
-            LucentRemoteArtwork(request: entry.artwork(in: library, landscape: true), cacheKey: "hero|\(entry.id)", maximumPixels: 1800)
+            LucentRemoteArtwork(request: entry.artwork(in: library, landscape: true), cacheKey: "hero|\(entry.id)", maximumPixels: 1800, onImage: onImage)
         }
     }
 }

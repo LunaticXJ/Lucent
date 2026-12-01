@@ -42,10 +42,10 @@ struct PlaybackProgressSettings: View {
     var body: some View {
         Form {
             Section {
-                Picker("开始记忆进度", selection: $minimum) {
+                LucentSettingsPicker("开始记忆进度", selection: $minimum, prefersInitialFocus: true) {
                     ForEach([0.0, 1, 2, 3, 5, 10], id: \.self) { Text("\(Int($0))%").tag($0) }
                 }
-                Picker("视为播放完成", selection: $completed) {
+                LucentSettingsPicker("视为播放完成", selection: $completed) {
                     ForEach([80.0, 85, 90, 95, 98], id: \.self) { Text("\(Int($0))%").tag($0) }
                 }
             } footer: { Text("低于开始比例时不保存续播点；达到完成比例后标记已看完，下次从头播放。") }
@@ -55,6 +55,5 @@ struct PlaybackProgressSettings: View {
         }
             .modifier(LucentSettingsPageStyle())
         .navigationTitle("进度记忆")
-        .tint(.gray)
     }
 }

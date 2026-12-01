@@ -136,10 +136,14 @@ struct AetherAVKitSurface: UIViewControllerRepresentable {
 
     func makeUIViewController(context: Context) -> AVPlayerViewController {
         let controller = AVPlayerViewController()
+        // Disable AVKit's controls before player binding or gravity can load its view.
+        controller.showsPlaybackControls = false
         controller.player = detachForPictureInPicture ? nil : player
         player?.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
         controller.videoGravity = videoGravity
-        controller.showsPlaybackControls = false
+        #if os(tvOS)
+        controller.view.isUserInteractionEnabled = false
+        #endif
         controller.allowsPictureInPicturePlayback = false
         #if os(iOS)
         controller.canStartPictureInPictureAutomaticallyFromInline = false
@@ -168,15 +172,18 @@ struct PlayerSurface: UIViewControllerRepresentable {
 
     func makeUIViewController(context: Context) -> AVPlayerViewController {
         let controller = AVPlayerViewController()
+        // Disable AVKit's controls before player binding or gravity can load its view.
+        controller.showsPlaybackControls = false
         controller.player = detachForPictureInPicture ? nil : player
         player.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
         controller.videoGravity = videoGravity
+        #if os(tvOS)
+        controller.view.isUserInteractionEnabled = false
+        #endif
         controller.allowsPictureInPicturePlayback = false
         #if os(iOS)
         controller.canStartPictureInPictureAutomaticallyFromInline = false
         #endif
-        // PlaybackView owns the controls and the shared loading indicator.
-        controller.showsPlaybackControls = false
         return controller
     }
 

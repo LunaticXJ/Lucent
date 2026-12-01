@@ -115,24 +115,6 @@ extension View {
     }
 }
 
-/// Remote-friendly value selection uses the same persisted binding as touch/keyboard sliders.
-struct LucentValueSlider: View {
-    @Binding var value: Double
-    let range: ClosedRange<Double>
-    var step: Double = 0.05
-    var body: some View {
-        #if os(tvOS)
-        HStack {
-            Button("减小", systemImage: "minus") { value = max(range.lowerBound, value - step) }
-            Text(value.formatted(.number.precision(.fractionLength(0...2)))).monospacedDigit()
-            Button("增大", systemImage: "plus") { value = min(range.upperBound, value + step) }
-        }
-        #else
-        Slider(value: $value, in: range, step: step)
-        #endif
-    }
-}
-
 #if !os(iOS)
 struct HomeMatchedSource: ViewModifier {
     let key: String
@@ -145,7 +127,7 @@ struct NativePlaybackInputSettings: View {
     var body: some View {
         Form {
             Section("播放控制") {
-                Picker("快进 / 快退间隔", selection: $interval) {
+                LucentSettingsPicker("快进 / 快退间隔", selection: $interval, prefersInitialFocus: true) {
                     ForEach([5.0, 10, 15, 30], id: \.self) { Text("\(Int($0)) 秒").tag($0) }
                 }
                 #if os(macOS)
@@ -203,11 +185,32 @@ extension View {
     }
 }
 
+#if os(tvOS)
+extension EnvironmentValues {
+    @Entry var dismissTelevisionPlayback: (() -> Void)?
+}
+#endif
+
 extension View {
     @ViewBuilder func lucentPlaybackPresentation<Destination: View>(isPresented: Binding<Bool>,
         onDismiss: @escaping () -> Void, @ViewBuilder content: @escaping () -> Destination) -> some View {
         #if os(macOS)
         sheet(isPresented: isPresented, onDismiss: onDismiss) { content().frame(minWidth: 1000, minHeight: 600) }
+        #elseif os(tvOS)
+        // Keep the system modal presenter out of the remote Back responder chain.
+        disabled(isPresented.wrappedValue)
+            .accessibilityHidden(isPresented.wrappedValue)
+            .overlay {
+                if isPresented.wrappedValue {
+                    content()
+                        .environment(\.dismissTelevisionPlayback, { isPresented.wrappedValue = false })
+                        .ignoresSafeArea()
+                }
+            }
+            .toolbar(isPresented.wrappedValue ? .hidden : .automatic, for: .tabBar)
+            .onChange(of: isPresented.wrappedValue) { wasPresented, presented in
+                if wasPresented && !presented { onDismiss() }
+            }
         #else
         fullScreenCover(isPresented: isPresented, onDismiss: onDismiss, content: content)
         #endif

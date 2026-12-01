@@ -203,7 +203,7 @@ enum CloudUserPreferences {
         "lucent.locale.interface", "lucent.locale.content", "lucent.locale.subtitles", "lucent.locale.audio",
         "lucent.danmaku.enabled", "lucent.danmaku.opacity", "lucent.danmaku.fontSize", "lucent.danmaku.area",
         "lucent.danmaku.customServers", "lucent.danmaku.selectedServer",
-        "lucent.danmaku.duration", "lucent.danmaku.offset", "lucent.danmaku.blocked",
+        "lucent.danmaku.duration", "lucent.danmaku.offset", "lucent.danmaku.blocked", "lucent.danmaku.scrollFixedComments",
         "lucent.library.home.continue", "lucent.library.home.movies", "lucent.library.home.series",
         "lucent.library.home.favorites", "lucent.library.home.unwatched",
         "lucent.gestures.doubleTap", "lucent.gestures.seek", "lucent.gestures.seekSpan",

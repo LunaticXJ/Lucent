@@ -19,10 +19,20 @@ struct NativeSearchView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                HStack {
-                    TextField("搜索电影或剧集", text: $query).submitLabel(.search).onSubmit(search)
-                    Button("搜索", systemImage: "magnifyingglass", action: search).disabled(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }.padding(18).background(LucentUI.panel, in: RoundedRectangle(cornerRadius: 18))
+                HStack(spacing: 16) {
+                    searchField
+                    #if os(macOS)
+                    searchButton
+                    #endif
+                }
+                #if os(tvOS)
+                .frame(maxWidth: 780)
+                .frame(maxWidth: .infinity)
+                .focusSection()
+                #else
+                .padding(18)
+                .background(LucentUI.panel, in: RoundedRectangle(cornerRadius: 18))
+                #endif
                 if busy { LucentLoadingView(title: "正在搜索") }
                 if !submitted.isEmpty {
                     Picker("搜索范围", selection: $scope) { Text("聚合媒体库").tag(0); Text("影视服务器").tag(1) }.pickerStyle(.segmented)
@@ -46,7 +56,12 @@ struct NativeSearchView: View {
                     NativeSearchShelf(entries: recommendations)
                 }
             }.padding(NativeLayout.pageInset)
-        }.background(LucentUI.page).lucentPageTitle(submitted.isEmpty ? "搜索" : "搜索：\(submitted)")
+        }.background(LucentUI.page)
+            #if os(tvOS)
+            .toolbar(.hidden, for: .navigationBar)
+            #else
+            .lucentPageTitle(submitted.isEmpty ? "搜索" : "搜索：\(submitted)")
+            #endif
             .task {
                 if submitted.isEmpty {
                     scope = NativeCatalog.all(in: library).contains(where: { $0.id != "library" }) ? 1 : 0
@@ -57,6 +72,15 @@ struct NativeSearchView: View {
             }
             .onDisappear { searchTask?.cancel(); generation = UUID(); busy = false }
     }
+    private var searchField: some View {
+        TextField("搜索电影或剧集", text: $query).submitLabel(.search).onSubmit(search)
+    }
+
+    private var searchButton: some View {
+        Button("搜索", systemImage: "magnifyingglass", action: search)
+            .disabled(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
+
     private var recommendations: [NativeMediaEntry] {
         let visible = Set(library.visibleItems.map(\.id))
         let values = library.localCatalogCards.filter { visible.contains($0.id) }.sorted { $0.addedAt > $1.addedAt }
@@ -162,7 +186,15 @@ private struct NativeSearchShelf: View {
         ScrollView(.horizontal) {
             LazyHStack(alignment: .top, spacing: 22) {
                 ForEach(entries) { entry in
-                    Button { selected = entry.destination(in: library) } label: { NativeMediaCard(entry: entry).frame(width: NativeLayout.posterWidth) }.lucentContentButtonStyle()
+                    Button { selected = entry.destination(in: library) } label: {
+                        NativeMediaCard(entry: entry).frame(width: NativeLayout.posterWidth)
+                    }
+                    #if os(tvOS)
+                    .buttonStyle(.borderless)
+                    .buttonBorderShape(.roundedRectangle)
+                    #else
+                    .lucentContentButtonStyle()
+                    #endif
                 }
             }.padding(20)
         }.focusSection().navigationDestination(item: $selected) { NativeEntryPage(route: $0).environmentObject(library) }

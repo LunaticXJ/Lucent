@@ -7,6 +7,11 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		974E5A100000000000000006 /* RecentTopShelf.swift in Sources */ = {isa = PBXBuildFile; fileRef = 974E5A100000000000000001; };
+		974E5A100000000000000007 /* RecentTopShelf.swift in Sources */ = {isa = PBXBuildFile; fileRef = 974E5A100000000000000001; };
+		974E5A100000000000000008 /* TopShelfProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 974E5A100000000000000002; };
+		974E5A100000000000000009 /* Localizable.strings in Resources */ = {isa = PBXBuildFile; fileRef = 974E5A100000000000000004; };
+		974E5A10000000000000000A /* LucentTopShelf.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = 974E5A100000000000000005; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		A13C48D25681C101003A27D1 /* LucentBrandLaunch.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = A13C48D25681C101003A27D2 /* LucentBrandLaunch.storyboard */; };
 		003BF4DAF08E93334E94569C /* MetadataMatchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB61CECD00AF476B45B5B456 /* MetadataMatchView.swift */; };
 		00851FA4619CDA27ABEE5D91 /* HTTPDownloader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 63F0C5CFCD219967D8C56420 /* HTTPDownloader.swift */; };
@@ -308,6 +313,15 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXCopyFilesBuildPhase section */
+		974E5A10000000000000000B /* Embed App Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (974E5A10000000000000000A /* LucentTopShelf.appex in Embed App Extensions */, );
+			name = "Embed App Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		26EEFB3501A0197EA71EC59F /* Embed Frameworks */ = {
 			isa = PBXCopyFilesBuildPhase;
 			buildActionMask = 2147483647;
@@ -344,6 +358,10 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		974E5A100000000000000001 /* RecentTopShelf.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/TopShelfShared/RecentTopShelf.swift; sourceTree = SOURCE_ROOT; };
+		974E5A100000000000000002 /* TopShelfProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LucentTopShelf/TopShelfProvider.swift; sourceTree = SOURCE_ROOT; };
+		974E5A100000000000000003 /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "Sources/LucentTopShelf/zh-Hans.lproj/Localizable.strings"; sourceTree = SOURCE_ROOT; };
+		974E5A100000000000000005 /* LucentTopShelf.appex */ = {isa = PBXFileReference; explicitFileType = wrapper.app-extension; includeInIndex = 0; path = LucentTopShelf.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		A13C48D25681C101003A27D2 /* LucentBrandLaunch.storyboard */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; path = Generated/LucentBrandLaunch.storyboard; sourceTree = SOURCE_ROOT; };
 		01708FE3B303834E6076CE73 /* LucentUI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LucentUI.swift; sourceTree = "<group>"; };
 		04E544A82F1CA8933FE2B117 /* SubtitleFonts */ = {isa = PBXFileReference; lastKnownFileType = folder; name = SubtitleFonts; path = Sources/LucentApp/Resources/SubtitleFonts; sourceTree = SOURCE_ROOT; };
@@ -488,6 +506,9 @@
 			children = (
 				04E544A82F1CA8933FE2B117 /* SubtitleFonts */,
 				D58DC4521887DA036879238E /* LucentApp */,
+				974E5A100000000000000002 /* TopShelfProvider.swift */,
+				974E5A100000000000000001 /* RecentTopShelf.swift */,
+				974E5A100000000000000004 /* Localizable.strings */,
 				696E54D0E5973D216C7BC921 /* Packages */,
 				DFBC46A0FF64B77CEBF5F6E2 /* Frameworks */,
 				7ACB513364E1041EA4BC2321 /* Products */,
@@ -508,6 +529,7 @@
 				573A54B8D4EF46144B6CCD59 /* Lucent-iOS.app */,
 				609E3AE700D13572742EEAF6 /* Lucent-macOS.app */,
 				C33ECAD42376B61A16E2982A /* Lucent-tvOS.app */,
+				974E5A100000000000000005 /* LucentTopShelf.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -631,7 +653,45 @@
 		};
 /* End PBXGroup section */
 
+/* Begin PBXVariantGroup section */
+		974E5A100000000000000004 /* Localizable.strings */ = {
+			isa = PBXVariantGroup;
+			children = (974E5A100000000000000003 /* zh-Hans */, );
+			name = Localizable.strings;
+			sourceTree = "<group>";
+		};
+/* End PBXVariantGroup section */
+
+/* Begin PBXContainerItemProxy section */
+		974E5A10000000000000000F = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 43E0DF3AB31AD7491ACC3BB0;
+			proxyType = 1;
+			remoteGlobalIDString = 974E5A10000000000000000E;
+			remoteInfo = LucentTopShelf;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXTargetDependency section */
+		974E5A100000000000000010 = {
+			isa = PBXTargetDependency;
+			target = 974E5A10000000000000000E /* LucentTopShelf */;
+			targetProxy = 974E5A10000000000000000F;
+		};
+/* End PBXTargetDependency section */
+
 /* Begin PBXNativeTarget section */
+		974E5A10000000000000000E /* LucentTopShelf */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 974E5A100000000000000011;
+			buildPhases = (974E5A10000000000000000C, 974E5A10000000000000000D, );
+			buildRules = ();
+			dependencies = ();
+			name = LucentTopShelf;
+			productName = LucentTopShelf;
+			productReference = 974E5A100000000000000005 /* LucentTopShelf.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 		6DEA580241BD9987329159ED /* Lucent-iOS */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = E49A9E64DA99D745B310F736 /* Build configuration list for PBXNativeTarget "Lucent-iOS" */;
@@ -663,10 +723,12 @@
 				710B5844730A8E3F25F30ECD /* Resources */,
 				F5B706826E0AB21C9EE2FF03 /* Frameworks */,
 				A45E4687097905DC5B645D17 /* Embed Frameworks */,
+				974E5A10000000000000000B /* Embed App Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				974E5A100000000000000010,
 			);
 			name = "Lucent-tvOS";
 			packageProductDependencies = (
@@ -733,12 +795,19 @@
 			targets = (
 				6DEA580241BD9987329159ED /* Lucent-iOS */,
 				CDD99C34A2661974FE4C663A /* Lucent-tvOS */,
+				974E5A10000000000000000E /* LucentTopShelf */,
 				DC0878ADCDECB37D7DF35D6B /* Lucent-macOS */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
+		974E5A10000000000000000D /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (974E5A100000000000000009, );
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		2930AF92A880F8CA1A916791 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -773,10 +842,17 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
+		974E5A10000000000000000C /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (974E5A100000000000000008, 974E5A100000000000000007, );
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		83588062EBBDA311E2C3DB77 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				974E5A100000000000000006 /* RecentTopShelf.swift in Sources */,
 				D308A47DFE6FB4CEF73F064F /* AggregateLibraryModels.swift in Sources */,
 				60C45B8F96C820A04EB25064 /* AggregateLibraryViews.swift in Sources */,
 				B91AD1EB1820391B29FC8DEA /* AppAppearance.swift in Sources */,
@@ -1070,6 +1146,34 @@
 /* End PBXSourcesBuildPhase section */
 
 /* Begin XCBuildConfiguration section */
+		974E5A100000000000000013 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Generated/TopShelf.entitlements;
+				INFOPLIST_FILE = "Generated/TopShelf-Info.plist";
+				PRODUCT_BUNDLE_IDENTIFIER = com.lucent.app.tvos.topshelf;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = appletvos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = 3;
+			};
+			name = Release;
+		};
+		974E5A100000000000000012 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Generated/TopShelf.entitlements;
+				INFOPLIST_FILE = "Generated/TopShelf-Info.plist";
+				PRODUCT_BUNDLE_IDENTIFIER = com.lucent.app.tvos.topshelf;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = appletvos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = 3;
+			};
+			name = Debug;
+		};
 		2436A09E91D5AF9533BA6E05 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -1316,6 +1420,12 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		974E5A100000000000000011 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (974E5A100000000000000012, 974E5A100000000000000013, );
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
 		14B9C5A282B985B3D0982F86 /* Build configuration list for PBXNativeTarget "Lucent-macOS" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (

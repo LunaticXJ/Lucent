@@ -56,6 +56,7 @@ struct StorageConnectionEditor: View {
     let kind: Kind
     var existingID: UUID? = nil
     let close: () -> Void
+    var embedded = false
     @State private var name = ""
     @State private var host = ""
     @State private var path = ""
@@ -66,7 +67,9 @@ struct StorageConnectionEditor: View {
     @State private var domain = ""
     @State private var share = ""
     @State private var syncAllowed = true
+    #if !os(tvOS)
     @State private var showPassword = false
+    #endif
     @State private var loaded = false
     @State private var passwordLoaded = false
     @State private var shares: [String] = []
@@ -89,86 +92,133 @@ struct StorageConnectionEditor: View {
         value.path = trimmed.isEmpty ? "/" : (trimmed.hasPrefix("/") ? trimmed : "/" + trimmed)
         return value.url?.absoluteString
     }
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(spacing:22) {
-                    LucentFormField("名称") { TextField("必填",text:$name) }
-                    LucentFormField("同步") { Toggle("允许云端同步",isOn:$syncAllowed) }
-                    if kind == .webDAV {
-                        LucentFormField("协议") { Toggle("HTTPS",isOn:$https) }
-                    }
-                    LucentFormField("服务器地址") { TextField("必填（127.0.0.1 / sample.com）",text:$host).lucentURLInput() }
-                    if kind == .webDAV {
-                        LucentFormField("端口号") { TextField(https ? "443" : "80",text:$port).lucentTimeInput() }
-                    }
-                    LucentFormField("用户名") { TextField("选填，留空以访客身份登录",text:$username).textContentType(.username) }
-                    LucentFormField("密码") {
-                        LucentPasswordInput(text: $password, visible: $showPassword, placeholder: "选填").privacySensitive()
-                    }
-                    if kind == .webDAV {
-                        LucentFormField("路径") { TextField("选填（默认 /）",text:$path) }
-                    } else {
-                        LucentFormField("域名") { TextField("选填",text:$domain) }
-                        LucentFormField("共享名称") { TextField("必填，也可从下方选择",text:$share) }
-                        VStack(alignment:.leading,spacing:9) {
-                            HStack {
-                                Text("可用的共享").font(.system(size:15,weight:.semibold)).foregroundStyle(.secondary)
-                                Spacer()
-                                Button { findShares() } label: {
-                                    if checking { ProgressView().controlSize(.small) } else { Text("查找") }
-                                }.disabled(host.isEmpty || checking)
-                            }.padding(.horizontal,15)
-                            if !shares.isEmpty {
-                                VStack(spacing:0) {
-                                    ForEach(shares,id:\.self) { value in
-                                        Button { share = value } label: {
-                                            HStack { Text(value); Spacer(); Image(systemName:share == value ? "checkmark" : "chevron.right") }
-                                                .padding(18).contentShape(Rectangle())
-                                        }.buttonStyle(.plain)
-                                    }
-                                }.background(LucentUI.panel,in:RoundedRectangle(cornerRadius:24))
-                            }
-                            ForEach(discovery.hosts,id:\.self) { server in
-                                Button { host = server; findShares() } label: {
-                                    HStack { Text(server); Spacer(); Image(systemName:"chevron.right").foregroundStyle(.secondary) }
-                                        .padding(18).frame(maxWidth:.infinity)
-                                        .background(LucentUI.panel,in:RoundedRectangle(cornerRadius:24))
-                                }.buttonStyle(.plain)
-                            }
+    @ViewBuilder var body: some View {
+        if embedded {
+            editorPage
+        } else {
+            NavigationStack { editorPage }
+        }
+    }
+
+    @ViewBuilder private var editorPage: some View {
+        #if os(tvOS)
+        TVSecondaryFormLayout(title: LocalizedStringKey(title),
+                              storageSymbol: kind == .smb ? "externaldrive.connected.to.line.below" : "network",
+                              cancel: close) {
+            connectionForm
+        }
+        #else
+        connectionForm
+        #endif
+    }
+
+    private var connectionFieldSpacing: CGFloat {
+        #if os(tvOS)
+        14
+        #else
+        22
+        #endif
+    }
+
+    private var connectionForm: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: connectionFieldSpacing) {
+                LucentFormField("名称") { TextField("必填",text:$name) }
+                LucentFormField("同步") { Toggle("允许云端同步",isOn:$syncAllowed) }
+                if kind == .webDAV {
+                    LucentFormField("协议") { Toggle("HTTPS",isOn:$https) }
+                }
+                LucentFormField("服务器地址") { TextField("必填（127.0.0.1 / sample.com）",text:$host).lucentURLInput() }
+                if kind == .webDAV {
+                    LucentFormField("端口号") { TextField(https ? "443" : "80",text:$port).lucentTimeInput() }
+                }
+                LucentFormField("用户名") { TextField("选填，留空以访客身份登录",text:$username).textContentType(.username) }
+                LucentFormField("密码") {
+                    #if os(tvOS)
+                    SecureField("选填", text: $password).textContentType(.password).privacySensitive()
+                    #else
+                    LucentPasswordInput(text: $password, visible: $showPassword, placeholder: "选填").privacySensitive()
+                    #endif
+                }
+                if kind == .webDAV {
+                    LucentFormField("路径") { TextField("选填（默认 /）",text:$path) }
+                } else {
+                    LucentFormField("域名") { TextField("选填",text:$domain) }
+                    LucentFormField("共享名称") { TextField("必填，也可从下方选择",text:$share) }
+                    VStack(alignment:.leading,spacing:9) {
+                        HStack {
+                            Text("可用的共享").font(.system(size:15,weight:.semibold)).foregroundStyle(.secondary)
+                            Spacer()
+                            Button { findShares() } label: {
+                                if checking { ProgressView().controlSize(.small) } else { Text("查找") }
+                            }.disabled(host.isEmpty || checking)
+                        }.padding(.horizontal,15)
+                        if !shares.isEmpty {
+                            VStack(spacing:0) {
+                                ForEach(shares,id:\.self) { value in
+                                    Button { share = value } label: {
+                                        HStack { Text(value); Spacer(); Image(systemName:share == value ? "checkmark" : "chevron.right") }
+                                            .padding(18).contentShape(Rectangle())
+                                    }.buttonStyle(.plain)
+                                }
+                            }.background(LucentUI.panel,in:RoundedRectangle(cornerRadius:24))
+                        }
+                        ForEach(discovery.hosts,id:\.self) { server in
+                            Button { host = server; findShares() } label: {
+                                HStack { Text(server); Spacer(); Image(systemName:"chevron.right").foregroundStyle(.secondary) }
+                                    .padding(18).frame(maxWidth:.infinity)
+                                    .background(LucentUI.panel,in:RoundedRectangle(cornerRadius:24))
+                            }.buttonStyle(.plain)
                         }
                     }
-                    if let error { Text(error).font(.footnote).foregroundStyle(.red).frame(maxWidth:.infinity,alignment:.leading) }
-                }.padding(.horizontal,20).padding(.top,24).padding(.bottom,32)
-            }
-            .background(LucentUI.page)
-            .lucentTextInput().autocorrectionDisabled()
-            .navigationTitle(title).lucentNavigationTitleStyle()
-            .toolbar {
-                LucentEditorToolbar(actionTitle: existingID == nil ? "添加" : "保存", canSave: valid, close: close, save: save)
-            }
-            .tint(LucentUI.selectionTint)
-            #if !os(tvOS)
-            .toggleStyle(SwitchToggleStyle(tint: LucentUI.switchTint))
-            #endif
-            .onChange(of:https) { old,new in if port == (old ? "443" : "80") { port = new ? "443" : "80" } }
-            .onChange(of:host) { _,value in absorb(value) }
-            .onAppear {
-                guard !loaded else { return }; loaded = true
-                if kind == .smb { discovery.start() }
-                guard let id = existingID else { name = kind == .smb ? "我的 SMB" : "我的 WebDAV"; return }
-                if kind == .smb, let source = library.smbSources.first(where: { $0.id == id }) {
-                    name = source.name; host = source.host; share = source.share; username = source.username
-                    domain = source.domain ?? ""; syncAllowed = source.syncAllowed != false
-                    if let value = try? KeychainPasswordStore.get(for:id) { password = value; passwordLoaded = true }
-                } else if let source = library.webDAVSources.first(where: { $0.id == id }) {
-                    name = source.name; username = source.username; syncAllowed = source.syncAllowed != false
-                    absorb(source.baseAddress)
-                    if let value = try? KeychainPasswordStore.webDAVPassword(for:id) { password = value; passwordLoaded = true }
                 }
+                if let error { Text(error).font(.footnote).foregroundStyle(.red).frame(maxWidth:.infinity,alignment:.leading) }
+                #if os(tvOS)
+                LabeledContent {
+                    TVConnectionSubmitButton(title: existingID == nil ? "添加" : "保存", action: save)
+                        .disabled(!valid)
+                } label: {
+                    EmptyView()
+                }
+                #endif
             }
-            .onDisappear { discovery.stop() }
+            #if !os(tvOS)
+            .padding(.horizontal, 20)
+            #endif
+            .padding(.top, 24)
+            .padding(.bottom, 32)
         }
+        .background(LucentUI.page)
+        .lucentTextInput().autocorrectionDisabled()
+        #if !os(tvOS)
+        .navigationTitle(title).lucentNavigationTitleStyle()
+        .toolbar {
+            LucentEditorToolbar(actionTitle: existingID == nil ? "添加" : "保存", canSave: valid, close: close, save: save)
+        }
+        #endif
+        #if !os(iOS)
+        .tint(LucentUI.selectionTint)
+        #endif
+        #if !os(tvOS)
+        .toggleStyle(SwitchToggleStyle(tint: LucentUI.switchTint))
+        #endif
+        .onChange(of:https) { old,new in if port == (old ? "443" : "80") { port = new ? "443" : "80" } }
+        .onChange(of:host) { _,value in absorb(value) }
+        .onAppear {
+            guard !loaded else { return }; loaded = true
+            if kind == .smb { discovery.start() }
+            guard let id = existingID else { name = kind == .smb ? "我的 SMB" : "我的 WebDAV"; return }
+            if kind == .smb, let source = library.smbSources.first(where: { $0.id == id }) {
+                name = source.name; host = source.host; share = source.share; username = source.username
+                domain = source.domain ?? ""; syncAllowed = source.syncAllowed != false
+                if let value = try? KeychainPasswordStore.get(for:id) { password = value; passwordLoaded = true }
+            } else if let source = library.webDAVSources.first(where: { $0.id == id }) {
+                name = source.name; username = source.username; syncAllowed = source.syncAllowed != false
+                absorb(source.baseAddress)
+                if let value = try? KeychainPasswordStore.webDAVPassword(for:id) { password = value; passwordLoaded = true }
+            }
+        }
+        .onDisappear { discovery.stop() }
     }
     private func absorb(_ value: String) {
         guard value.contains("://"), let url = URLComponents(string:value), url.user == nil, url.password == nil,

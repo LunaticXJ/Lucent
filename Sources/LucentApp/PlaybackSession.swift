@@ -626,17 +626,22 @@ final class PlaybackSession: ObservableObject {
         smbServer?.stop()
         smbServer = nil
         let mediaSourceID = activeEmbyMediaSourceID ?? serverMediaSourceID
+        let generation = sourceLoadGeneration
         loadingTask = Task { [weak self] in
-            defer { self?.loadingTask = nil }
+            defer {
+                if !Task.isCancelled, self?.sourceLoadGeneration == generation { self?.loadingTask = nil }
+            }
             do {
                 let fallback = try await EmbyClient.transcodingURL(
                     source: source, token: token, itemID: itemID,
                     mediaSourceID: mediaSourceID, bitrate: bitrate)
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, self?.sourceLoadGeneration == generation else { return }
                 self?.play(url: fallback)
             } catch {
+                guard !Task.isCancelled, self?.sourceLoadGeneration == generation else { return }
                 let prefix = originalFailure.map { "直连失败：\($0.localizedDescription)；" } ?? ""
-                self?.message = "\(prefix)Emby 转码不可用：\(error.localizedDescription)"
+                let detail = PlaybackDiagnosticPrivacy.removingMediaURLs(from: error.localizedDescription)
+                self?.message = "\(prefix)Emby 转码不可用：\(detail)"
             }
         }
     }
@@ -1772,7 +1777,8 @@ final class PlaybackSession: ObservableObject {
                 return
             }
             if retryDirectMPV() { return }
-            message = playbackError
+            let sourceError = directPlaybackFailure.map { "（\($0)）" } ?? ""
+            message = playbackError + sourceError
         }
         if mpvEngine.ended { finishCurrentPlayback(); return }
         let mediaDuration = mpvEngine.duration
@@ -2047,6 +2053,28 @@ final class PlaybackSession: ObservableObject {
         togglePlayback()
     }
 
+    #if os(iOS) || os(tvOS)
+    private var returningFromBackground = false
+
+    func markPlaybackBackgrounded() {
+        returningFromBackground = true
+    }
+
+    func restorePlaybackAfterBackground() {
+        guard returningFromBackground else { return }
+        returningFromBackground = false
+        guard playbackRequested, !isClosed, !didFinish, !currentEngineHasFailed,
+              engineSwitchTarget == nil, !isPreparing, !isSeekingPlayback else { return }
+
+        // The engine can pause during suspension without changing playback intent.
+        let native = useAether ? aetherAVPlayer : player
+        if useMPV ? mpvEngineStorage?.isPaused == true
+            : (native?.timeControlStatus == .paused || (useAether && aetherEngineStorage?.state == .paused)) {
+            applyPlaybackIntent()
+        }
+    }
+    #endif
+
     func synchronizeSystemTransport() {
         guard !isClosed, engineSwitchTarget == nil, !isPreparing,
               !isSeekingPlayback, !isBuffering, !didFinish else { return }
@@ -2069,6 +2097,11 @@ final class PlaybackSession: ObservableObject {
             return
         }
         playbackRequested.toggle()
+        applyPlaybackIntent()
+        handoverTrace("user playback intent \(playbackRequested)")
+    }
+
+    private func applyPlaybackIntent() {
         if useMPV && (!useAether || switchingToAether) {
             mpvEngineStorage?.setPaused(!playbackRequested)
         } else if useAether {
@@ -2083,7 +2116,6 @@ final class PlaybackSession: ObservableObject {
             if playbackRequested { aetherEngineStorage?.play(); aetherEngineStorage?.setRate(playbackRate) }
             else { aetherEngineStorage?.pause() }
         }
-        handoverTrace("user playback intent \(playbackRequested)")
     }
 
     func close() {

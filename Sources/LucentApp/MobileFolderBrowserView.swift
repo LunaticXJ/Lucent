@@ -53,7 +53,6 @@ struct MobileFolderBrowserView: View {
         .navigationTitle(relativePath.isEmpty ? (source?.name ?? "文件夹") : (relativePath as NSString).lastPathComponent)
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $search, prompt: "搜索当前目录")
-        .tint(.gray)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
                 Menu {

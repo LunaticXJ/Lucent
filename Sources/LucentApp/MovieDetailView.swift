@@ -3,6 +3,7 @@ import SwiftUI
 struct MovieDetailView: View {
     #if os(tvOS)
     @Namespace private var detailFocusScope
+    @FocusState private var detailPlayFocused: Bool
     #endif
     @Environment(\.discPlaybackControlsHidden) private var discControlsHidden
 
@@ -24,8 +25,26 @@ struct MovieDetailView: View {
     @State private var serverConnection: (base: String, user: String, token: String, itemID: String)?
 
     @Environment(\.colorScheme) private var colorScheme
-    @State private var posterLightColor = Color(red: 0.94, green: 0.95, blue: 0.96)
+    #if os(tvOS)
+    @Environment(\.accessibilityReduceMotion) private var reducePosterMotion
+    @State private var posterColors: (dark: Color, light: Color)?
+    private var background: Color {
+        guard let posterColors else { return LucentUI.page }
+        return colorScheme == .dark ? posterColors.dark : posterColors.light
+    }
+    #else
+    @State private var posterLightColor = Color(red: 0.98, green: 0.95, blue: 0.96)
     private var background: Color { colorScheme == .dark ? Color(red: 0.27, green: 0.22, blue: 0.20) : posterLightColor }
+    #endif
+
+    private func updatePosterColors(_ image: LucentPlatformImage) {
+        #if os(tvOS)
+        let colors = DetailPosterPalette.colors(from: image, darkFallback: .black)
+        withAnimation(reducePosterMotion ? nil : .easeInOut(duration: 0.55)) { posterColors = colors }
+        #else
+        posterLightColor = DetailPosterPalette.lightColor(from: image)
+        #endif
+    }
     private var detailInk: Color { colorScheme == .dark ? .white : .black }
 
     private var server: (base: String, user: String, token: String, itemID: String)? {
@@ -66,7 +85,14 @@ struct MovieDetailView: View {
                     StretchyHeroHeader(height: (max(620, geometry.size.height * detailHeroFraction) * posterDisplayScale).rounded(.up) / posterDisplayScale) { height, pull in
                         hero(width: geometry.size.width, height: height, pull: pull)
                     }
-                    VStack(alignment: .leading, spacing: 26) {
+                    #if os(tvOS)
+                    let sectionSpacing: CGFloat = 60
+                    let contentTopInset: CGFloat = 28
+                    #else
+                    let sectionSpacing: CGFloat = 26
+                    let contentTopInset: CGFloat = 14
+                    #endif
+                    VStack(alignment: .leading, spacing: sectionSpacing) {
                         #if !os(tvOS)
                         if let summary = detail?.overview ?? item.metadata?.summary ?? item.serverSummary,
                            !summary.isEmpty {
@@ -91,9 +117,9 @@ struct MovieDetailView: View {
                         #endif
                         if detail == nil && loadError == nil {
                             DetailSkeletonBlock().frame(width: 110, height: 18)
-                            HStack(spacing: 13) {
+                            HStack(spacing: LucentUI.detailCardSpacing) {
                                 ForEach(0..<3, id: \.self) { _ in
-                                    DetailSkeletonBlock().frame(width: LucentUI.detailSize(88), height: LucentUI.detailSize(112))
+                                    DetailSkeletonBlock().frame(width: LucentUI.detailCastImageWidth, height: LucentUI.detailCastImageHeight)
                                 }
                             }
                             DetailMediaSkeleton()
@@ -105,10 +131,14 @@ struct MovieDetailView: View {
                             Text(loadError).font(.caption).foregroundStyle(detailInk.opacity(0.65))
                         }
                     }
+                    #if os(tvOS)
+                    .padding(.horizontal, LucentUI.detailPageInset)
+                    #else
                     .padding(.horizontal, 22)
-                    .padding(.top, 14)
-                    .padding(.bottom, 54)
                     .frame(maxWidth: LucentUI.detailContentWidth)
+                    #endif
+                    .padding(.top, contentTopInset)
+                    .padding(.bottom, 54)
                     .frame(maxWidth: .infinity)
                 }
                 .frame(width: geometry.size.width, alignment: .leading)
@@ -127,14 +157,10 @@ struct MovieDetailView: View {
         .toolbarBackground(.hidden, for: .navigationBar)
         .toolbar { ToolbarItem(placement: .topBarTrailing) { if !discControlsHidden { navigationActions } } }
         #elseif os(tvOS)
+        .ignoresSafeArea()
         .focusScope(detailFocusScope)
         .toolbar(.hidden, for: .tabBar)
-        .toolbarBackground(.hidden, for: .navigationBar)
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                if !discControlsHidden { navigationActions }
-            }
-        }
+        .toolbar(.hidden, for: .navigationBar)
         #else
         .overlay(alignment: .top) {
             topControls
@@ -194,9 +220,6 @@ struct MovieDetailView: View {
     #if os(tvOS)
     private var televisionMetadata: String {
         var values: [String] = []
-        if let rating = detail?.communityRating ?? item.metadata?.rating, rating > 0 {
-            values.append("★ " + rating.formatted(.number.precision(.fractionLength(1))))
-        }
         if let date = displayDate { values.append(date) }
         if let genres = detail?.genres, !genres.isEmpty { values.append(genres.prefix(3).joined(separator: "、")) }
         return values.joined(separator: "  ·  ")
@@ -222,7 +245,7 @@ struct MovieDetailView: View {
                                       preferredURL: artwork?.posterURL,
                                       maximumWidth: min(4096, Int((max(width, (height - pull) * 16 / 9) * posterDisplayScale).rounded(.up))), fallbackToBackdrop: true,
                                       targetPixelSize: CGSize(width: (width * posterDisplayScale).rounded(), height: ((height - pull) * posterDisplayScale).rounded()),
-                                      onImage: { posterLightColor = DetailPosterPalette.lightColor(from: $0) })
+                                      onImage: updatePosterColors)
                     } else { DetailSkeletonBlock(cornerRadius: 0) }
                 }
                 .frame(width: width, height: height)
@@ -237,19 +260,51 @@ struct MovieDetailView: View {
                                startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.30))
             }
             .frame(width: width, height: height)
-            .mask { HeroArtworkFade() }
             #if os(tvOS)
-            TVDetailHero(summary: detail?.overview ?? item.metadata?.summary ?? item.serverSummary ?? "", information: technicalSummary, metadata: televisionMetadata) {
+            .overlay {
+                LinearGradient(stops: [
+                    .init(color: .clear, location: 0.45),
+                    .init(color: .black.opacity(0.24), location: 0.70),
+                    .init(color: .black.opacity(0.65), location: 1)
+                ], startPoint: .top, endPoint: .bottom)
+            }
+            .mask { TVDetailArtworkFade() }
+            #else
+            .mask { HeroArtworkFade() }
+            #endif
+            #if os(tvOS)
+            let summary = detail?.overview ?? item.metadata?.summary ?? item.serverSummary ?? ""
+            let heroLoading = detail == nil && loadError == nil
+            TVDetailHero(summary: summary, information: technicalSummary, metadata: televisionMetadata, rating: detail?.communityRating ?? item.metadata?.rating,
+                         isLoading: heroLoading, isTitleLoading: !artworkResolved || heroLoading) {
                 DetailTitleArtwork(url: artwork?.logoURL, title: artwork?.localizedTitle ?? detail?.name ?? item.title,
-                                   maximumWidth: 500, maximumHeight: 160, foreground: detailInk)
+                                   maximumWidth: 480, maximumHeight: 160, foreground: .white)
             } actions: {
-                VStack(spacing: 24) {
-                    LucentPlayButton(resumeTime: isInProgress ? clock(progressSeconds) : nil, isLoading: detail == nil && loadError == nil) { play() }
+                VStack(alignment: .leading, spacing: 20) {
+                    LucentPlayButton(resumeTime: isInProgress ? clock(progressSeconds) : nil, showsPlaybackDetails: false, isLoading: heroLoading) { play() }
+                        .focused($detailPlayFocused)
                         .prefersDefaultFocus(true, in: detailFocusScope)
-                    HStack(spacing: 28) {
-                        Button { library.toggleFavorite(id: item.id) } label: { Image(systemName: item.isFavorite ? "heart.fill" : "heart") }
-                        Button { if item.watched { library.markUnwatched(id: item.id) } else { library.markWatched(id: item.id) } } label: { Image(systemName: "flag") }
-                    }.buttonStyle(.bordered).font(.title3)
+                        .task(id: !heroLoading) {
+                            guard !heroLoading else { return }
+                            await Task.yield()
+                            guard !Task.isCancelled else { return }
+                            detailPlayFocused = true
+                        }
+                        .frame(width: 480)
+                        .lucentDetailFocusRow()
+                    if heroLoading {
+                        TVDetailActionSkeleton()
+                    } else {
+                        HStack(spacing: 28) {
+                            Button { library.toggleFavorite(id: item.id) } label: { Image(systemName: item.isFavorite ? "heart.fill" : "heart").frame(maxWidth: .infinity) }
+                            Button { if item.watched { library.markUnwatched(id: item.id) } else { library.markWatched(id: item.id) } } label: { Image(systemName: "flag").frame(maxWidth: .infinity) }
+                        }
+                        .lucentNativeGlassButton(expands: true)
+                        .font(.caption)
+                        .frame(minHeight: 30)
+                        .frame(width: 480)
+                        .lucentDetailFocusRow()
+                    }
                 }
             }
             #else
@@ -341,37 +396,35 @@ struct MovieDetailView: View {
         return [duration, size, resolution, codec].compactMap { $0 }.joined(separator: " · ")
     }
 
-    private var castSection: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            if let people = detail?.people, !people.isEmpty {
-                Text("演职人员").font(.title3.bold()).foregroundStyle(detailInk)
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(alignment: .top, spacing: 13) {
-                        ForEach(Array(people.prefix(20)), id: \.stableID) { person in
-                            VStack(alignment: .leading, spacing: 5) {
-                                Group {
-                                    if person.primaryImageTag != nil {
-                                        SeriesArtwork(baseAddress: server?.base, token: server?.token,
-                                                      itemID: person.id, backdrop: false, fallback: nil,
-                                                      preferredURL: server == nil ? person.primaryImageTag.flatMap { URL(string: "https://image.tmdb.org/t/p/w185\($0)") } : nil)
-                                    } else {
-                                        RoundedRectangle(cornerRadius: 13)
-                                            .fill(.white.opacity(0.12))
-                                            .overlay(Text(String(person.name.prefix(1)))
-                                                .font(.title2.weight(.medium))
-                                                .foregroundStyle(detailInk.opacity(0.8)))
-                                    }
-                                }
-                                .frame(width: LucentUI.detailSize(88), height: LucentUI.detailSize(112))
-                                .clipShape(RoundedRectangle(cornerRadius: 13))
-                                Text(person.name).font(.caption.weight(.semibold)).foregroundStyle(detailInk).lineLimit(1)
-                                if let role = person.role {
-                                    Text(role).font(.caption2).foregroundStyle(detailInk.opacity(0.65)).lineLimit(1)
+    @ViewBuilder private var castSection: some View {
+        if let people = detail?.people, !people.isEmpty {
+            VStack(alignment: .leading, spacing: LucentUI.detailTitleSpacing(14)) {
+                Text("演职人员").font(LucentUI.detailSectionTitleFont).foregroundStyle(detailInk)
+                LucentDetailCastLayout {
+                    ForEach(Array(people.prefix(20)), id: \.stableID) { person in
+                        VStack(alignment: .leading, spacing: 5) {
+                            Group {
+                                if person.primaryImageTag != nil {
+                                    SeriesArtwork(baseAddress: server?.base, token: server?.token,
+                                                  itemID: person.id, backdrop: false, fallback: nil,
+                                                  preferredURL: server == nil ? person.primaryImageTag.flatMap { URL(string: "https://image.tmdb.org/t/p/w185\($0)") } : nil)
+                                } else {
+                                    RoundedRectangle(cornerRadius: 13)
+                                        .fill(.white.opacity(0.12))
+                                        .overlay(Text(String(person.name.prefix(1)))
+                                            .font(.title2.weight(.medium))
+                                            .foregroundStyle(detailInk.opacity(0.8)))
                                 }
                             }
-                            .frame(width: LucentUI.detailSize(88), alignment: .leading)
-                            .lucentReadableFocus()
+                            .frame(width: LucentUI.detailCastImageWidth, height: LucentUI.detailCastImageHeight)
+                            .clipShape(RoundedRectangle(cornerRadius: 13))
+                            Text(person.name).font(LucentUI.detailCastNameFont).foregroundStyle(detailInk).lineLimit(1)
+                            if let role = person.role {
+                                Text(role).font(LucentUI.detailCastRoleFont).foregroundStyle(detailInk.opacity(0.65)).lineLimit(1)
+                            }
                         }
+                        .frame(width: LucentUI.detailCastImageWidth, alignment: .leading)
+                        .modifier(LucentDetailCardFocus())
                     }
                 }
             }

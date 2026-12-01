@@ -427,11 +427,27 @@ enum EmbyClient {
     }
 
     static func posterRequest(source: EmbySource, token: String, itemID: String) -> URLRequest? {
+        imageRequest(source: source, token: token, itemID: itemID, type: "Primary", maxWidth: 500)
+    }
+
+    static func landscapeMovieRequest(source: EmbySource, token: String, item: JellyfinItem) -> URLRequest? {
+        if item.imageTags?.thumb?.isEmpty == false {
+            return imageRequest(source: source, token: token, itemID: item.id, type: "Thumb", maxWidth: 960)
+        }
+        if item.backdropImageTags?.isEmpty == false {
+            return imageRequest(source: source, token: token, itemID: item.id, type: "Backdrop", index: "0", maxWidth: 960)
+        }
+        return nil
+    }
+
+    private static func imageRequest(source: EmbySource, token: String, itemID: String, type: String,
+                                     index: String? = nil, maxWidth: Int) -> URLRequest? {
         guard let base = URL(string: source.baseAddress) else { return nil }
-        let url = base.appendingPathComponent("Items").appendingPathComponent(itemID)
-            .appendingPathComponent("Images").appendingPathComponent("Primary")
+        var url = base.appendingPathComponent("Items").appendingPathComponent(itemID)
+            .appendingPathComponent("Images").appendingPathComponent(type)
+        if let index { url.appendPathComponent(index) }
         var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
-        components?.queryItems = [URLQueryItem(name: "maxWidth", value: "500")]
+        components?.queryItems = [URLQueryItem(name: "maxWidth", value: String(maxWidth))]
         guard let finalURL = components?.url else { return nil }
         var request = URLRequest(url: finalURL)
         request.setValue(token, forHTTPHeaderField: "X-Emby-Token")

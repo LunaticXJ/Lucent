@@ -2,6 +2,9 @@ import AVKit
 import Combine
 import SwiftUI
 import LucentAether
+#if os(tvOS)
+import UIKit
+#endif
 
 private struct EpisodeCardArtwork: View {
     @EnvironmentObject private var library: LibraryStore
@@ -62,6 +65,114 @@ enum PlayerControlStyle {
     }
 }
 
+#if os(tvOS)
+// Swiftfin's SupplementTabView isolates player options in a UIKit hosting
+// controller and hands off focus after presentation. Keep the same boundary
+// here while hosting Lucent's own options and shared playback session.
+private struct TelevisionPlayerPanelHost<Content: View>: UIViewControllerRepresentable {
+    let content: Content
+    let onPresented: () -> Void
+
+    func makeUIViewController(context: Context) -> Controller {
+        let controller = Controller(rootView: content)
+        controller.onPresented = onPresented
+        controller.safeAreaRegions = []
+        controller.view.backgroundColor = .clear
+        return controller
+    }
+
+    func updateUIViewController(_ controller: Controller, context: Context) {
+        controller.rootView = content
+        controller.onPresented = onPresented
+    }
+
+    final class Controller: UIHostingController<Content> {
+        var onPresented: (() -> Void)?
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            UIFocusSystem(for: self)?.requestFocusUpdate(to: self)
+            setNeedsFocusUpdate()
+            updateFocusIfNeeded()
+            onPresented?()
+        }
+
+
+    }
+}
+
+private struct TelevisionPlayerOverlayBackHandler: UIViewRepresentable {
+    let enabled: Bool
+    let action: () -> Void
+
+    func makeUIView(context: Context) -> ObserverView {
+        ObserverView()
+    }
+
+    func updateUIView(_ view: ObserverView, context: Context) {
+        view.action = action
+        view.recognizer.isEnabled = enabled
+    }
+
+    static func dismantleUIView(_ view: ObserverView, coordinator: ()) {
+        view.detachRecognizer()
+    }
+
+    final class ObserverView: UIView {
+        var action: (() -> Void)?
+        lazy var recognizer: UITapGestureRecognizer = {
+            let recognizer = UITapGestureRecognizer(target: self, action: #selector(handleBack))
+            recognizer.allowedPressTypes = [NSNumber(value: UIPress.PressType.menu.rawValue)]
+            recognizer.allowedTouchTypes = []
+            recognizer.cancelsTouchesInView = true
+            return recognizer
+        }()
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            detachRecognizer()
+            window?.addGestureRecognizer(recognizer)
+        }
+
+        func detachRecognizer() {
+            recognizer.view?.removeGestureRecognizer(recognizer)
+        }
+
+        @objc private func handleBack() { action?() }
+    }
+}
+
+private struct TelevisionPlayerButtonStyle: ButtonStyle {
+    var horizontalInset: CGFloat = 0
+
+    func makeBody(configuration: Configuration) -> some View {
+        FocusHighlight(label: configuration.label, pressed: configuration.isPressed,
+                       horizontalInset: horizontalInset)
+            .focusEffectDisabled()
+    }
+
+    private struct FocusHighlight<Label: View>: View {
+        @Environment(\.isFocused) private var focused
+        let label: Label
+        let pressed: Bool
+        let horizontalInset: CGFloat
+
+        var body: some View {
+            label
+                .padding(.horizontal, horizontalInset)
+                .frame(minHeight: 52)
+                .background {
+                    if focused || pressed {
+                        RoundedRectangle(cornerRadius: 13)
+                            .fill(.white.opacity(pressed ? 0.34 : 0.23))
+                    }
+                }
+                .contentShape(RoundedRectangle(cornerRadius: 13))
+        }
+    }
+}
+#endif
+
 private struct PlayerOptionRow: View {
     let title: String
     var detail: String? = nil
@@ -111,6 +222,9 @@ struct PlaybackView: View {
 
     @EnvironmentObject private var library: LibraryStore
     @Environment(\.dismiss) private var dismiss
+    #if os(tvOS)
+    @Environment(\.dismissTelevisionPlayback) private var dismissTelevisionPlayback
+    #endif
     @AppStorage("lucent.subtitleFontScale") private var subtitleFontScale = 1.0
     @AppStorage("lucent.subtitleBackgroundOpacity") private var subtitleBackgroundOpacity = 0.6
     @AppStorage("lucent.player.controlsAutoHideDelay") private var controlsAutoHideDelay = 3.0
@@ -128,7 +242,15 @@ struct PlaybackView: View {
     @State private var isSeeking = false
     #if os(tvOS)
     @FocusState private var seekTrackFocused: Bool
+    @State private var televisionInitialFocusPending = true
+    @FocusState private var controlsRevealFocused: Bool
     @Namespace private var playerFocusScope
+    @Namespace private var televisionPanelFocusScope
+    @FocusState private var focusedTelevisionPanelOption: String?
+    @FocusState private var focusedTelevisionPanelButton: ControlPanel?
+    @State private var televisionPanelReturnButton: ControlPanel?
+    @State private var televisionPanelContentHeights: [ControlPanel: CGFloat] = [:]
+    @State private var televisionPanelAnchors: [ControlPanel: CGRect] = [:]
     #endif
     @State private var nextPromptDismissed = false
     @AppStorage("lucent.player.nextEpisodePrompt") private var nextEpisodePrompt = true
@@ -162,7 +284,7 @@ struct PlaybackView: View {
     @State private var controlsVisible = true
     @State private var lastControlInteraction = Date()
     @State private var secondaryPanel: ControlPanel?
-    private enum ControlPanel: String { case danmaku = "弹幕", audio = "音轨", subtitles = "字幕", rate = "播放速度", chapters = "章节", settings = "更多设置", playlist = "播放列表", diagnostics = "播放信息" }
+    private enum ControlPanel: String { case synopsis = "简介", scale = "画面大小", danmaku = "弹幕", audio = "音轨", subtitles = "字幕", rate = "播放速度", chapters = "章节", settings = "更多设置", playlist = "播放列表", diagnostics = "播放信息" }
     private var primaryControlsVisible: Bool {
         controlsVisible && secondaryPanel == nil && !showEpisodeList
     }
@@ -257,14 +379,19 @@ struct PlaybackView: View {
         }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { isSeeking = false; session.clearPreview() }
+            #if os(iOS) || os(tvOS)
+            if phase == .background { session.markPlaybackBackgrounded() }
+            #endif
         }
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }
-            // Let AVKit/Aether finish their foreground callbacks before sampling
-            // the stable transport; never turn transient buffering into a pause.
             do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
             guard !Task.isCancelled else { return }
+            #if os(iOS) || os(tvOS)
+            session.restorePlaybackAfterBackground()
+            #else
             session.synchronizeSystemTransport()
+            #endif
         }
         #if DEBUG
         .task {
@@ -369,12 +496,17 @@ struct PlaybackView: View {
                 }.allowsHitTesting(false)
             }
             #elseif os(tvOS)
-            if !controlsVisible && secondaryPanel == nil && !showEpisodeList {
-                Button {
-                    controlsVisible = true; lastControlInteraction = Date()
-                } label: { Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity) }
-                .buttonStyle(.plain).focusEffectDisabled()
-                .accessibilityLabel("显示播放控制")
+            if !controlsVisible && !controlsLocked && secondaryPanel == nil && !showEpisodeList {
+                Color.clear
+                    .frame(width: LucentUI.controlSize, height: LucentUI.controlSize)
+                    .contentShape(Rectangle())
+                    .focusable(interactions: .activate)
+                    .focused($controlsRevealFocused)
+                    .focusEffectDisabled()
+                    .prefersDefaultFocus(true, in: playerFocusScope)
+                    .onTapGesture(perform: revealTelevisionControls)
+                    .accessibilityLabel("显示播放控制")
+                    .accessibilityAddTraits(.isButton)
             }
             #else
             Color.clear.contentShape(Rectangle())
@@ -391,7 +523,10 @@ struct PlaybackView: View {
                 #if os(tvOS)
                 if !controlsLocked && primaryControlsVisible {
                     HStack {
-                        Text(Date(), style: .time).font(.callout.monospacedDigit())
+                        Text(Date(), style: .time)
+                            .font(.system(size: 24, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(.white)
+                            .shadow(color: .black.opacity(0.65), radius: 4, y: 1)
                         Spacer()
                     }.padding(.horizontal, 80).padding(.top, 40)
                 }
@@ -412,13 +547,16 @@ struct PlaybackView: View {
                 #endif
                 Spacer(minLength: 0)
                 #if os(tvOS)
-                if !controlsLocked && controlsVisible && !showEpisodeList { televisionFooter }
+                if !controlsLocked && controlsVisible && !showEpisodeList && secondaryPanel != .synopsis && secondaryPanel != .playlist {
+                    televisionFooter.disabled(secondaryPanel != nil)
+                }
                 #else
                 if !controlsLocked && primaryControlsVisible { playbackFooter }
                 #endif
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             #if os(tvOS)
+            .ignoresSafeArea(.container, edges: .horizontal)
             .focusSection()
             #endif
             .simultaneousGesture(TapGesture().onEnded { lastControlInteraction = Date() })
@@ -487,7 +625,7 @@ struct PlaybackView: View {
                 do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
                 if primaryControlsVisible, playbackIsActive, !isSeeking, !gestureIsActive,
                    session.engineSwitchTarget == nil,
-                   !session.isPreparing, !session.isBuffering, !session.isSeekingPlayback, session.message == nil,
+                   canAutoHidePlaybackControls, session.message == nil,
                    controlsAutoHideDelay > 0,
                    Date().timeIntervalSince(lastControlInteraction) >= controlsAutoHideDelay {
                     withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { controlsVisible = false }
@@ -536,25 +674,55 @@ struct PlaybackView: View {
         }
         #if os(tvOS)
         .focusScope(playerFocusScope)
+        .task(id: primaryControlsVisible && !session.isPreparing && !session.aetherInitialLoadPending) {
+            guard televisionInitialFocusPending, primaryControlsVisible,
+                  !session.isPreparing, !session.aetherInitialLoadPending else { return }
+            await Task.yield()
+            guard !Task.isCancelled, primaryControlsVisible, !controlsLocked, session.message == nil else { return }
+            televisionInitialFocusPending = false
+            if focusedTelevisionPanelButton == nil, !isSeeking { seekTrackFocused = true }
+        }
+        .task(id: primaryControlsVisible) {
+            await Task.yield()
+            guard !Task.isCancelled, !controlsLocked,
+                  secondaryPanel == nil, !showEpisodeList, session.message == nil else { return }
+            if controlsVisible {
+                if let button = televisionPanelReturnButton {
+                    focusedTelevisionPanelButton = button
+                    televisionPanelReturnButton = nil
+                } else {
+                    seekTrackFocused = true
+                }
+            } else {
+                controlsRevealFocused = true
+            }
+        }
         .onMoveCommand { _ in
             lastControlInteraction = Date()
-            if !controlsVisible && secondaryPanel == nil && !showEpisodeList { controlsVisible = true }
+            if !controlsVisible { revealTelevisionControls() }
         }
         .onPlayPauseCommand {
-            lastControlInteraction = Date()
+            revealTelevisionControls()
             if isSeeking { session.seek(to: seekPosition); session.clearPreview(); isSeeking = false }
             else { session.togglePlayback() }
         }
+        .background {
+            TelevisionPlayerOverlayBackHandler(
+                enabled: (secondaryPanel != nil || showEpisodeList) && !showSubtitleSearch,
+                action: closeTelevisionPlayerOverlay
+            )
+            .frame(width: 0, height: 0)
+            .accessibilityHidden(true)
+        }
         .onExitCommand {
-            if isSeeking { session.clearPreview(); isSeeking = false }
-            else if secondaryPanel != nil { closePanel() }
-            else if showEpisodeList { showEpisodeList = false }
+            if secondaryPanel != nil || showEpisodeList { closeTelevisionPlayerOverlay() }
+            else if isSeeking { session.clearPreview(); isSeeking = false }
             else if controlsVisible { controlsVisible = false }
-            else { dismiss() }
+            else { exitPlayback() }
         }
         #endif
         #if os(macOS)
-        .onKeyPress(.escape) { if secondaryPanel != nil { closePanel() } else { dismiss() }; return .handled }
+        .onKeyPress(.escape) { if secondaryPanel != nil { closePanel() } else { exitPlayback() }; return .handled }
         .onKeyPress(.space) { session.togglePlayback(); return .handled }
         .onKeyPress(.leftArrow) { session.skip(by: -seekInterval); return .handled }
         .onKeyPress(.rightArrow) { session.skip(by: seekInterval); return .handled }
@@ -569,7 +737,7 @@ struct PlaybackView: View {
         item.requiresRemotePlayback(hasDownload: !forceRemotePlayback && library.downloadedURL(for: item) != nil)
     }
     private func startWithNetworkConsent() async {
-        guard !networkSuspended, !showCellularConfirmation else { return }
+        guard !playbackStarted, !networkSuspended, !showCellularConfirmation else { return }
         let route = await NetworkUsagePolicy.shared.readyRoute()
         guard !Task.isCancelled else { return }
         if playbackUsesNetwork && !cellularApproved && (route == .cellular || route == .unknown) {
@@ -585,6 +753,17 @@ struct PlaybackView: View {
         networkSuspended = true; showCellularConfirmation = true; controlsVisible = true
     }
     #endif
+
+    private func exitPlayback() {
+        #if os(tvOS)
+        if let dismissTelevisionPlayback {
+            EngineLog.emit("[Lucent TV Back] exit playback")
+            dismissTelevisionPlayback()
+            return
+        }
+        #endif
+        dismiss()
+    }
 
     private var nativeWindowPlayer: AVPlayer? {
         // Warm handover layers must stay independent until the new owner commits.
@@ -623,6 +802,16 @@ struct PlaybackView: View {
     }
 
     private var episodeCarousel: some View {
+        #if os(tvOS)
+        episodeCarouselContent
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 52)
+            .background(.black.opacity(0.82))
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+            .focusSection()
+            .accessibilityAction(.escape, closeTelevisionPlayerOverlay)
+            .transition(.opacity)
+        #else
         ZStack {
             Color.black.opacity(0.48)
                 .ignoresSafeArea()
@@ -630,126 +819,133 @@ struct PlaybackView: View {
             VStack(spacing: 0) {
                 playbackHeader
                 Spacer(minLength: 0)
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack(spacing: 14) {
-                        Text("选集")
-                            .font(.system(size: PlayerControlStyle.scaled(16), weight: .semibold))
-                        Menu {
-                            Button("全部剧集") { selectedEpisodeSeason = nil }
-                            ForEach(Array(Set(episodeChoices.map(\.season))).sorted(), id: \.self) { season in
-                                Button(MediaIdentity.seasonTitle(season)) {
-                                    selectedEpisodeSeason = season
-                                }
-                            }
-                        } label: {
-                            HStack(spacing: 5) {
-                                Text(selectedEpisodeSeason.map { MediaIdentity.seasonTitle($0) } ?? "全部剧集")
-                                Image(systemName: "chevron.down").font(.caption2)
-                            }
-                            .font(.system(size: PlayerControlStyle.scaled(13), weight: .medium))
-                            .foregroundStyle(.white.opacity(0.82))
-                            .padding(.horizontal, 12).frame(minHeight: 40)
-                            .lucentVideoGlass()
-                        }
-                        Spacer()
-                        if episodeLoading { LucentLoadingView().tint(.white) }
-                        Text("\(filteredEpisodeChoices.count) 集")
-                            .font(.caption).foregroundStyle(.white.opacity(0.65))
-                        Button("关闭选集", systemImage: "xmark") { showEpisodeList = false }
-                            .labelStyle(.iconOnly)
-                            .font(.system(size: PlayerControlStyle.scaled(14), weight: .semibold))
-                            .frame(width: 44, height: 44)
-                            .lucentVideoGlass()
-                    }
-                    .padding(.horizontal, 28)
-                    if let episodeError {
-                        Text(episodeError)
-                            .font(.caption).foregroundStyle(.white.opacity(0.7))
-                            .padding(.horizontal, 28)
-                    }
-                    ScrollViewReader { proxy in
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            LazyHStack(alignment: .top, spacing: 15) {
-                                ForEach(filteredEpisodeChoices) { choice in
-                                    Button { selectEpisode(choice) } label: {
-                                        VStack(alignment: .leading, spacing: 5) {
-                                            EpisodeCardArtwork(itemID: choice.id,
-                                                               storedItem: choice.item,
-                                                               currentLocation: item.location)
-                                                .frame(width: 190, height: 107)
-                                                .clipShape(RoundedRectangle(cornerRadius: 12))
-                                                .overlay {
-                                                    RoundedRectangle(cornerRadius: 12)
-                                                        .strokeBorder(choice.id == currentEpisodeID || choice.item?.id == item.id
-                                                                      ? Color.white : .clear, lineWidth: 2)
-                                                }
-                                                .overlay(alignment: .bottomTrailing) {
-                                                    if choice.id == currentEpisodeID || choice.item?.id == item.id {
-                                                        Image(systemName: "waveform")
-                                                            .font(.system(size: PlayerControlStyle.scaled(13), weight: .semibold))
-                                                            .padding(8)
-                                                            .background(.black.opacity(0.68), in: Circle())
-                                                            .padding(5)
-                                                    }
-                                                }
-                                                .overlay(alignment: .topTrailing) {
-                                                    if choice.watched {
-                                                        Image(systemName: "checkmark.circle.fill")
-                                                            .font(.system(size: PlayerControlStyle.scaled(14), weight: .semibold))
-                                                            .foregroundStyle(.white)
-                                                            .padding(6).shadow(radius: 2)
-                                                    }
-                                                }
-                                                .overlay(alignment: .bottomLeading) {
-                                                    if let rating = choice.rating {
-                                                        Text(rating.formatted(.number.precision(.fractionLength(1))))
-                                                            .font(.caption.bold()).foregroundStyle(.white)
-                                                            .padding(.horizontal, 6).padding(.vertical, 3)
-                                                            .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 5))
-                                                            .padding(5)
-                                                    }
-                                                }
-                                            Text("E\(String(format: "%02d", choice.number)) · \(choice.title)")
-                                                .font(.system(size: PlayerControlStyle.scaled(13), weight: .medium))
-                                                .lineLimit(2)
-                                                .frame(height: 34, alignment: .topLeading)
-                                                .frame(width: 190, alignment: .leading)
-                                            if let summary = choice.summary, !summary.isEmpty {
-                                                Text(summary).font(.system(size: PlayerControlStyle.scaled(11)))
-                                                    .foregroundStyle(.white.opacity(0.62))
-                                                    .lineLimit(2).frame(width: 190, alignment: .leading)
-                                            }
-                                            if let ticks = choice.detail?.runTimeTicks, ticks > 0 {
-                                                Text("\(Int(ticks / 600_000_000)) 分钟")
-                                                    .font(.system(size: PlayerControlStyle.scaled(11))).foregroundStyle(.white.opacity(0.62))
-                                            }
-                                        }
-                                    }
-                                    .lucentPlayerButtonStyle()
-                                    .id(choice.id)
-                                }
-                            }
-                            .padding(.horizontal, 28)
-                        }
-                        .onAppear { proxy.scrollTo(selectedEpisodeChoiceID, anchor: .center) }
-                        .onChange(of: episodeChoices.map(\.id)) { _, _ in
-                            proxy.scrollTo(selectedEpisodeChoiceID, anchor: .center)
-                        }
-                        .onChange(of: selectedEpisodeSeason) { _, _ in
-                            if let first = filteredEpisodeChoices.first {
-                                proxy.scrollTo(first.id, anchor: .leading)
-                            }
-                        }
-                    }
-                    .frame(height: 216)
-                }
-                .padding(.top, 18)
-                .padding(.bottom, 20)
-                .background(.linearGradient(colors: [.clear, .black.opacity(0.72), .black.opacity(0.95)],
-                                            startPoint: .top, endPoint: .bottom))
+                episodeCarouselContent
+                    .background(.linearGradient(colors: [.clear, .black.opacity(0.72), .black.opacity(0.95)],
+                                                startPoint: .top, endPoint: .bottom))
             }
         }
         .transition(.opacity)
+        #endif
+    }
+
+    private var episodeCarouselContent: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 14) {
+                Text("选集")
+                    .font(.system(size: PlayerControlStyle.scaled(16), weight: .semibold))
+                Menu {
+                    Button("全部剧集") { selectedEpisodeSeason = nil }
+                    ForEach(Array(Set(episodeChoices.map(\.season))).sorted(), id: \.self) { season in
+                        Button(MediaIdentity.seasonTitle(season)) {
+                            selectedEpisodeSeason = season
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Text(selectedEpisodeSeason.map { MediaIdentity.seasonTitle($0) } ?? "全部剧集")
+                        Image(systemName: "chevron.down").font(.caption2)
+                    }
+                    .font(.system(size: PlayerControlStyle.scaled(13), weight: .medium))
+                    .foregroundStyle(.white.opacity(0.82))
+                    .padding(.horizontal, 12).frame(minHeight: 40)
+                    .lucentVideoGlass()
+                }
+                Spacer()
+                if episodeLoading { LucentLoadingView().tint(.white) }
+                Text("\(filteredEpisodeChoices.count) 集")
+                    .font(.caption).foregroundStyle(.white.opacity(0.65))
+                #if !os(tvOS)
+                Button("关闭选集", systemImage: "xmark") { showEpisodeList = false }
+                    .labelStyle(.iconOnly)
+                    .font(.system(size: PlayerControlStyle.scaled(14), weight: .semibold))
+                    .frame(width: 44, height: 44)
+                    .lucentVideoGlass()
+                #endif
+            }
+            .padding(.horizontal, 28)
+            if let episodeError {
+                Text(episodeError)
+                    .font(.caption).foregroundStyle(.white.opacity(0.7))
+                    .padding(.horizontal, 28)
+            }
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(alignment: .top, spacing: 15) {
+                        ForEach(filteredEpisodeChoices) { choice in
+                            Button { selectEpisode(choice) } label: {
+                                VStack(alignment: .leading, spacing: 5) {
+                                    EpisodeCardArtwork(itemID: choice.id,
+                                                       storedItem: choice.item,
+                                                       currentLocation: item.location)
+                                        .frame(width: 190, height: 107)
+                                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                                        .overlay {
+                                            RoundedRectangle(cornerRadius: 12)
+                                                .strokeBorder(choice.id == currentEpisodeID || choice.item?.id == item.id
+                                                              ? Color.white : .clear, lineWidth: 2)
+                                        }
+                                        .overlay(alignment: .bottomTrailing) {
+                                            if choice.id == currentEpisodeID || choice.item?.id == item.id {
+                                                Image(systemName: "waveform")
+                                                    .font(.system(size: PlayerControlStyle.scaled(13), weight: .semibold))
+                                                    .padding(8)
+                                                    .background(.black.opacity(0.68), in: Circle())
+                                                    .padding(5)
+                                            }
+                                        }
+                                        .overlay(alignment: .topTrailing) {
+                                            if choice.watched {
+                                                Image(systemName: "checkmark.circle.fill")
+                                                    .font(.system(size: PlayerControlStyle.scaled(14), weight: .semibold))
+                                                    .foregroundStyle(.white)
+                                                    .padding(6).shadow(radius: 2)
+                                            }
+                                        }
+                                        .overlay(alignment: .bottomLeading) {
+                                            if let rating = choice.rating {
+                                                Text(rating.formatted(.number.precision(.fractionLength(1))))
+                                                    .font(.caption.bold()).foregroundStyle(.white)
+                                                    .padding(.horizontal, 6).padding(.vertical, 3)
+                                                    .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 5))
+                                                    .padding(5)
+                                            }
+                                        }
+                                    Text("E\(String(format: "%02d", choice.number)) · \(choice.title)")
+                                        .font(.system(size: PlayerControlStyle.scaled(13), weight: .medium))
+                                        .lineLimit(2)
+                                        .frame(height: 34, alignment: .topLeading)
+                                        .frame(width: 190, alignment: .leading)
+                                    if let summary = choice.summary, !summary.isEmpty {
+                                        Text(summary).font(.system(size: PlayerControlStyle.scaled(11)))
+                                            .foregroundStyle(.white.opacity(0.62))
+                                            .lineLimit(2).frame(width: 190, alignment: .leading)
+                                    }
+                                    if let ticks = choice.detail?.runTimeTicks, ticks > 0 {
+                                        Text("\(Int(ticks / 600_000_000)) 分钟")
+                                            .font(.system(size: PlayerControlStyle.scaled(11))).foregroundStyle(.white.opacity(0.62))
+                                    }
+                                }
+                            }
+                            .lucentPlayerButtonStyle()
+                            .id(choice.id)
+                        }
+                    }
+                    .padding(.horizontal, 28)
+                }
+                .onAppear { proxy.scrollTo(selectedEpisodeChoiceID, anchor: .center) }
+                .onChange(of: episodeChoices.map(\.id)) { _, _ in
+                    proxy.scrollTo(selectedEpisodeChoiceID, anchor: .center)
+                }
+                .onChange(of: selectedEpisodeSeason) { _, _ in
+                    if let first = filteredEpisodeChoices.first {
+                        proxy.scrollTo(first.id, anchor: .leading)
+                    }
+                }
+            }
+            .frame(height: 216)
+        }
+        .padding(.top, 18)
+        .padding(.bottom, 20)
     }
 
     private var filteredEpisodeChoices: [EpisodeChoice] {
@@ -883,6 +1079,8 @@ struct PlaybackView: View {
         }
     }
 
+    private static let videoScaleSymbol = "aspectratio"
+
     private var playbackHeader: some View {
         ZStack {
             VStack(spacing: 4) {
@@ -895,18 +1093,38 @@ struct PlaybackView: View {
                         .foregroundStyle(PlayerControlStyle.secondary)
                 }
             }
+            #if os(iOS)
+            .padding(.horizontal, 144)
+            #else
             .padding(.horizontal, 116)
+            #endif
             HStack(spacing: 10) {
                 roundControl("关闭播放器", systemImage: "xmark") {
                     #if os(iOS)
                     var transaction = Transaction(animation: nil)
                     transaction.disablesAnimations = true
-                    withTransaction(transaction) { dismiss() }
+                    withTransaction(transaction) { exitPlayback() }
                     #else
-                    dismiss()
+                    exitPlayback()
                     #endif
                 }
                 Spacer()
+                #if os(iOS)
+                HStack(spacing: 0) {
+                    toolButton("画面大小", symbol: Self.videoScaleSymbol) { openPanel(.scale) }
+                    if !session.useMPV {
+                        AudioRoutePicker(player: nativeWindowPlayer)
+                            .frame(width: PlayerControlStyle.controlSize, height: PlayerControlStyle.controlSize)
+                            .accessibilityLabel("音频输出设备")
+                    }
+                    if nativeWindowPlayer != nil {
+                        toolButton("小窗播放", symbol: "pip.enter") { playerWindow.start() }
+                            .disabled(!playerWindow.possible || session.engineSwitchTarget != nil)
+                    }
+                }
+                .buttonStyle(.plain)
+                .lucentVideoGlass()
+                #else
                 if !session.useMPV {
                     AudioRoutePicker(player: nativeWindowPlayer)
                         .frame(width: PlayerControlStyle.controlSize, height: PlayerControlStyle.controlSize)
@@ -917,6 +1135,7 @@ struct PlaybackView: View {
                     roundControl("小窗播放", systemImage: "pip.enter") { playerWindow.start() }
                         .disabled(!playerWindow.possible || session.engineSwitchTarget != nil)
                 }
+                #endif
             }
         }
         .lucentPlaybackHorizontalPadding().padding(.top, 14).padding(.bottom, 24)
@@ -1093,66 +1312,126 @@ struct PlaybackView: View {
     }
 
     #if os(tvOS)
+    private func closeTelevisionPlayerOverlay() {
+        if let panel = secondaryPanel {
+            EngineLog.emit(panel == .synopsis ? "[Lucent TV Back] close synopsis" : "[Lucent TV Back] close options")
+            closePanel()
+        } else if showEpisodeList {
+            EngineLog.emit("[Lucent TV Back] close playlist")
+            televisionPanelReturnButton = .playlist
+            showEpisodeList = false
+            revealTelevisionControls()
+        }
+    }
+
+    private func revealTelevisionControls() {
+        lastControlInteraction = Date()
+        guard !controlsLocked, secondaryPanel == nil, !showEpisodeList else { return }
+        controlsVisible = true
+    }
+
     private var televisionFooter: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .bottom, spacing: 32) {
-                VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 36) {
+                VStack(alignment: .leading, spacing: 5) {
                     if case .episode(_, let season, let episode, _) = item.identity {
-                        Text("\(MediaIdentity.seasonTitle(season)) · 第 \(episode) 集")
-                            .font(.callout).foregroundStyle(.secondary)
+                        Label {
+                            Text("\(MediaIdentity.seasonTitle(season)) · 第 \(episode) 集")
+                        } icon: {
+                            Circle().fill(.mint).frame(width: 8, height: 8)
+                        }
+                        .font(.system(size: 19, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.84))
                     }
-                    Text(item.title).font(.title3.weight(.semibold)).lineLimit(1)
+                    Text(item.title)
+                        .font(.system(size: 38, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
                 }
-                Spacer(minLength: 24)
-                HStack(spacing: 20) {
-                    toolButton("播放速度", symbol: "speedometer") { openPanel(.rate) }
-                    toolButton("字幕", symbol: "captions.bubble") { openPanel(.subtitles) }
-                    toolButton("音轨", symbol: "waveform") { openPanel(.audio) }
-                    toolButton("更多设置", symbol: "slider.horizontal.3") { openPanel(.settings) }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: 22) {
+                    televisionPanelButton(.scale)
+                    televisionPanelButton(.rate)
+                    televisionPanelButton(.subtitles)
+                    televisionPanelButton(.audio)
+                    televisionPanelButton(.danmaku)
+                    televisionPanelButton(.settings)
                 }
+                .buttonStyle(TelevisionPlayerButtonStyle())
                 .focusSection()
             }
             seekTrack
+                .prefersDefaultFocus(primaryControlsVisible, in: playerFocusScope)
+                .focusSection()
             HStack {
                 Text(Self.timeLabel(isSeeking ? seekPosition : session.currentTime))
                 Spacer()
                 Text(Self.timeLabel(session.duration))
             }
-            .font(.callout.monospacedDigit())
-            HStack(spacing: 14) {
-                if onSelectEpisode != nil, item.identity?.seriesName != nil {
-                    let previous = adjacentEpisode(forward: false)
-                    toolButton("上一集", symbol: "backward.end.fill") {
-                        if let previous { selectEpisode(previous) }
-                    }.disabled(previous == nil)
-                }
-                toolButton("后退", symbol: "gobackward.10") { session.skip(by: -seekInterval) }
-                Button { session.togglePlayback() } label: {
-                    Label(playbackIsActive ? "暂停" : "播放", systemImage: playbackIsActive ? "pause.fill" : "play.fill")
-                }
-                .prefersDefaultFocus(true, in: playerFocusScope)
-                toolButton("前进", symbol: "goforward.10") { session.skip(by: seekInterval) }
-                if onSelectEpisode != nil, item.identity?.seriesName != nil {
-                    let next = adjacentEpisode(forward: true)
-                    toolButton("下一集", symbol: "forward.end.fill") {
-                        if let next { selectEpisode(next) }
-                    }.disabled(next == nil)
-                }
+            .font(.system(size: 22, weight: .semibold, design: .monospaced))
+            .foregroundStyle(.white)
+            HStack(spacing: 32) {
+                Button("简介", systemImage: "info.circle.fill") { openPanel(.synopsis) }
+                    .focused($focusedTelevisionPanelButton, equals: .synopsis)
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
+                        televisionPanelAnchors[.synopsis] = $0
+                    }
                 if item.identity?.seriesName != nil {
                     Button("播放列表", systemImage: "list.bullet") { showEpisodeList = true }
+                        .focused($focusedTelevisionPanelButton, equals: .playlist)
                 } else if session.playlistEntries.count > 1 {
                     Button("播放列表", systemImage: "list.bullet") { openPanel(.playlist) }
+                        .focused($focusedTelevisionPanelButton, equals: .playlist)
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
+                            televisionPanelAnchors[.playlist] = $0
+                        }
                 }
             }
-            .buttonStyle(.bordered)
+            .font(.system(size: 27, weight: .semibold))
+            .buttonStyle(TelevisionPlayerButtonStyle(horizontalInset: 14))
+            .padding(.top, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .focusSection()
         }
-        .padding(.horizontal, 80).padding(.top, 36).padding(.bottom, 46)
-        .background(LinearGradient(colors: [.clear, .black.opacity(0.75)], startPoint: .top, endPoint: .bottom))
+        .padding(.horizontal, 80)
+        .padding(.top, 44)
+        .padding(.bottom, 40)
+        .frame(maxWidth: .infinity)
+        .background {
+            LinearGradient(stops: [
+                .init(color: .clear, location: 0),
+                .init(color: .black.opacity(0.32), location: 0.40),
+                .init(color: .black.opacity(0.82), location: 1)
+            ], startPoint: .top, endPoint: .bottom)
+        }
+    }
+    private func televisionPanelButton(_ panel: ControlPanel) -> some View {
+        toolButton(panel.rawValue, symbol: televisionPanelSymbol(panel)) { openPanel(panel) }
+            .focused($focusedTelevisionPanelButton, equals: panel)
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
+                televisionPanelAnchors[panel] = $0
+            }
+    }
+
+    private func televisionPanelSymbol(_ panel: ControlPanel) -> String {
+        switch panel {
+        case .synopsis, .diagnostics: "info.circle"
+        case .scale: Self.videoScaleSymbol
+        case .rate: "speedometer"
+        case .subtitles: "captions.bubble"
+        case .audio: "waveform.circle"
+        case .settings: "gearshape"
+        case .playlist, .chapters: "list.bullet"
+        case .danmaku: danmakuEnabled ? "list.bullet.rectangle.fill" : "list.bullet.rectangle"
+        }
     }
     #endif
 
     private func openPanel(_ panel: ControlPanel) {
+        #if os(tvOS)
+        if secondaryPanel == nil { televisionPanelReturnButton = focusedTelevisionPanelButton ?? panel }
+        focusedTelevisionPanelOption = nil
+        #endif
         withAnimation(reduceMotion ? nil : .smooth(duration: 0.24)) {
             secondaryPanel = panel
             showEpisodeList = false
@@ -1168,7 +1447,123 @@ struct PlaybackView: View {
         lastControlInteraction = Date()
     }
 
-    private func controlPanel(_ panel: ControlPanel) -> some View {
+    @ViewBuilder private func controlPanel(_ panel: ControlPanel) -> some View {
+        #if os(tvOS)
+        televisionControlPanel(panel)
+        #else
+        mobileControlPanel(panel)
+        #endif
+    }
+
+    #if os(tvOS)
+    private func televisionControlPanel(_ panel: ControlPanel) -> some View {
+        GeometryReader { geometry in
+            let frame = geometry.frame(in: .global)
+            let bottomDocked = panel == .synopsis || panel == .playlist
+            let anchor = televisionPanelAnchors[panel] ?? televisionPanelAnchors[.settings]
+            let margin: CGFloat = 80
+            let availableWidth = max(0, frame.width - 2 * margin)
+            let width = bottomDocked ? availableWidth : min(490, availableWidth)
+            let center = anchor.map { $0.midX - frame.minX } ?? (frame.width - margin - width / 2)
+            let left = min(max(margin, center - width / 2), max(margin, frame.width - margin - width))
+            let bottom = bottomDocked
+                ? max(0, frame.height - 40)
+                : max(0, min(frame.height - 160, (anchor?.minY ?? frame.maxY - 260) - frame.minY - 16))
+            let headerHeight: CGFloat = 52
+            let maxOptionsHeight = bottomDocked ? min(260, max(0, bottom - 110)) : max(0, bottom - 110)
+            let optionsHeight = panel == .danmaku
+                ? maxOptionsHeight
+                : min(maxOptionsHeight, televisionPanelContentHeights[panel] ?? 180)
+            TelevisionPlayerPanelHost(
+                content: televisionPanelContent(panel, headerHeight: headerHeight, optionsHeight: optionsHeight)
+                    .environmentObject(library),
+                onPresented: {
+                    guard secondaryPanel == panel else { return }
+                    focusedTelevisionPanelOption = preferredTelevisionPanelOption(panel)
+                }
+            )
+            .frame(width: width, height: headerHeight + 1 + optionsHeight)
+            .lucentVideoGlass(radius: 22)
+            .overlay { RoundedRectangle(cornerRadius: 22).strokeBorder(.white.opacity(0.15)).allowsHitTesting(false) }
+            .position(x: left + width / 2, y: bottom - (headerHeight + 1 + optionsHeight) / 2)
+            .id(panel)
+        }
+    }
+
+    private func televisionPanelContent(_ panel: ControlPanel, headerHeight: CGFloat,
+                                        optionsHeight: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Label(panel.rawValue.lucentLocalized, systemImage: televisionPanelSymbol(panel))
+                .font(.system(size: 20, weight: .semibold))
+                .accessibilityAddTraits(.isHeader)
+                .padding(.horizontal, 18)
+                .frame(height: headerHeight, alignment: .leading)
+
+            Rectangle().fill(PlayerControlStyle.divider).frame(height: 1)
+
+            if panel == .danmaku {
+                DanmakuSettingsView(model: danmaku, item: item, close: closePanel,
+                                    panelFocus: $focusedTelevisionPanelOption)
+                    .frame(height: optionsHeight)
+            } else {
+                ScrollView {
+                    televisionPanelRows(panel)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded(.up) } action: { height in
+                            if televisionPanelContentHeights[panel] != height {
+                                televisionPanelContentHeights[panel] = height
+                            }
+                        }
+                }
+                .frame(height: optionsHeight)
+                .scrollIndicators(.hidden)
+            }
+        }
+        .buttonStyle(TelevisionPlayerButtonStyle(horizontalInset: 14))
+        .controlSize(.small)
+        .focusSection()
+        .focusScope(televisionPanelFocusScope)
+        .accessibilityElement(children: .contain)
+        .accessibilityAction(.escape) { closePanel() }
+    }
+
+    private func preferredTelevisionPanelOption(_ panel: ControlPanel) -> String? {
+        switch panel {
+        case .danmaku:
+            return DanmakuSettingsView.toggleFocusID
+        case .synopsis:
+            return "synopsis-text"
+        case .scale:
+            return "scale-\(videoScaleMode.rawValue)"
+        case .rate:
+            let rates = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
+            let current = Double(session.playbackRate)
+            let nearest = rates.min { abs($0 - current) < abs($1 - current) } ?? 1
+            return "rate-\(nearest)"
+        case .audio:
+            if !session.audioOptions.isEmpty {
+                return "audio-\(session.selectedAudioIndex ?? 0)"
+            }
+        case .subtitles:
+            if !session.subtitleOptions.isEmpty {
+                return "subtitle-\(session.subtitlesEnabled ? session.selectedSubtitleIndex ?? -1 : -1)"
+            }
+            return "subtitle-search"
+        case .settings:
+            return "auto-skip-segments"
+        default:
+            break
+        }
+        return nil
+    }
+
+    private func televisionPanelRows(_ panel: ControlPanel) -> some View {
+        VStack(alignment: .leading, spacing: 10) { panelOptions(panel) }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(10)
+    }
+    #endif
+
+    private func mobileControlPanel(_ panel: ControlPanel) -> some View {
         GeometryReader { geometry in
             ZStack(alignment: playerPanelAlignment) {
                 Color.clear.contentShape(Rectangle()).onTapGesture { closePanel() }
@@ -1198,46 +1593,7 @@ struct PlaybackView: View {
                     } else {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 22) {
-                            switch panel {
-                            case .danmaku: EmptyView()
-                            case .audio: trackControls(audio: true)
-                            case .subtitles: trackControls(audio: false)
-                            case .rate: rateControls
-                            case .chapters:
-                                if session.chapters.isEmpty {
-                                    Text("当前影片没有章节信息。")
-                                        .font(.system(size: PlayerControlStyle.scaled(13)))
-                                        .foregroundStyle(PlayerControlStyle.secondary)
-                                        .padding(.horizontal, 12)
-                                } else {
-                                    panelSection("共 \(session.chapters.count) 个章节") {
-                                        ForEach(session.chapters) { chapter in
-                                            Button {
-                                                session.seek(to: chapter.start)
-                                                closePanel()
-                                            } label: {
-                                                PlayerOptionRow(title: chapter.title,
-                                                                detail: Self.timeLabel(chapter.start),
-                                                                selected: currentChapter?.id == chapter.id)
-                                            }
-                                        }
-                                    }
-                                }
-                            case .playlist:
-                                panelSection("共 \(session.playlistEntries.count) 项") {
-                                    ForEach(session.playlistEntries) { entry in
-                                        Button { session.selectPlaylistEntry(entry); closePanel() } label: {
-                                            PlayerOptionRow(title: entry.title,
-                                                            selected: session.currentPlaylistIndex == entry.index)
-                                        }
-                                    }
-                                }
-                            case .diagnostics:
-                                PlaybackDiagnosticsPanel(report: session.diagnostics, buffering: session.isBuffering,
-                                                         stalls: session.stallCount, failure: session.message)
-                            case .settings:
-                                advancedControls
-                            }
+                            panelOptions(panel)
                         }
                         .padding(PlayerControlStyle.panelInset)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1263,6 +1619,70 @@ struct PlaybackView: View {
         .preferredColorScheme(.dark)
     }
 
+    @ViewBuilder private func panelOptions(_ panel: ControlPanel) -> some View {
+        switch panel {
+        case .danmaku: EmptyView()
+        case .audio: trackControls(audio: true)
+        case .subtitles: trackControls(audio: false)
+        case .rate: rateControls
+        case .scale: videoScaleControls
+        case .synopsis:
+            Group {
+                if let text = item.serverSummary ?? item.metadata?.summary, !text.isEmpty {
+                    Text(text)
+                } else {
+                    Text("暂无简介").foregroundStyle(.secondary)
+                }
+            }
+            .font(.callout)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            #if os(tvOS)
+            .lucentReadableFocus()
+            .focusEffectDisabled()
+            .focused($focusedTelevisionPanelOption, equals: "synopsis-text")
+            .prefersDefaultFocus(true, in: televisionPanelFocusScope)
+            .onExitCommand {
+                guard secondaryPanel == .synopsis else { return }
+                closeTelevisionPlayerOverlay()
+            }
+            #endif
+        case .chapters:
+            if session.chapters.isEmpty {
+                Text("当前影片没有章节信息。")
+                    .font(.system(size: PlayerControlStyle.scaled(13)))
+                    .foregroundStyle(PlayerControlStyle.secondary)
+                    .padding(.horizontal, 12)
+            } else {
+                panelSection("共 \(session.chapters.count) 个章节") {
+                    ForEach(session.chapters) { chapter in
+                        Button {
+                            session.seek(to: chapter.start)
+                            closePanel()
+                        } label: {
+                            PlayerOptionRow(title: chapter.title,
+                                            detail: Self.timeLabel(chapter.start),
+                                            selected: currentChapter?.id == chapter.id)
+                        }
+                    }
+                }
+            }
+        case .playlist:
+            panelSection("共 \(session.playlistEntries.count) 项") {
+                ForEach(session.playlistEntries) { entry in
+                    Button { session.selectPlaylistEntry(entry); closePanel() } label: {
+                        PlayerOptionRow(title: entry.title,
+                                        selected: session.currentPlaylistIndex == entry.index)
+                    }
+                }
+            }
+        case .diagnostics:
+            PlaybackDiagnosticsPanel(report: session.diagnostics, buffering: session.isBuffering,
+                                     stalls: session.stallCount, failure: session.message)
+        case .settings:
+            advancedControls
+        }
+    }
+
     private var playerPanelAlignment: Alignment {
         #if os(tvOS)
         .topTrailing
@@ -1282,6 +1702,8 @@ struct PlaybackView: View {
     private func panelSubtitle(_ panel: ControlPanel) -> String {
         switch panel {
         case .danmaku: return danmaku.source
+        case .synopsis: return item.title
+        case .scale: return videoScaleMode.title.lucentLocalized
         case .audio: return audioSummary
         case .subtitles: return subtitleSummary
         case .rate: return "当前 \(Double(session.playbackRate).formatted(.number.locale(LocalizationPreferences.current.displayLocale))) 倍速"
@@ -1297,26 +1719,49 @@ struct PlaybackView: View {
             Text(LocalizedStringKey(title)).font(.system(size: PlayerControlStyle.scaled(12), weight: .semibold))
                 .foregroundStyle(PlayerControlStyle.secondary)
                 .padding(.horizontal, 12)
+            #if os(tvOS)
+            VStack(alignment: .leading, spacing: 4, content: content)
+            #else
             LazyVStack(alignment: .leading, spacing: 4, content: content)
+            #endif
         }
     }
 
     @ViewBuilder private var rateControls: some View {
         #if os(tvOS)
-        VStack(spacing: 8) {
-            ForEach([0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0], id: \.self) { rate in
+        VStack(spacing: 2) {
+            ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0], id: \.self) { rate in
+                let selected = abs(Double(session.playbackRate) - rate) < 0.01
                 Button {
                     session.setPlaybackRate(Float(rate))
                     closePanel()
                 } label: {
                     HStack(spacing: 16) {
                         Image(systemName: "checkmark")
-                            .opacity(abs(Double(session.playbackRate) - rate) < 0.01 ? 1 : 0)
+                            .opacity(selected ? 1 : 0)
                         Text(rate == 1 ? "正常 1.0×" : "\(rate.formatted())×")
                         Spacer()
-                    }.font(.system(size: 26)).frame(minHeight: 44)
+                    }.font(.system(size: 23, weight: .medium)).frame(minHeight: 36)
                 }
+                .focused($focusedTelevisionPanelOption, equals: "rate-\(rate)")
+                .accessibilityAddTraits(selected ? .isSelected : [])
             }
+            Divider().padding(.vertical, 6)
+            HStack(spacing: 6) {
+                Text("自定义速度").font(.system(size: 20, weight: .semibold))
+                Spacer(minLength: 8)
+                Button("降低速度", systemImage: "minus") {
+                    session.setPlaybackRate(max(0.25, session.playbackRate - 0.05))
+                }
+                .labelStyle(.iconOnly)
+                Text("\(session.playbackRate.formatted(.number.precision(.fractionLength(1...2))))×")
+                    .font(.system(size: 20, weight: .semibold, design: .monospaced))
+                Button("提高速度", systemImage: "plus") {
+                    session.setPlaybackRate(min(4, session.playbackRate + 0.05))
+                }
+                .labelStyle(.iconOnly)
+            }
+            .padding(.horizontal, 12)
         }
         #else
         VStack(alignment: .leading, spacing: 22) {
@@ -1463,6 +1908,15 @@ struct PlaybackView: View {
     }
     #endif
 
+    private var canAutoHidePlaybackControls: Bool {
+        #if os(tvOS)
+        // Playback intent keeps the timeout stable while an engine buffers.
+        true
+        #else
+        !session.isPreparing && !session.isBuffering && !session.isSeekingPlayback
+        #endif
+    }
+
     private var playbackIsActive: Bool {
         session.playbackRequested && !session.didFinish
     }
@@ -1504,12 +1958,20 @@ struct PlaybackView: View {
             let rawBuffered = session.duration.isFinite && session.duration > 0
                 ? session.bufferedTime / session.duration : 0
             let buffered = rawBuffered.isFinite ? min(1, max(0, rawBuffered)) : 0
+            #if os(tvOS)
+            let trackHeight: CGFloat = 10
+            #else
             let trackHeight: CGFloat = isSeeking ? 8 : 5
+            #endif
             let thumbSize: CGFloat = isSeeking ? 18 : 13
             ZStack(alignment: .leading) {
                 Capsule()
+                    #if os(tvOS)
+                    .fill(.white.opacity(seekTrackFocused ? 0.32 : 0.18))
+                    #else
                     .fill(.white.opacity(0.14))
                     .overlay(Capsule().strokeBorder(.white.opacity(0.2), lineWidth: 0.5))
+                    #endif
                     .frame(height: trackHeight)
                 if buffered > fraction {
                     Capsule()
@@ -1517,14 +1979,19 @@ struct PlaybackView: View {
                         .frame(width: max(0, width * buffered), height: trackHeight)
                 }
                 Capsule()
+                    #if os(tvOS)
+                    .fill(.mint)
+                    #else
                     .fill(.white)
+                    #endif
                     .frame(width: max(0, width * fraction), height: trackHeight)
-                Circle()
-                    .fill(.white)
-                    .frame(width: thumbSize, height: thumbSize)
-                    .shadow(color: .black.opacity(0.28), radius: 5, y: 1)
-                    .offset(x: min(max(0, width - thumbSize), max(0, width * fraction - thumbSize / 2)))
+                #if os(tvOS)
+                if isSeeking { seekThumb(width: width, fraction: fraction, size: thumbSize) }
+                #else
+                seekThumb(width: width, fraction: fraction, size: thumbSize)
+                #endif
             }
+            #if !os(tvOS)
             .background {
                 if #available(iOS 26, macOS 26, tvOS 26, *) {
                     Capsule()
@@ -1537,6 +2004,7 @@ struct PlaybackView: View {
                         .frame(height: trackHeight)
                 }
             }
+            #endif
             .overlay(alignment: .topLeading) {
                 if isSeeking {
                     seekPreviewCard(at: seekPosition)
@@ -1571,13 +2039,20 @@ struct PlaybackView: View {
                 session.preview(at: seekPosition); controlsVisible = true
             }
             .onTapGesture {
-                guard isSeeking else { return }
-                session.seek(to: seekPosition); session.clearPreview(); isSeeking = false
+                lastControlInteraction = Date()
+                if isSeeking {
+                    session.seek(to: seekPosition)
+                    session.clearPreview()
+                    isSeeking = false
+                } else {
+                    session.togglePlayback()
+                }
             }
             .onChange(of: seekTrackFocused) { _, focused in
                 if !focused { session.clearPreview(); isSeeking = false }
             }
-            .overlay(Capsule().stroke(.white.opacity(seekTrackFocused ? 0.65 : 0), lineWidth: 2))
+            .focusEffectDisabled()
+            .accessibilityHint("按确认键播放或暂停，按左右方向键调整进度")
             #endif
         }
         .frame(height: 42)
@@ -1590,6 +2065,14 @@ struct PlaybackView: View {
             @unknown default: break
             }
         }
+    }
+
+    private func seekThumb(width: CGFloat, fraction: CGFloat, size: CGFloat) -> some View {
+        Circle()
+            .fill(.white)
+            .frame(width: size, height: size)
+            .shadow(color: .black.opacity(0.28), radius: 5, y: 1)
+            .offset(x: min(max(0, width - size), max(0, width * fraction - size / 2)))
     }
 
     private func roundControl(_ title: String, systemImage: String,
@@ -1620,6 +2103,9 @@ struct PlaybackView: View {
         return Button { session.selectAudio(index) } label: {
             PlayerOptionRow(title: title, detail: selected ? "当前使用" : "音轨 \(index + 1)", selected: selected)
         }
+        #if os(tvOS)
+        .focused($focusedTelevisionPanelOption, equals: "audio-\(index)")
+        #endif
         .accessibilityValue(selected ? "当前已选" : "未选中")
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
@@ -1637,6 +2123,9 @@ struct PlaybackView: View {
                             pending: index != nil && session.pendingSubtitleIndex == index,
                             compactText: true)
         }
+        #if os(tvOS)
+        .focused($focusedTelevisionPanelOption, equals: "subtitle-\(index ?? -1)")
+        #endif
         .accessibilityValue(selected ? "当前已选" : "未选中")
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
@@ -1670,6 +2159,9 @@ struct PlaybackView: View {
             Button { closePanel(); showSubtitleSearch = true } label: {
                 panelRow("搜索或添加字幕", symbol: "magnifyingglass")
             }.disabled(session.engineSwitchTarget != nil)
+            #if os(tvOS)
+            .focused($focusedTelevisionPanelOption, equals: "subtitle-search")
+            #endif
             if !session.subtitleOptions.isEmpty {
                 panelSection("可用字幕 · \(session.subtitleOptions.count)") {
                     subtitleChoice("关闭字幕", index: nil)
@@ -1774,6 +2266,27 @@ struct PlaybackView: View {
                                           percentages: [Int]) -> some View {
         let presets = percentages.map { Double($0) / 100 }
         let current = selection.wrappedValue
+        #if os(tvOS)
+        let previous = presets.last { $0 < current }
+        let next = presets.first { $0 > current }
+        return HStack(spacing: 8) {
+            Text(title)
+                .font(.system(size: 22, weight: .medium))
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            Button("减小", systemImage: "minus") {
+                if let previous { selection.wrappedValue = previous }
+            }
+            .labelStyle(.iconOnly)
+            Text(current.formatted(.percent.precision(.fractionLength(0))))
+                .monospacedDigit()
+            Button("增大", systemImage: "plus") {
+                if let next { selection.wrappedValue = next }
+            }
+            .labelStyle(.iconOnly)
+        }
+        .padding(.horizontal, 12)
+        #else
         let options = presets.contains(current) ? presets : (presets + [current]).sorted()
         return LabeledContent(title) {
             Picker(title, selection: selection) {
@@ -1786,6 +2299,7 @@ struct PlaybackView: View {
         }
         .font(.system(size: PlayerControlStyle.scaled(14)))
         .padding(.horizontal, 12)
+        #endif
     }
 
     private func panelRow(_ title: String, symbol: String, value: String? = nil) -> some View {
@@ -1807,7 +2321,22 @@ struct PlaybackView: View {
         .contentShape(RoundedRectangle(cornerRadius: 14))
     }
 
-    @ViewBuilder private var advancedControls: some View {
+    @ViewBuilder private var videoScaleControls: some View {
+        #if os(tvOS)
+        VStack(spacing: 4) {
+            ForEach(VideoScaleMode.allCases, id: \.rawValue) { mode in
+                let selected = videoScaleMode == mode
+                Button {
+                    videoScaleModeRaw = mode.rawValue
+                    if secondaryPanel == .scale { closePanel() }
+                } label: {
+                    PlayerOptionRow(title: mode.title, selected: selected, compactText: true)
+                }
+                .focused($focusedTelevisionPanelOption, equals: "scale-\(mode.rawValue)")
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        #else
         panelSection("画面大小") {
             Picker("画面大小", selection: $videoScaleModeRaw) {
                 ForEach(VideoScaleMode.allCases, id: \.rawValue) { mode in
@@ -1820,43 +2349,41 @@ struct PlaybackView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 12).padding(.vertical, 6)
         }
+        #endif
+    }
+
+    @ViewBuilder private var advancedControls: some View {
+        #if os(macOS)
+        videoScaleControls
+        #endif
         panelSection("片头片尾") {
             Toggle(isOn: $session.autoSkipSegments) {
                 Label("自动跳过片头片尾", systemImage: "forward.end")
                     .font(.system(size: PlayerControlStyle.scaled(14), weight: .medium))
             }
-            .tint(.gray).padding(14)
-            .background(PlayerControlStyle.rowFill, in: RoundedRectangle(cornerRadius: 14))
             #if os(tvOS)
-            VStack(alignment: .leading, spacing: 16) {
-                Text("设置跳过时间")
-                skipTimeSettings
-            }
+            .focused($focusedTelevisionPanelOption, equals: "auto-skip-segments")
             #else
-            DisclosureGroup("设置跳过时间") {
+            .tint(.gray)
+            #endif
+            .padding(14)
+            .background(PlayerControlStyle.rowFill, in: RoundedRectangle(cornerRadius: 14))
+            LucentDisclosure {
                 PlaybackSkipSettingsView(item: item, duration: session.duration, currentTime: session.currentTime) { intro, credits in
                     session.setManualSkipTimes(intro: intro, credits: credits)
                 }
                 .id(item.id)
+            } label: {
+                Text("设置跳过时间")
             }
             .font(.system(size: PlayerControlStyle.scaled(14), weight: .medium))
             .padding(14)
             .background(PlayerControlStyle.rowFill, in: RoundedRectangle(cornerRadius: 14))
-            #endif
         }
         Button { openPanel(.diagnostics) } label: {
             panelRow("播放信息", symbol: "info.circle")
         }
     }
-
-    #if os(tvOS)
-    private var skipTimeSettings: some View {
-        PlaybackSkipSettingsView(item: item, duration: session.duration, currentTime: session.currentTime) { intro, credits in
-            session.setManualSkipTimes(intro: intro, credits: credits)
-        }
-        .id(item.id)
-    }
-    #endif
 
     private struct PlaybackDiagnosticsPanel: View {
         let report: PlaybackDiagnostics

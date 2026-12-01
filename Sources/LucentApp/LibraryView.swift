@@ -111,6 +111,9 @@ struct LibraryView: View {
     @State private var nativePage: NativeAppPage = .home
     @StateObject private var nativeHomeModel = NativeHomeModel()
     #endif
+    #if os(tvOS)
+    @State private var topShelfSelection: NativeEntryRoute?
+    #endif
     @State private var renamingServerID: UUID?
     @State private var serverNameDraft = ""
     @EnvironmentObject private var library: LibraryStore
@@ -288,11 +291,34 @@ struct LibraryView: View {
 
     #if !os(iOS)
     private var nativeShell: some View {
-        NativeAppShell(page: $nativePage, home: {
+        NativeAppShell(page: $nativePage, refreshCatalog: { catalog in
+            Task { await nativeHomeModel.load(catalog: catalog, library: library, force: true) }
+        }, home: {
+            #if os(tvOS)
+            NativeHomeView(model: nativeHomeModel, topShelfSelection: $topShelfSelection,
+                           showSources: { nativePage = .sources }).environmentObject(library)
+            #else
             NativeHomeView(model: nativeHomeModel, showSources: { nativePage = .sources }).environmentObject(library)
+            #endif
         }, sources: { navigationBody }, search: {
             NativeSearchView().environmentObject(library)
         }, settings: { nativeSettings })
+        .environmentObject(library)
+        #if os(tvOS)
+        .onOpenURL { url in
+            guard url.scheme == "lucent-tv", url.host == "recent",
+                  let directory = RecentTopShelf.directory,
+                  let snapshot = RecentTopShelf.read(from: directory),
+                  snapshot.profileID == library.activeProfile?.id,
+                  let poster = snapshot.posters.first(where: { $0.detailURL == url }) else { return }
+            Task {
+                guard let route = await nativeHomeModel.topShelfRoute(for: poster, catalogID: snapshot.catalogID, library: library),
+                      snapshot.profileID == library.activeProfile?.id else { return }
+                nativePage = .home
+                topShelfSelection = route
+            }
+        }
+        #endif
         .sheet(isPresented: $showProfiles) { profilesSheet }
         .sheet(isPresented: $showProfileUnlock) { profileUnlockSheet }
         .sheet(isPresented: $showTrakt, onDismiss: { traktAuthTask?.cancel(); traktAuthTask = nil }) { traktSheet }
@@ -490,14 +516,24 @@ struct LibraryView: View {
                             .font(.system(size: 64, weight: .light))
                             .foregroundStyle(.secondary)
                             .accessibilityHidden(true)
-                        Text("聚合媒体库当前为空")
+                        Text("首页暂无内容")
                             .font(.title3.weight(.semibold))
                             .multilineTextAlignment(.center)
-                        Button("前往配置") {
-                            mobileTab = .sources
-                            showLibraryConfig = true
-                        }
+                        Text("配置媒体库或添加影视服务器，即可在首页浏览电影和剧集。")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                        VStack(spacing: 12) {
+                            Button("配置媒体库") {
+                                mobileTab = .sources
+                                showLibraryConfig = true
+                            }
                             .buttonStyle(.borderedProminent)
+                            Button("添加影视服务器") {
+                                sourceChooserScope = .servers
+                            }
+                            .buttonStyle(.bordered)
+                        }
                     }
                     .padding(24)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -541,7 +577,7 @@ struct LibraryView: View {
                     Menu {
                         Picker("首页内容", selection: Binding(get: { effectiveHomeCatalog },
                                                         set: { selectedHomeCatalog = $0 })) {
-                            Label(displayLibraryName, systemImage: "rectangle.stack").tag("library")
+                            Label(displayLibraryName, systemImage: LucentUI.aggregateLibrarySymbol).tag("library")
                         if !library.embySources.isEmpty || !library.jellyfinSources.isEmpty || !library.plexSources.isEmpty {
                             ForEach(library.embySources) { source in
                                 Label(source.name, image: source.kind.assetName)
@@ -563,7 +599,7 @@ struct LibraryView: View {
                         }
                     } label: {
                         if homeCatalogKind == "library" {
-                            Label(displayLibraryName, systemImage: "rectangle.stack")
+                            Label(displayLibraryName, systemImage: LucentUI.aggregateLibrarySymbol)
                                 .labelStyle(.iconOnly)
                         } else {
                             ServerBrandIcon(kind: homeCatalogKind)
@@ -620,8 +656,8 @@ struct LibraryView: View {
                         onSelectProfile: selectMobileProfile)
                 .environmentObject(library)
         }
+        .tint(Color.accentColor)
         .toggleStyle(SwitchToggleStyle(tint: LucentUI.switchTint))
-        .tint(.gray)
     }
 
     private func selectMobileProfile(_ id: UUID) {
@@ -686,7 +722,7 @@ struct LibraryView: View {
                                  startPoint: .topLeading, endPoint: .bottomTrailing))
             .frame(width: 52, height: 52)
             .overlay {
-                Image(systemName: "square.stack.3d.up.fill")
+                Image(systemName: LucentUI.aggregateLibrarySymbol)
                     .font(.system(size: 22, weight: .semibold))
                     .foregroundStyle(.white)
             }
@@ -704,9 +740,9 @@ struct LibraryView: View {
                         .font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 8)
-                // Match the settings row value font (no explicit size).
                 Text(libraryIsConfigured ? "已配置" : "未配置")
-                    .foregroundStyle(libraryIsConfigured ? Color.green : Color.orange)
+                    .font(libraryIsConfigured ? nil : .caption)
+                    .foregroundStyle(libraryIsConfigured ? AnyShapeStyle(Color.green) : AnyShapeStyle(.secondary))
                 Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
             }
             .padding(16)
@@ -801,7 +837,7 @@ struct LibraryView: View {
                     ForEach(library.libraryStorages) { storage in configStorageRow(storage) }
                 }
             } header: {
-                configSectionHeader("存储", actionTitle: "添加存储", icon: "externaldrive.badge.plus") { sourceChooserScope = .storage }
+                Text("存储")
             }
             Section {
                 if library.fileSources.isEmpty {
@@ -810,12 +846,36 @@ struct LibraryView: View {
                     ForEach(library.fileSources) { source in configFileSourceRow(source) }
                 }
             } header: {
-                configSectionHeader("文件源", actionTitle: "从存储导入", icon: "folder.badge.plus") { showLibraryStorageManager = true }
+                Text("文件源")
             }
         }
         .modifier(LucentSettingsPageStyle())
         .lucentPageTitle("配置聚合媒体库").lucentNavigationTitleStyle()
         .lucentSecondaryPage()
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button("重命名", systemImage: "pencil") {
+                        configNameDraft = libraryDisplayName
+                        renamingConfigLibrary = true
+                    }
+                    Button("添加存储", systemImage: "externaldrive.badge.plus") {
+                        sourceChooserScope = .storage
+                    }
+                    Button("导入文件源", systemImage: "folder.badge.plus") {
+                        showLibraryStorageManager = true
+                    }
+                } label: {
+                    Label("更多", systemImage: "ellipsis").labelStyle(.iconOnly)
+                }
+                .menuIndicator(.hidden)
+            }
+        }
+        .alert("修改媒体库名称", isPresented: $renamingConfigLibrary) {
+            TextField("名称", text: $configNameDraft)
+            Button("保存") { libraryDisplayName = configNameDraft.trimmingCharacters(in: .whitespaces) }
+            Button("取消", role: .cancel) { }
+        }
         .navigationDestination(isPresented: $showLibraryStorageManager) {
             StorageManagementView(add: {
                 sourceChooserScope = .storage
@@ -881,16 +941,7 @@ struct LibraryView: View {
             HStack(spacing: 14) {
                 libraryBadgeIcon
                 VStack(alignment: .leading, spacing: 5) {
-                    HStack(spacing: 7) {
-                        Text(displayLibraryName).font(.headline).lineLimit(1)
-                        Image(systemName: "pencil").font(.system(size: 12)).foregroundStyle(.secondary)
-                            .padding(4).contentShape(Rectangle())
-                            .onTapGesture {
-                                configNameDraft = displayLibraryName == "我的媒体库" ? "" : displayLibraryName
-                                renamingConfigLibrary = true
-                            }
-                            .accessibilityLabel("修改媒体库名称")
-                    }
+                    Text(displayLibraryName).font(.headline).lineLimit(1)
                     Text("电影 \(libraryMovieCount) · 剧集 \(librarySeriesCount) · 文件 \(libraryConfigVideoCount) · 待匹配 \(libraryConfigUnmatchedCount)")
                         .font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
                 }
@@ -906,11 +957,6 @@ struct LibraryView: View {
                 .disabled(libraryConfigScanning)
             Button("重试待匹配", systemImage: "arrow.triangle.2.circlepath") { library.retryLocalLibraryProcessing() }
         }
-        .alert("修改媒体库名称", isPresented: $renamingConfigLibrary) {
-            TextField("名称", text: $configNameDraft)
-            Button("保存") { libraryDisplayName = configNameDraft.trimmingCharacters(in: .whitespaces) }
-            Button("取消", role: .cancel) { }
-        }
     }
 
     private func configEmptyHint(_ text: String, icon: String) -> some View {
@@ -918,18 +964,6 @@ struct LibraryView: View {
             .font(.subheadline).foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, alignment: .center)
             .padding(.vertical, 10)
-    }
-
-    private func configSectionHeader(_ title: String, actionTitle: String?, icon: String,
-                                     action: @escaping () -> Void) -> some View {
-        HStack {
-            Text(title)
-            Spacer()
-            Button(action: action) {
-                Label(actionTitle ?? "", systemImage: icon).font(.footnote.weight(.medium))
-            }
-            .buttonStyle(.borderless)
-        }
     }
 
     private func configStorageRow(_ storage: LibraryStorage) -> some View {
@@ -1057,7 +1091,6 @@ struct LibraryView: View {
             .navigationTitle(LocalizedStringKey(scope == .servers ? "添加影视服务器" : scope == .storage ? "添加存储" : scope == .all ? "添加" : "配置媒体库")).navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { sourceChooserScope = nil } } }
         }
-        .tint(.gray)
     }
 
     private func additionSection<Content: View>(_ title: String, detail: String,
@@ -1247,6 +1280,7 @@ struct LibraryView: View {
     private func serverCard(id: UUID, name: String, address: String, kind: String, username: String,
                             counts: (movies: Int, series: Int)?, brandAsset: String? = nil,
                             action: @escaping () -> Void) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 22)
         let asset = brandAsset ?? (kind == "emby" ? "EmbyBrand" : kind == "jellyfin" ? "JellyfinBrand" : "PlexBrand")
         return Button(action: action) {
             VStack(alignment: .leading, spacing: 0) {
@@ -1280,9 +1314,11 @@ struct LibraryView: View {
             .foregroundStyle(.primary)
             .padding(15)
             .frame(maxWidth: .infinity, minHeight: 154, alignment: .leading)
-            .background(LucentUI.panel, in: RoundedRectangle(cornerRadius: 22))
+            .background(LucentUI.panel, in: shape)
+            .contentShape(.interaction, shape)
         }
         .buttonStyle(.plain)
+        .contentShape(.contextMenuPreview, shape)
         .accessibilityHint("打开此服务器首页，长按可编辑、刷新或移除")
     }
 
@@ -1500,7 +1536,6 @@ struct LibraryView: View {
         }
         .modifier(LucentSheetStyle(role: .editor))
         .toggleStyle(SwitchToggleStyle(tint: LucentUI.switchTint))
-        .tint(.gray)
         .interactiveDismissDisabled(serverSaving)
         .alert("无法连接服务器", isPresented: Binding(
             get: { library.errorMessage != nil },
@@ -1620,18 +1655,29 @@ struct LibraryView: View {
     }
 
     #if !os(iOS)
+    private var nativeSources: some View {
+        NativeSourcesView(addCloud: { showCloud = true }, addDLNA: { showDLNA = true },
+                          addFolder: { showFolderImporter = true },
+                          editCloud: { id in editingCloud = library.cloudSources.first { $0.id == id } })
+            .environmentObject(library)
+    }
+
     private var sourcesMacContent: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 28) {
-                NativeSourcesView(addCloud: { showCloud = true }, addDLNA: { showDLNA = true },
-                    addFolder: { showFolderImporter = true },
-                    editCloud: { id in editingCloud = library.cloudSources.first { $0.id == id } })
-                    .environmentObject(library)
-            }
-            .frame(maxWidth: LucentUI.sourceContentWidth, alignment: .leading)
-            .padding(24)
-            .frame(maxWidth: .infinity)
+            LazyVStack(alignment: .leading, spacing: 28) { nativeSources }
+                .frame(maxWidth: LucentUI.sourceContentWidth, alignment: .leading)
+                #if os(tvOS)
+                .padding(.horizontal, NativeLayout.pageInset)
+                .padding(.bottom, 24)
+                .padding(.top, NativeLayout.sourceActionTop)
+                #else
+                .padding(24)
+                #endif
+                .frame(maxWidth: .infinity)
         }
+        #if os(tvOS)
+        .ignoresSafeArea(.container, edges: .top)
+        #endif
     }
     #endif
 
@@ -1695,7 +1741,18 @@ struct LibraryView: View {
     #if !os(iOS)
     private var sourcesMacPage: some View {
         sourcesMacContent
+            #if os(tvOS)
+            .toolbar(.hidden, for: .navigationBar)
+            .navigationDestination(isPresented: $showCloud) { cloudSheet }
+            .navigationDestination(isPresented: $showDLNA) { dlnaSheet }
+            .navigationDestination(isPresented: Binding(
+                get: { editingCloud != nil }, set: { if !$0 { editingCloud = nil } }
+            )) {
+                if let source = editingCloud { cloudTokenSheet(source) }
+            }
+            #else
             .navigationTitle(sourcePageTitle)
+            #endif
             .navigationDestination(item: $selectedItemID) { id in
                 Group {
                     MediaDetailView(itemID: id, onBack: { withAnimation { selectedItemID = nil } })
@@ -1717,7 +1774,6 @@ struct LibraryView: View {
         #if !os(tvOS)
         .toggleStyle(SwitchToggleStyle(tint: LucentUI.switchTint))
         #endif
-        .tint(.gray)
         #if !os(iOS)
             .sheet(isPresented: $showAddAddress) { addAddressSheet }
             .sheet(isPresented: $showSMB) { smbSheet }
@@ -1727,7 +1783,7 @@ struct LibraryView: View {
                 NavigationStack {
                     StorageManagementView(add: { addStorageAfterDismiss = true; showStorageManager = false },
                         edit: { pendingStorageEdit = $0; showStorageManager = false })
-                }.environmentObject(library).tint(.gray)
+                }.environmentObject(library)
             }
             .confirmationDialog("移除 \(pendingSourceRemoval?.name ?? "片源")？",
                                 isPresented: Binding(get: { pendingSourceRemoval != nil },
@@ -1788,9 +1844,11 @@ struct LibraryView: View {
             .sheet(isPresented: $showEmby) { embySheet }
             .sheet(isPresented: $showPlex) { plexSheet }
             #endif
+            #if !os(tvOS)
             .sheet(isPresented: $showCloud) { cloudSheet }
             .sheet(isPresented: $showDLNA) { dlnaSheet }
             .sheet(item: $editingCloud) { source in cloudTokenSheet(source) }
+            #endif
             .sheet(isPresented: $showAddCollection) { collectionSheet }
             .sheet(isPresented: $showAddSmartPlaylist) { smartPlaylistSheet }
             #if !os(tvOS)
@@ -2088,54 +2146,83 @@ struct LibraryView: View {
         }
     }
 
-    private var dlnaSheet: some View {
-        NavigationStack {
+    private func sourceConnectionPage<Fields: View, Action: View>(
+        _ title: LocalizedStringKey, storageSymbol: String, cancelTitle: LocalizedStringKey, cancelDisabled: Bool,
+        cancel: @escaping () -> Void, @ViewBuilder fields: @escaping () -> Fields,
+        @ViewBuilder action: @escaping () -> Action
+    ) -> some View {
+        #if os(tvOS)
+        TVSecondaryFormLayout(title: title, storageSymbol: storageSymbol, cancel: cancel, cancelDisabled: cancelDisabled) {
             Form {
-                TextField("http://设备地址:端口/description.xml", text: $dlnaAddress)
-                Button(discoveringDLNA ? "正在查找设备…" : "查找局域网设备") {
-                    discoveringDLNA = true
-                    Task {
-                        let addresses = await SSDPDiscovery.discover()
-                        var found: [DLNAClient.Device] = []
-                        for address in addresses {
-                            if let device = try? await DLNAClient.connect(descriptionURL: address) {
-                                found.append(device)
-                            }
-                        }
-                        dlnaDevices = found
-                        dlnaMessage = found.isEmpty ? "未找到 DLNA 设备，可手动输入描述地址。" : nil
-                        discoveringDLNA = false
-                    }
-                }.disabled(discoveringDLNA)
-                ForEach(dlnaDevices, id: \.descriptionURL) { device in
-                    Button("\(device.name) · \(device.descriptionURL.host ?? "")") {
-                        dlnaAddress = device.descriptionURL.absoluteString
-                    }
-                }
-                Text("选择发现的设备或填写描述地址，Lucent 会保存片源并读取 ContentDirectory。")
-                    .font(.footnote).foregroundStyle(.secondary)
-                if scanningDLNA { ProgressView("正在浏览媒体目录…") }
-                if let dlnaMessage { Text(dlnaMessage).foregroundStyle(.secondary) }
+                fields()
+                Section { action() }
             }
-            .navigationTitle("添加 DLNA 存储")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("关闭") { showDLNA = false } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("连接") {
-                        guard let url = URL(string: dlnaAddress) else { return }
-                        scanningDLNA = true
-                        Task {
-                            do {
-                                let device = try await DLNAClient.connect(descriptionURL: url)
-                                _ = library.addDLNA(device: device, videos: [])
-                                dlnaMessage = "\(device.name)：已连接，请从存储选择目录导入。"
-                            } catch { dlnaMessage = error.localizedDescription }
-                            scanningDLNA = false
+            .modifier(LucentSettingsPageStyle())
+        }
+        #else
+        NavigationStack {
+            Form { fields() }
+                .navigationTitle(title)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button(cancelTitle, action: cancel).disabled(cancelDisabled)
+                    }
+                    ToolbarItem(placement: .confirmationAction) { action() }
+                }
+        }
+        #endif
+    }
+
+    @ViewBuilder private func sourceConnectionAction(_ title: LocalizedStringKey,
+                                                     action: @escaping () -> Void) -> some View {
+        #if os(tvOS)
+        TVConnectionSubmitButton(title: title, action: action)
+        #else
+        Button(title, action: action)
+        #endif
+    }
+
+    private var dlnaSheet: some View {
+        sourceConnectionPage("添加 DLNA 存储", storageSymbol: "tv", cancelTitle: "关闭", cancelDisabled: false, cancel: { showDLNA = false }) {
+            TextField("http://设备地址:端口/description.xml", text: $dlnaAddress)
+            Button(discoveringDLNA ? "正在查找设备…" : "查找局域网设备") {
+                discoveringDLNA = true
+                Task {
+                    let addresses = await SSDPDiscovery.discover()
+                    var found: [DLNAClient.Device] = []
+                    for address in addresses {
+                        if let device = try? await DLNAClient.connect(descriptionURL: address) {
+                            found.append(device)
                         }
                     }
-                    .disabled(scanningDLNA || dlnaAddress.isEmpty)
+                    dlnaDevices = found
+                    dlnaMessage = found.isEmpty ? "未找到 DLNA 设备，可手动输入描述地址。" : nil
+                    discoveringDLNA = false
+                }
+            }.disabled(discoveringDLNA)
+            ForEach(dlnaDevices, id: \.descriptionURL) { device in
+                Button("\(device.name) · \(device.descriptionURL.host ?? "")") {
+                    dlnaAddress = device.descriptionURL.absoluteString
                 }
             }
+            Text("选择发现的设备或填写描述地址，Lucent 会保存片源并读取 ContentDirectory。")
+                .font(.footnote).foregroundStyle(.secondary)
+            if scanningDLNA { ProgressView("正在浏览媒体目录…") }
+            if let dlnaMessage { Text(dlnaMessage).foregroundStyle(.secondary) }
+        } action: {
+        sourceConnectionAction("连接") {
+            guard let url = URL(string: dlnaAddress) else { return }
+            scanningDLNA = true
+            Task {
+                do {
+                    let device = try await DLNAClient.connect(descriptionURL: url)
+                    _ = library.addDLNA(device: device, videos: [])
+                    dlnaMessage = "\(device.name)：已连接，请从存储选择目录导入。"
+                } catch { dlnaMessage = error.localizedDescription }
+                scanningDLNA = false
+            }
+        }
+        .disabled(scanningDLNA || dlnaAddress.isEmpty)
         }
         .frame(minWidth: 400, minHeight: 250)
     }
@@ -2166,174 +2253,167 @@ struct LibraryView: View {
     }
 
     private var cloudSheet: some View {
-        NavigationStack {
-            Form {
-                Section("选择网盘") {
-                Picker("服务", selection: $cloudProvider) {
-                    ForEach(CloudProvider.allCases) { provider in
-                        Text(provider.title).tag(provider)
+        sourceConnectionPage("连接云盘", storageSymbol: "cloud", cancelTitle: "取消", cancelDisabled: addingCloud, cancel: { showCloud = false }) {
+            Section("选择网盘") {
+            Picker("服务", selection: $cloudProvider) {
+                ForEach(CloudProvider.allCases) { provider in
+                    Text(provider.title).tag(provider)
+                }
+            }
+            .disabled(addingCloud)
+            TextField("名称（选填）", text: $cloudName)
+            Text("连接网盘后，从存储中选择目录并导入文件源，再扫描加入聚合媒体库。")
+                .font(.caption).foregroundStyle(.secondary)
+            }
+            SecureField("OAuth 访问令牌", text: $cloudToken)
+            TextField(cloudProvider == .pan123 ? "123 开放平台 clientID" : "OAuth 应用 ID（可选）",
+                      text: $cloudClientID)
+            SecureField(cloudProvider == .pan123 ? "123 开放平台 clientSecret" : "刷新令牌（可选）",
+                        text: $cloudRefreshToken)
+            if cloudProvider == .baiduPan {
+                SecureField("百度开放平台 SecretKey", text: $cloudClientSecret)
+                Button("获取百度授权码") {
+                    addingCloud = true
+                    Task {
+                        do {
+                            baiduDeviceCode = try await CloudTokenRefresher.beginBaidu(clientID: cloudClientID)
+                        } catch { dropboxAuthorizationMessage = error.localizedDescription }
+                        addingCloud = false
                     }
                 }
-                .disabled(addingCloud)
-                TextField("名称（选填）", text: $cloudName)
-                Text("连接网盘后，从存储中选择目录并导入文件源，再扫描加入聚合媒体库。")
-                    .font(.caption).foregroundStyle(.secondary)
-                }
-                SecureField("OAuth 访问令牌", text: $cloudToken)
-                TextField(cloudProvider == .pan123 ? "123 开放平台 clientID" : "OAuth 应用 ID（可选）",
-                          text: $cloudClientID)
-                SecureField(cloudProvider == .pan123 ? "123 开放平台 clientSecret" : "刷新令牌（可选）",
-                            text: $cloudRefreshToken)
-                if cloudProvider == .baiduPan {
-                    SecureField("百度开放平台 SecretKey", text: $cloudClientSecret)
-                    Button("获取百度授权码") {
+                .disabled(cloudClientID.isEmpty || addingCloud)
+                if let device = baiduDeviceCode,
+                   let url = URL(string: device.verificationURL) {
+                    Link("打开百度授权页", destination: url)
+                    Text("授权码：\(device.userCode)")
+                        .font(.headline.monospaced())
+                    Button("授权完成，获取令牌") {
                         addingCloud = true
                         Task {
                             do {
-                                baiduDeviceCode = try await CloudTokenRefresher.beginBaidu(clientID: cloudClientID)
-                            } catch { dropboxAuthorizationMessage = error.localizedDescription }
-                            addingCloud = false
-                        }
-                    }
-                    .disabled(cloudClientID.isEmpty || addingCloud)
-                    if let device = baiduDeviceCode,
-                       let url = URL(string: device.verificationURL) {
-                        Link("打开百度授权页", destination: url)
-                        Text("授权码：\(device.userCode)")
-                            .font(.headline.monospaced())
-                        Button("授权完成，获取令牌") {
-                            addingCloud = true
-                            Task {
-                                do {
-                                    if let token = try await CloudTokenRefresher.exchangeBaidu(
-                                        clientID: cloudClientID, clientSecret: cloudClientSecret,
-                                        deviceCode: device.deviceCode) {
-                                        cloudToken = token.accessToken
-                                        cloudRefreshToken = token.refreshToken ?? ""
-                                        dropboxAuthorizationMessage = "授权成功，可以连接云盘。"
-                                    } else {
-                                        dropboxAuthorizationMessage = "尚未完成授权，请在百度页面确认后重试。"
-                                    }
-                                } catch { dropboxAuthorizationMessage = error.localizedDescription }
-                                addingCloud = false
-                            }
-                        }
-                        .disabled(cloudClientSecret.isEmpty || addingCloud)
-                    }
-                    if let dropboxAuthorizationMessage {
-                        Text(dropboxAuthorizationMessage).foregroundStyle(.secondary)
-                    }
-                }
-                if cloudProvider == .pan115 {
-                    Button("获取 115 授权二维码") {
-                        addingCloud = true
-                        Task {
-                            do {
-                                open115Authorization = try await CloudTokenRefresher.begin115(clientID: cloudClientID)
-                                dropboxAuthorizationMessage = nil
-                            } catch { dropboxAuthorizationMessage = error.localizedDescription }
-                            addingCloud = false
-                        }
-                    }
-                    .disabled(cloudClientID.isEmpty || addingCloud)
-                    if let authorization = open115Authorization {
-                        LucentQRCode(content: authorization.qrCode,
-                                     accessibilityLabel: "115 授权二维码")
-                            .frame(width: 210, height: 210)
-                        Text("使用 115 客户端扫码授权")
-                        Button("已授权，获取令牌") {
-                            addingCloud = true
-                            Task {
-                                do {
-                                    let token = try await CloudTokenRefresher.exchange115(authorization)
+                                if let token = try await CloudTokenRefresher.exchangeBaidu(
+                                    clientID: cloudClientID, clientSecret: cloudClientSecret,
+                                    deviceCode: device.deviceCode) {
                                     cloudToken = token.accessToken
                                     cloudRefreshToken = token.refreshToken ?? ""
                                     dropboxAuthorizationMessage = "授权成功，可以连接云盘。"
-                                } catch { dropboxAuthorizationMessage = error.localizedDescription }
-                                addingCloud = false
-                            }
+                                } else {
+                                    dropboxAuthorizationMessage = "尚未完成授权，请在百度页面确认后重试。"
+                                }
+                            } catch { dropboxAuthorizationMessage = error.localizedDescription }
+                            addingCloud = false
                         }
-                        .disabled(addingCloud)
                     }
-                    if let dropboxAuthorizationMessage {
-                        Text(dropboxAuthorizationMessage).foregroundStyle(.secondary)
-                    }
+                    .disabled(cloudClientSecret.isEmpty || addingCloud)
                 }
-                if cloudProvider == .dropbox {
-                    Button("获取 Dropbox 授权地址") {
+                if let dropboxAuthorizationMessage {
+                    Text(dropboxAuthorizationMessage).foregroundStyle(.secondary)
+                }
+            }
+            if cloudProvider == .pan115 {
+                Button("获取 115 授权二维码") {
+                    addingCloud = true
+                    Task {
                         do {
-                            dropboxAuthorization = try CloudTokenRefresher.beginDropbox(
-                                clientID: cloudClientID.trimmingCharacters(in: .whitespacesAndNewlines))
+                            open115Authorization = try await CloudTokenRefresher.begin115(clientID: cloudClientID)
                             dropboxAuthorizationMessage = nil
                         } catch { dropboxAuthorizationMessage = error.localizedDescription }
-                    }
-                    .disabled(cloudClientID.isEmpty)
-                    if let authorization = dropboxAuthorization {
-                        Text(authorization.url.absoluteString)
-                            .font(.caption.monospaced())
-                        Link("打开 Dropbox 授权页", destination: authorization.url)
-                        TextField("授权页显示的授权码", text: $dropboxAuthorizationCode)
-                        Button("换取刷新令牌") {
-                            addingCloud = true
-                            Task {
-                                do {
-                                    let token = try await CloudTokenRefresher.exchangeDropbox(
-                                        clientID: authorization.clientID, code: dropboxAuthorizationCode,
-                                        verifier: authorization.verifier)
-                                    cloudClientID = authorization.clientID
-                                    cloudToken = token.accessToken
-                                    cloudRefreshToken = token.refreshToken ?? ""
-                                    dropboxAuthorizationMessage = "授权成功，可以连接云盘。"
-                                } catch { dropboxAuthorizationMessage = error.localizedDescription }
-                                addingCloud = false
-                            }
-                        }
-                        .disabled(addingCloud || dropboxAuthorizationCode.isEmpty)
-                    }
-                    if let dropboxAuthorizationMessage {
-                        Text(dropboxAuthorizationMessage).foregroundStyle(.secondary)
+                        addingCloud = false
                     }
                 }
-                Text(cloudProvider == .dropbox || cloudProvider == .googleDrive
-                     ? "可填写访问令牌；若提供应用 ID 和刷新令牌，Lucent 会自动续期。令牌仅保存在本机 Keychain。"
-                     : cloudProvider == .pan123
-                     ? "填写开放平台 clientID 和 clientSecret 可自动获取及续期令牌；也可手动填写访问令牌。clientSecret 保存在本机 Keychain。"
-                     : cloudProvider == .baiduPan
-                     ? "填写百度开放平台 AppKey 和 SecretKey，完成设备码授权；访问令牌与 SecretKey 保存在本机 Keychain。"
-                     : cloudProvider == .pan115
-                     ? "填写 115 开放平台应用 ID，扫码授权后自动保存并续期令牌。"
-                     : cloudProvider == .guangyaPan
-                     ? "填写光鸭访问令牌即可扫描与播放；也可填写刷新令牌自动续期。接口依据第三方 guangyaclient 项目，可能随服务端更新变化；令牌只保存在本机 Keychain。"
-                     : "请填写该网盘的访问令牌；令牌只保存在本机 Keychain。")
-                    .font(.footnote).foregroundStyle(.secondary)
-                if addingCloud { ProgressView() }
-            }
-            .navigationTitle("连接云盘")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { showCloud = false }.disabled(addingCloud) }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("连接") {
+                .disabled(cloudClientID.isEmpty || addingCloud)
+                if let authorization = open115Authorization {
+                    LucentQRCode(content: authorization.qrCode,
+                                 accessibilityLabel: "115 授权二维码")
+                        .frame(width: 210, height: 210)
+                    Text("使用 115 客户端扫码授权")
+                    Button("已授权，获取令牌") {
                         addingCloud = true
                         Task {
-                            let added = await library.addCloud(provider: cloudProvider,
-                                                               name: cloudName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? cloudProvider.title : cloudName,
-                                                               token: cloudToken, clientID: cloudClientID,
-                                                               refreshToken: cloudRefreshToken,
-                                                               clientSecret: cloudClientSecret)
+                            do {
+                                let token = try await CloudTokenRefresher.exchange115(authorization)
+                                cloudToken = token.accessToken
+                                cloudRefreshToken = token.refreshToken ?? ""
+                                dropboxAuthorizationMessage = "授权成功，可以连接云盘。"
+                            } catch { dropboxAuthorizationMessage = error.localizedDescription }
                             addingCloud = false
-                            if added {
-                                cloudName = ""; cloudToken = ""; cloudClientID = ""
-                                cloudRefreshToken = ""; dropboxAuthorization = nil
-                                cloudClientSecret = ""; baiduDeviceCode = nil; open115Authorization = nil
-                                dropboxAuthorizationCode = ""; showCloud = false
-                            }
                         }
                     }
-                    .disabled(addingCloud ||
-                              (cloudToken.isEmpty && (cloudRefreshToken.isEmpty ||
-                                 (cloudProvider != .pan115 && cloudProvider != .guangyaPan && cloudClientID.isEmpty))))
+                    .disabled(addingCloud)
+                }
+                if let dropboxAuthorizationMessage {
+                    Text(dropboxAuthorizationMessage).foregroundStyle(.secondary)
                 }
             }
+            if cloudProvider == .dropbox {
+                Button("获取 Dropbox 授权地址") {
+                    do {
+                        dropboxAuthorization = try CloudTokenRefresher.beginDropbox(
+                            clientID: cloudClientID.trimmingCharacters(in: .whitespacesAndNewlines))
+                        dropboxAuthorizationMessage = nil
+                    } catch { dropboxAuthorizationMessage = error.localizedDescription }
+                }
+                .disabled(cloudClientID.isEmpty)
+                if let authorization = dropboxAuthorization {
+                    Text(authorization.url.absoluteString)
+                        .font(.caption.monospaced())
+                    Link("打开 Dropbox 授权页", destination: authorization.url)
+                    TextField("授权页显示的授权码", text: $dropboxAuthorizationCode)
+                    Button("换取刷新令牌") {
+                        addingCloud = true
+                        Task {
+                            do {
+                                let token = try await CloudTokenRefresher.exchangeDropbox(
+                                    clientID: authorization.clientID, code: dropboxAuthorizationCode,
+                                    verifier: authorization.verifier)
+                                cloudClientID = authorization.clientID
+                                cloudToken = token.accessToken
+                                cloudRefreshToken = token.refreshToken ?? ""
+                                dropboxAuthorizationMessage = "授权成功，可以连接云盘。"
+                            } catch { dropboxAuthorizationMessage = error.localizedDescription }
+                            addingCloud = false
+                        }
+                    }
+                    .disabled(addingCloud || dropboxAuthorizationCode.isEmpty)
+                }
+                if let dropboxAuthorizationMessage {
+                    Text(dropboxAuthorizationMessage).foregroundStyle(.secondary)
+                }
+            }
+            Text(cloudProvider == .dropbox || cloudProvider == .googleDrive
+                 ? "可填写访问令牌；若提供应用 ID 和刷新令牌，Lucent 会自动续期。令牌仅保存在本机 Keychain。"
+                 : cloudProvider == .pan123
+                 ? "填写开放平台 clientID 和 clientSecret 可自动获取及续期令牌；也可手动填写访问令牌。clientSecret 保存在本机 Keychain。"
+                 : cloudProvider == .baiduPan
+                 ? "填写百度开放平台 AppKey 和 SecretKey，完成设备码授权；访问令牌与 SecretKey 保存在本机 Keychain。"
+                 : cloudProvider == .pan115
+                 ? "填写 115 开放平台应用 ID，扫码授权后自动保存并续期令牌。"
+                 : cloudProvider == .guangyaPan
+                 ? "填写光鸭访问令牌即可扫描与播放；也可填写刷新令牌自动续期。接口依据第三方 guangyaclient 项目，可能随服务端更新变化；令牌只保存在本机 Keychain。"
+                 : "请填写该网盘的访问令牌；令牌只保存在本机 Keychain。")
+                .font(.footnote).foregroundStyle(.secondary)
+            if addingCloud { ProgressView() }
+        } action: {
+        sourceConnectionAction("连接") {
+            addingCloud = true
+            Task {
+                let added = await library.addCloud(provider: cloudProvider,
+                                                   name: cloudName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? cloudProvider.title : cloudName,
+                                                   token: cloudToken, clientID: cloudClientID,
+                                                   refreshToken: cloudRefreshToken,
+                                                   clientSecret: cloudClientSecret)
+                addingCloud = false
+                if added {
+                    cloudName = ""; cloudToken = ""; cloudClientID = ""
+                    cloudRefreshToken = ""; dropboxAuthorization = nil
+                    cloudClientSecret = ""; baiduDeviceCode = nil; open115Authorization = nil
+                    dropboxAuthorizationCode = ""; showCloud = false
+                }
+            }
+        }
+        .disabled(addingCloud ||
+                  (cloudToken.isEmpty && (cloudRefreshToken.isEmpty ||
+                     (cloudProvider != .pan115 && cloudProvider != .guangyaPan && cloudClientID.isEmpty))))
         }
         #if os(iOS)
         .onChange(of: cloudProvider) { _, _ in clearCloudAuthorizationDraft() }
@@ -2343,44 +2423,37 @@ struct LibraryView: View {
     }
 
     private func cloudTokenSheet(_ source: CloudSource) -> some View {
-        NavigationStack {
-            Form {
-                SecureField("新访问令牌", text: $cloudToken)
-                TextField(source.provider == .pan123 ? "123 开放平台 clientID" : "OAuth 应用 ID",
-                          text: $cloudClientID)
-                SecureField(source.provider == .pan123 ? "123 开放平台 clientSecret" : "刷新令牌",
-                            text: $cloudRefreshToken)
-                if source.provider == .baiduPan {
-                    SecureField("百度开放平台 SecretKey", text: $cloudClientSecret)
-                }
-                if addingCloud { ProgressView() }
+        sourceConnectionPage("更新 \(source.name) 凭据", storageSymbol: "cloud", cancelTitle: "取消", cancelDisabled: false, cancel: { editingCloud = nil }) {
+            SecureField("新访问令牌", text: $cloudToken)
+            TextField(source.provider == .pan123 ? "123 开放平台 clientID" : "OAuth 应用 ID",
+                      text: $cloudClientID)
+            SecureField(source.provider == .pan123 ? "123 开放平台 clientSecret" : "刷新令牌",
+                        text: $cloudRefreshToken)
+            if source.provider == .baiduPan {
+                SecureField("百度开放平台 SecretKey", text: $cloudClientSecret)
             }
-            .navigationTitle("更新 \(source.name) 凭据")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { editingCloud = nil } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") {
-                        addingCloud = true
-                        Task {
-                            let saved: Bool
-                            if !cloudRefreshToken.isEmpty {
-                                saved = await library.updateCloudAuthorization(
-                                    id: source.id, clientID: cloudClientID,
-                                    refreshToken: cloudRefreshToken,
-                                    clientSecret: cloudClientSecret)
-                            } else {
-                                saved = await library.updateCloudToken(id: source.id, token: cloudToken)
-                            }
-                            addingCloud = false
-                            if saved { cloudToken = ""; editingCloud = nil }
-                        }
-                    }
-                    .disabled(addingCloud || (cloudToken.isEmpty &&
-                              (cloudRefreshToken.isEmpty ||
-                               (source.provider != .pan115 && source.provider != .guangyaPan &&
-                                cloudClientID.isEmpty))))
+            if addingCloud { ProgressView() }
+        } action: {
+        sourceConnectionAction("保存") {
+            addingCloud = true
+            Task {
+                let saved: Bool
+                if !cloudRefreshToken.isEmpty {
+                    saved = await library.updateCloudAuthorization(
+                        id: source.id, clientID: cloudClientID,
+                        refreshToken: cloudRefreshToken,
+                        clientSecret: cloudClientSecret)
+                } else {
+                    saved = await library.updateCloudToken(id: source.id, token: cloudToken)
                 }
+                addingCloud = false
+                if saved { cloudToken = ""; editingCloud = nil }
             }
+        }
+        .disabled(addingCloud || (cloudToken.isEmpty &&
+                  (cloudRefreshToken.isEmpty ||
+                   (source.provider != .pan115 && source.provider != .guangyaPan &&
+                    cloudClientID.isEmpty))))
         }
     }
 
@@ -3435,7 +3508,6 @@ private struct MobileScannedSourceBrowserView: View {
                 ToolbarItem(placement: .cancellationAction) { Button("完成") { dismiss() } }
             }
         }
-        .tint(.gray)
         .task(id: directory) { await loadDirectory() }
         .refreshable { await loadDirectory(refreshIndex: true) }
         .discPlaybackCover(item: $playingItem) { item in

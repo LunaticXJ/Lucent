@@ -27,6 +27,7 @@ struct StretchyHeroHeader<Content: View>: View {
 /// Finish the fade before the artwork bounds so the shared page background
 /// supplies the pixels on both sides of the scroll content boundary.
 struct HeroArtworkFade: View {
+    var start: UnitPoint = .top
     var body: some View {
         LinearGradient(stops: [
             .init(color: .black, location: 0.30),
@@ -35,6 +36,6 @@ struct HeroArtworkFade: View {
             .init(color: .black.opacity(0.12), location: 0.88),
             .init(color: .clear, location: 0.96),
             .init(color: .clear, location: 1)
-        ], startPoint: .top, endPoint: .bottom)
+        ], startPoint: start, endPoint: .bottom)
     }
 }

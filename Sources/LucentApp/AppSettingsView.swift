@@ -20,8 +20,6 @@ struct AppSettingsView: View {
     @AppStorage("lucent.home.collapseDock") private var collapseDock = true
     @AppStorage("lucent.playback.atmosLayout") private var atmosLayout = "5.1.2"
     @AppStorage("lucent.autoSkipSegments") private var autoSkipSegments = true
-    @AppStorage("lucent.subtitleFontScale") private var subtitleFontScale = 1.0
-    @AppStorage("lucent.subtitleBackgroundOpacity") private var subtitleBackgroundOpacity = 0.6
     @AppStorage("lucent.player.controlsAutoHideDelay") private var controlsAutoHideDelay = 3.0
     @AppStorage("lucent.player.seekPreview") private var seekPreviewEnabled = true
     @AppStorage("lucent.player.seekInterval") private var seekInterval = 10.0
@@ -48,21 +46,21 @@ struct AppSettingsView: View {
     var body: some View {
         Form {
             Section("通用") {
-                NavigationLink { LocalizationSettingsView().lucentSecondaryPage() } label: {
+                NavigationLink { settingsDestination("语言与地区", symbol: "globe", help: "选择界面、元数据、字幕和音轨语言。") { LocalizationSettingsView() } } label: {
                     settingsRow("语言与地区", icon: "globe")
                 }
-                NavigationLink { appearancePage.lucentSecondaryPage() } label: {
+                NavigationLink { settingsDestination("外观与首页", symbol: "circle.lefthalf.filled", help: "调整主题与首页外观。") { appearancePage } } label: {
                     settingsRow("外观与首页", icon: "circle.lefthalf.filled")
                 }
             }
             Section("观看体验") {
-                NavigationLink { playbackPage.lucentSecondaryPage() } label: {
+                NavigationLink { settingsDestination("播放", symbol: "play.rectangle", help: "调整播放控制、画面和音频输出。") { playbackPage } } label: {
                     settingsRow("播放", icon: "play.rectangle")
                 }
-                NavigationLink { subtitlePage.lucentSecondaryPage() } label: {
+                NavigationLink { settingsDestination("字幕", symbol: "captions.bubble", help: "配置 OpenSubtitles 账户和 API Key。") { subtitlePage } } label: {
                     settingsRow("字幕", icon: "captions.bubble")
                 }
-                NavigationLink { PlaybackServicesView(scope: .danmaku).lucentSecondaryPage() } label: {
+                NavigationLink { settingsDestination("弹幕", symbol: "list.bullet.rectangle", help: "管理弹幕服务器与屏蔽词。") { PlaybackServicesView(scope: .danmaku) } } label: {
                     // Matches the player's danmaku tool button.
                     settingsRow("弹幕", icon: "list.bullet.rectangle")
                 }
@@ -73,19 +71,19 @@ struct AppSettingsView: View {
                     settingsRow("移动网络", icon: "antenna.radiowaves.left.and.right")
                 }
                 #endif
-                NavigationLink { libraryPage.lucentSecondaryPage() } label: {
+                NavigationLink { settingsDestination("聚合媒体库", symbol: "rectangle.stack", help: "设置扫描频率并管理影片资料。") { libraryPage } } label: {
                     settingsRow("聚合媒体库", icon: "rectangle.stack")
                 }
-                NavigationLink { CacheSettingsView(embedded: true).lucentSecondaryPage() } label: {
+                NavigationLink { settingsDestination("缓存与存储", symbol: "internaldrive", help: "查看缓存占用并调整容量上限。") { CacheSettingsView(embedded: true) } } label: {
                     settingsRow("缓存与存储", icon: "internaldrive")
                 }
             }
             Section("账户与同步") {
-                NavigationLink { profilesPage.lucentSecondaryPage() } label: {
+                NavigationLink { settingsDestination("观看资料", symbol: "person.crop.circle", help: "选择或管理观看资料。") { profilesPage } } label: {
                     settingsRow("观看资料", icon: "person.crop.circle")
                 }
                 if library.activeProfile?.isChild != true {
-                    NavigationLink { syncPage.lucentSecondaryPage() } label: {
+                    NavigationLink { settingsDestination("同步与服务", symbol: "arrow.triangle.2.circlepath", help: "管理同步与外部服务。") { syncPage } } label: {
                         settingsRow("同步与服务", icon: "arrow.triangle.2.circlepath")
                     }
                 }
@@ -109,6 +107,20 @@ struct AppSettingsView: View {
         }
     }
 
+    @ViewBuilder
+    private func settingsDestination<Content: View>(_ title: String, symbol: String,
+                                                    help: LocalizedStringKey,
+                                                    @ViewBuilder content: @escaping () -> Content) -> some View {
+        #if os(tvOS)
+        TVSettingsLayout(title: title, symbol: symbol, initialHelp: help, content: content)
+            .formStyle(.grouped)
+            .modifier(TVSecondaryPageChrome(title: LocalizedStringKey(title), actionSize: .regular,
+                                            matchesSourceTab: true))
+        #else
+        content().lucentSecondaryPage()
+        #endif
+    }
+
     private func settingsRow(_ title: String, icon: String) -> some View {
         LucentSettingsRow(title: title, icon: icon)
     }
@@ -122,7 +134,7 @@ struct AppSettingsView: View {
     private var appearancePage: some View {
         settingsPage("外观与首页") {
             Section {
-                LucentSettingsPicker("主题", selection: $appearance) {
+                LucentSettingsPicker("主题", selection: $appearance, prefersInitialFocus: true) {
                     Text("跟随系统").tag("system")
                     Text("深色").tag("dark")
                     Text("浅色").tag("light")
@@ -144,29 +156,34 @@ struct AppSettingsView: View {
                 Toggle("播放光盘转场", isOn: Binding(
                     get: { UserDefaults.standard.object(forKey: "lucent.playback.discTransition") as? Bool ?? true },
                     set: { UserDefaults.standard.set($0, forKey: "lucent.playback.discTransition") }))
+                    .tvFirstSetting()
             }
             Section("播放控制") {
                 #if os(iOS)
                 NavigationLink("播放手势") { PlaybackGestureSettings().lucentSecondaryPage() }
                 #else
-                NavigationLink("播放控制") { NativePlaybackInputSettings().lucentSecondaryPage() }
+                NavigationLink("播放控制") { settingsDestination("播放控制", symbol: "gamecontroller", help: "调整遥控器的快进和快退间隔。") { NativePlaybackInputSettings() } }
                 #endif
-                NavigationLink("进度记忆") { PlaybackProgressSettings().lucentSecondaryPage() }
+                NavigationLink("进度记忆") { settingsDestination("进度记忆", symbol: "clock.arrow.circlepath", help: "设置保存进度和标记看完的时机。") { PlaybackProgressSettings() } }
                 Toggle("拖动进度预览", isOn: $seekPreviewEnabled)
+                    .tvSettingHelp("拖动进度预览", "调整播放进度时，显示目标时间附近的画面预览。")
                 LucentSettingsPicker("自动隐藏控制栏", selection: $controlsAutoHideDelay) {
                     Text("3 秒").tag(3.0)
                     Text("5 秒").tag(5.0)
                     Text("8 秒").tag(8.0)
                     Text("不自动隐藏").tag(0.0)
                 }
+                .tvSettingHelp("自动隐藏控制栏", "播放期间没有操作时，控制栏会在指定时间后收起。")
                 .pickerStyle(.menu)
                 LucentSettingsPicker("快进 / 快退间隔", selection: $seekInterval) {
                     ForEach([5.0, 10.0, 15.0, 30.0], id: \.self) { seconds in
                         Text("\(Int(seconds)) 秒").tag(seconds)
                     }
                 }
+                .tvSettingHelp("快进 / 快退间隔", "设置每次快进或快退跳过的时长。")
                 .pickerStyle(.menu)
                 Toggle("显示剩余时长", isOn: $showRemainingTime)
+                    .tvSettingHelp("显示剩余时长", "播放进度条显示距离片尾还有多久。")
             }
             Section {
                 LucentSettingsPicker("画面缩放", selection: $videoScaleMode) {
@@ -185,6 +202,7 @@ struct AppSettingsView: View {
                         Text(layout).tag(layout)
                     }
                 }
+                .tvSettingHelp("扬声器布局", "需片源与音频设备支持。")
                 .pickerStyle(.menu)
             } header: { Text("音频输出") } footer: {
                 Text("需片源与音频设备支持。")
@@ -194,49 +212,9 @@ struct AppSettingsView: View {
 
     private var subtitlePage: some View {
         settingsPage("字幕") {
-            Section {
-                ZStack {
-                    LinearGradient(colors: [Color(white: 0.2), Color(white: 0.09)],
-                                   startPoint: .topLeading, endPoint: .bottomTrailing)
-                    Text("让每一句对白，清晰可见。")
-                        .font(.system(size: 18 * subtitleFontScale, weight: .semibold))
-                        .foregroundStyle(.white).multilineTextAlignment(.center)
-                        .padding(10)
-                        .background(.black.opacity(subtitleBackgroundOpacity), in: RoundedRectangle(cornerRadius: 7))
-                        .padding(16)
-                }
-                .frame(height: 118).clipShape(RoundedRectangle(cornerRadius: 15))
-                .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
-            }
-            Section {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        Text("字幕字号")
-                        Spacer()
-                        Text("\(Int((subtitleFontScale * 100).rounded()))%").foregroundStyle(.secondary).monospacedDigit()
-                    }
-                    LucentValueSlider(value: $subtitleFontScale, range: 0.75...1.5, step: 0.05)
-                        .accessibilityLabel("字幕字号")
-                }
-                .padding(.vertical, 6)
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        Text("背景不透明度")
-                        Spacer()
-                        Text("\(Int((subtitleBackgroundOpacity * 100).rounded()))%")
-                            .foregroundStyle(.secondary).monospacedDigit()
-                    }
-                    LucentValueSlider(value: $subtitleBackgroundOpacity, range: 0...0.85, step: 0.05)
-                        .accessibilityLabel("字幕背景不透明度")
-                }
-                .padding(.vertical, 6)
-                Button("恢复默认外观") { subtitleFontScale = 1; subtitleBackgroundOpacity = 0.6 }
-                    .foregroundStyle(.primary)
-            } header: { Text("文本字幕") } footer: {
-                Text("特效字幕保留片源样式。")
-            }
             Section("在线字幕") {
-                NavigationLink("字幕服务配置") { PlaybackServicesView(scope: .subtitles).lucentSecondaryPage() }
+                NavigationLink("字幕服务配置") { settingsDestination("字幕服务配置", symbol: "captions.bubble", help: "配置 OpenSubtitles 账户和 API Key。") { PlaybackServicesView(scope: .subtitles) } }
+                    .tvFirstSetting()
             }
         }
     }
@@ -274,11 +252,12 @@ struct AppSettingsView: View {
         settingsPage("聚合媒体库") {
             if library.activeProfile?.isChild != true {
                 Section("扫描与影片资料") {
-                    LucentSettingsPicker("自动扫描", selection: $autoScanInterval) {
+                    LucentSettingsPicker("自动扫描", selection: $autoScanInterval, prefersInitialFocus: true) {
                         Text("仅手动").tag(0.0)
                         Text("每天").tag(86_400.0)
                         Text("每周").tag(604_800.0)
                     }
+                    .tvSettingHelp("自动扫描", "设置聚合媒体库定期检查文件源的频率。")
                     Toggle("媒体信息探测", isOn: Binding(
                         get: { library.mediaProbeEnabled },
                         set: { library.setMediaProbeEnabled($0) }))
@@ -308,6 +287,7 @@ struct AppSettingsView: View {
                         Label("清理失效影片", systemImage: "trash")
                     }
                     .disabled(!library.items.contains { $0.missingSince != nil })
+                    .tvSettingHelp("清理失效影片", "删除失效影片的记录和本地缓存。没有失效影片时无法执行。")
                     if let purgeStatus { Text(purgeStatus.lucentLocalized).font(.subheadline).foregroundStyle(.secondary) }
                 } footer: {
                     Text("扫描发现片源中的文件被移除后，影片会标记为失效；此操作会删除失效影片的记录与本地缓存。没有失效影片时按钮不可用。")
@@ -334,6 +314,7 @@ struct AppSettingsView: View {
                             }
                         }
                     }
+                    .tvFirstSetting(profile.id == library.viewerProfiles.first?.id)
                     .accessibilityAddTraits(library.activeProfile?.id == profile.id ? .isSelected : [])
                 }
             }
@@ -366,6 +347,8 @@ struct AppSettingsView: View {
         settingsPage("同步与服务") {
             Section("iCloud") {
                 Toggle("iCloud 数据同步", isOn: $library.iCloudSyncEnabled)
+                    .tvFirstSetting()
+                    .tvSettingHelp("iCloud 数据同步", "开启后同步收藏、聚合媒体库观看记录、片源与用户配置。影音服务器观看进度仍与服务器同步。")
                 Button("立即同步") { Task { await library.syncNow() } }
                     .foregroundStyle(.primary)
                     .disabled(!library.iCloudSyncEnabled || library.syncing)

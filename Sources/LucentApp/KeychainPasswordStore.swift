@@ -167,7 +167,7 @@ enum KeychainPasswordStore {
                                     kSecAttrAccount as String: account]
         if value.isEmpty {
             let status = SecItemDelete(query as CFDictionary)
-            #if os(iOS) && targetEnvironment(simulator) && DEBUG
+            #if (os(iOS) || os(tvOS)) && targetEnvironment(simulator) && DEBUG
             SimulatorCredentialStore.remove(service: service, account: account)
             if status == errSecMissingEntitlement { return }
             #endif
@@ -179,7 +179,7 @@ enum KeychainPasswordStore {
         let data = Data(value.utf8)
         let update = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
         if update == errSecSuccess { return }
-        #if os(iOS) && targetEnvironment(simulator) && DEBUG
+        #if (os(iOS) || os(tvOS)) && targetEnvironment(simulator) && DEBUG
         if update == errSecMissingEntitlement {
             try SimulatorCredentialStore.set(value, service: service, account: account)
             return
@@ -190,7 +190,7 @@ enum KeychainPasswordStore {
         attributes[kSecValueData as String] = data
         attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         let status = SecItemAdd(attributes as CFDictionary, nil)
-        #if os(iOS) && targetEnvironment(simulator) && DEBUG
+        #if (os(iOS) || os(tvOS)) && targetEnvironment(simulator) && DEBUG
         if status == errSecMissingEntitlement {
             try SimulatorCredentialStore.set(value, service: service, account: account)
             return
@@ -207,7 +207,7 @@ enum KeychainPasswordStore {
                                     kSecMatchLimit as String: kSecMatchLimitOne]
         var result: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
-        #if os(iOS) && targetEnvironment(simulator) && DEBUG
+        #if (os(iOS) || os(tvOS)) && targetEnvironment(simulator) && DEBUG
         if status == errSecMissingEntitlement || status == errSecItemNotFound {
             return try SimulatorCredentialStore.get(service: service, account: account)
         }
@@ -222,14 +222,14 @@ enum KeychainPasswordStore {
                                     kSecAttrService as String: service,
                                     kSecAttrAccount as String: account]
         SecItemDelete(query as CFDictionary)
-        #if os(iOS) && targetEnvironment(simulator) && DEBUG
+        #if (os(iOS) || os(tvOS)) && targetEnvironment(simulator) && DEBUG
         SimulatorCredentialStore.remove(service: service, account: account)
         #endif
     }
 }
 
-#if os(iOS) && targetEnvironment(simulator) && DEBUG
-/// Debug simulator fallback for machines without a development signing identity.
+#if (os(iOS) || os(tvOS)) && targetEnvironment(simulator) && DEBUG
+/// Debug simulator fallback for unsigned builds that cannot reach the keychain.
 /// Files stay inside this simulator's app container and are never synced or logged.
 private enum SimulatorCredentialStore {
     private static func file(service: String, account: String) throws -> URL {

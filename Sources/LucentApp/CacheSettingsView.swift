@@ -33,7 +33,7 @@ struct CacheSettingsView: View {
     private var cacheForm: some View {
             Form {
                 Section("播放缓存") {
-                    Picker("容量上限", selection: $videoLimitGB) {
+                    LucentSettingsPicker("容量上限", selection: $videoLimitGB, prefersInitialFocus: true) {
                         ForEach(limits, id: \.self) { value in
                             Text(value == 0 ? "关闭" : "\(value) GB").tag(value)
                         }

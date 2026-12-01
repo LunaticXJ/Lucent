@@ -1,6 +1,43 @@
 #if !os(iOS)
 import SwiftUI
 
+#if os(tvOS)
+struct TVSourceSectionTitle: View {
+    let title: LocalizedStringKey
+
+    var body: some View {
+        Text(title)
+            .font(.callout.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+struct TVSourceCardLabel: View {
+    static let inset: CGFloat = 22
+    let symbol: String
+    let title: Text
+    var detail: Text? = nil
+    var status: Text? = nil
+
+    var body: some View {
+        HStack(spacing: 20) {
+            Image(systemName: symbol).font(.title3).frame(width: 44, height: 44)
+            VStack(alignment: .leading, spacing: 6) {
+                title.font(.headline).lineLimit(1)
+                if let detail {
+                    detail.font(.caption).lineLimit(1).truncationMode(.middle)
+                }
+            }
+            Spacer(minLength: 8)
+            if let status { status.font(.callout.weight(.medium)) }
+            Image(systemName: "chevron.right").font(.caption)
+        }
+        .padding(Self.inset)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+#endif
+
 enum NativeServerKind: String, CaseIterable, Identifiable {
     case emby, jellyfin, plex, fnos, zspace, ugreen
     var id: String { rawValue }
@@ -10,7 +47,7 @@ enum NativeServerKind: String, CaseIterable, Identifiable {
     var port: String { switch self { case .emby, .jellyfin: "8096"; case .plex: "32400"; case .fnos: "8005"; case .zspace: "8021"; case .ugreen: "9443" } }
 }
 
-private struct NativeServerEdit: Identifiable {
+private struct NativeServerEdit: Identifiable, Hashable {
     let id: UUID
     let kind: NativeServerKind
     var existing: UUID?
@@ -18,9 +55,16 @@ private struct NativeServerEdit: Identifiable {
 
 struct NativeSourcesView: View {
     @EnvironmentObject private var library: LibraryStore
+    #if os(macOS)
     @AppStorage("lucent.sources.selectedKind") private var kind = 1
+    #endif
     @State private var storageManager = false
     @State private var addingStorage = false
+    #if os(tvOS)
+    @State private var choosingServerKind = false
+    @State private var configuringLibrary = false
+    @AppStorage("lucent.library.displayName") private var libraryDisplayName = ""
+    #endif
     @State private var editor: NativeServerEdit?
     @State private var selectedStorage: LibraryStorage?
     @State private var pendingStorage: LibraryStorage?
@@ -39,58 +83,42 @@ struct NativeSourcesView: View {
         [GridItem(.adaptive(minimum: 280, maximum: 480), spacing: 22)]
         #endif
     }
-    var body: some View {
+    private var sourceOverview: some View {
         VStack(alignment: .leading, spacing: 24) {
             if library.activeProfile?.isChild == true {
                 LucentStateView(title: "当前资料不能管理片源", symbol: "lock", message: "请切换至成人资料。")
             } else {
-            Picker("片源类型", selection: $kind) {
-                Text("影视服务器").tag(1)
-                Text("聚合媒体库").tag(0)
-            }.pickerStyle(.segmented)
-            #if os(tvOS)
-            .frame(maxWidth: 780)
-            .frame(maxWidth: .infinity)
-            .focusSection()
-            #endif
-            if kind == 0 {
-                AggregateLibraryOverview(manageStorage: { storageManager = true }, importSource: { storageManager = true })
-            } else {
-                LazyVGrid(columns: serverColumns, spacing: 32) {
-                    ForEach(NativeCatalog.all(in: library).filter { $0.id != "library" }) { server in
-                        Button {
-                            guard let id = server.sourceID else { return }
-                            editor = .init(id: UUID(), kind: serverKind(server), existing: id)
-                        } label: {
-                            VStack(alignment: .leading, spacing: 16) {
-                                HStack {
-                                    Text(server.name).font(.headline).lineLimit(2)
-                                    Spacer()
-                                    if let asset = server.asset { Image(asset).resizable().scaledToFit().frame(width: 44, height: 44) }
-                                }
-                                if let id = server.sourceID, let count = counts[id] {
-                                    HStack(spacing: 18) {
-                                        Label("\(count.movies)", systemImage: "film")
-                                        Label("\(count.series)", systemImage: "tv")
-                                    }.font(.subheadline).lineLimit(1).foregroundStyle(.secondary)
-                                }
-                                Text(address(server)).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                            }
-                            .padding(22).frame(maxWidth: .infinity, minHeight: 130, alignment: .leading)
-                            .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 28))
-                            .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 28))
-                        }.buttonStyle(.bordered)
-                        .task(id: "\(server.id)|\(countsRevision)") { await loadCounts(server) }
-                        .contextMenu {
-                            Button("编辑", systemImage: "pencil") { if let id = server.sourceID { editor = .init(id: UUID(), kind: serverKind(server), existing: id) } }
-                            Button("移除", systemImage: "trash", role: .destructive) { removal = server }
-                        }
-                    }
+                #if os(tvOS)
+                televisionAddSource
+                VStack(alignment: .leading, spacing: 16) {
+                    TVSourceSectionTitle(title: "聚合媒体库")
+                    televisionLibraryCard
                 }
-                if NativeCatalog.all(in: library).count == 1 { LucentStateView(title: "尚未连接影视服务器", symbol: "server.rack") }
-            }
+                TVSourceSectionTitle(title: "影视服务器")
+                serverGrid
+                #else
+                Picker("片源类型", selection: $kind) {
+                    Text("影视服务器").tag(1)
+                    Text("聚合媒体库").tag(0)
+                }.pickerStyle(.segmented)
+                if kind == 0 {
+                    AggregateLibraryOverview(manageStorage: { storageManager = true }, importSource: { storageManager = true })
+                } else {
+                    serverGrid
+                }
+                #endif
             }
         }
+    }
+
+    var body: some View {
+        sourceOverview
+        #if os(tvOS)
+        .navigationDestination(isPresented: $configuringLibrary) {
+            televisionLibraryConfiguration
+        }
+        #endif
+        #if os(macOS)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Menu {
@@ -111,9 +139,13 @@ struct NativeSourcesView: View {
                 .disabled(library.activeProfile?.isChild == true)
             }
         }
+        #endif
         #if os(tvOS)
-        .fullScreenCover(item: $editor, onDismiss: { countsRevision = UUID() }) { route in
+        .navigationDestination(item: $editor) { route in
             NativeServerEditor(kind: route.kind, existingID: route.existing).environmentObject(library)
+        }
+        .onChange(of: editor != nil) { wasEditing, isEditing in
+            if wasEditing && !isEditing { countsRevision = UUID() }
         }
         #else
         .sheet(item: $editor, onDismiss: { countsRevision = UUID() }) { route in NativeServerEditor(kind: route.kind, existingID: route.existing).environmentObject(library) }
@@ -128,46 +160,210 @@ struct NativeSourcesView: View {
         }) {
             Group {
                 #if os(tvOS)
-                storageManagerContent
+                TVSecondaryFormLayout(title: "存储") { storageManagerContent }
                 #else
                 NavigationStack { storageManagerContent }
                 #endif
             }.environmentObject(library).frame(idealWidth: 760, idealHeight: 650)
         }
+        #if os(macOS)
         .sheet(isPresented: $addingStorage, onDismiss: {
             if let action = pendingAddStorageAction { pendingAddStorageAction = nil; dispatchStorage(action) }
         }) {
             NavigationStack {
                 List {
-                    #if os(macOS)
-                    Button("本地文件夹", systemImage: "folder") { pendingAddStorageAction = .local; addingStorage = false }
-                    #endif
-                    Button("SMB", systemImage: "externaldrive") { pendingAddStorageAction = .smb; addingStorage = false }
-                    Button("WebDAV", systemImage: "network") { pendingAddStorageAction = .webDAV; addingStorage = false }
-                    Button("网盘", systemImage: "cloud") { pendingAddStorageAction = .cloud; addingStorage = false }
-                    Button("DLNA", systemImage: "dot.radiowaves.left.and.right") { pendingAddStorageAction = .dlna; addingStorage = false }
-                }.lucentPageTitle("添加存储").toolbar { Button("完成") { addingStorage = false } }
+                    storageChoices { action in
+                        pendingAddStorageAction = action
+                        addingStorage = false
+                    }
+                }
+                .lucentPageTitle("添加存储")
+                .toolbar { Button("完成") { addingStorage = false } }
             }.frame(idealWidth: 600, idealHeight: 500)
         }
-        .sheet(item: $selectedStorage) { storage in
-            if storage.kind == .smb || storage.kind == .webDAV {
-                StorageConnectionEditor(kind: storage.kind == .smb ? .smb : .webDAV,
-                    existingID: library.libraryStorages.contains(where: { $0.id == storage.id }) ? storage.id : nil,
-                    close: { selectedStorage = nil }).environmentObject(library).frame(idealWidth: 650, idealHeight: 760)
-            }
+        #endif
+        #if os(tvOS)
+        .navigationDestination(isPresented: Binding(
+            get: { selectedStorage != nil }, set: { if !$0 { selectedStorage = nil } }
+        )) {
+            if let storage = selectedStorage { storageEditor(storage, embedded: true) }
         }
+        #else
+        .sheet(item: $selectedStorage) { storage in
+            storageEditor(storage)
+                .frame(idealWidth: 650, idealHeight: 760)
+        }
+        #endif
         .confirmationDialog("移除此服务器？", isPresented: Binding(get: { removal != nil }, set: { if !$0 { removal = nil } }), titleVisibility: .visible) {
             Button("移除", role: .destructive) { if let value = removal { remove(value) }; removal = nil }
         }
 
     }
+    @ViewBuilder private func storageEditor(_ storage: LibraryStorage, embedded: Bool = false) -> some View {
+        if storage.kind == .smb || storage.kind == .webDAV {
+            StorageConnectionEditor(kind: storage.kind == .smb ? .smb : .webDAV,
+                existingID: library.libraryStorages.contains(where: { $0.id == storage.id }) ? storage.id : nil,
+                close: { selectedStorage = nil }, embedded: embedded)
+                .environmentObject(library)
+        }
+    }
+
+    @ViewBuilder private func storageChoices(select: @escaping (StorageAction) -> Void) -> some View {
+        #if os(macOS)
+        Button("本地文件夹", systemImage: "folder") { select(.local) }
+        #endif
+        Button("SMB", systemImage: "externaldrive") { select(.smb) }
+        Button("WebDAV", systemImage: "network") { select(.webDAV) }
+        Button("网盘", systemImage: "cloud") { select(.cloud) }
+        Button("DLNA", systemImage: "dot.radiowaves.left.and.right") { select(.dlna) }
+    }
+
+    private var serverGrid: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            LazyVGrid(columns: serverColumns, spacing: 32) {
+                ForEach(NativeCatalog.all(in: library).filter { $0.id != "library" }) { server in
+                    Button {
+                        guard let id = server.sourceID else { return }
+                        editor = .init(id: UUID(), kind: serverKind(server), existing: id)
+                    } label: {
+                        #if os(tvOS)
+                        televisionServerCard(server)
+                        #else
+                        VStack(alignment: .leading, spacing: 16) {
+                            HStack {
+                                Text(server.name).font(.headline).lineLimit(2)
+                                Spacer()
+                                if let asset = server.asset { Image(asset).resizable().scaledToFit().frame(width: 44, height: 44) }
+                            }
+                            if let id = server.sourceID, let count = counts[id] {
+                                HStack(spacing: 18) {
+                                    Label("\(count.movies)", systemImage: "film")
+                                    Label("\(count.series)", systemImage: "tv")
+                                }.font(.subheadline).lineLimit(1).foregroundStyle(.secondary)
+                            }
+                            Text(address(server)).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                        }
+                        .padding(22).frame(maxWidth: .infinity, minHeight: 130, alignment: .leading)
+                        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 28))
+                        .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 28))
+                        #endif
+                    }
+                    .buttonStyle(.bordered)
+                    #if os(tvOS)
+                    .buttonBorderShape(.roundedRectangle)
+                    #endif
+                    .task(id: "\(server.id)|\(countsRevision)") { await loadCounts(server) }
+                    .contextMenu {
+                        Button("编辑", systemImage: "pencil") { if let id = server.sourceID { editor = .init(id: UUID(), kind: serverKind(server), existing: id) } }
+                        Button("移除", systemImage: "trash", role: .destructive) { removal = server }
+                    }
+                }
+            }
+            if NativeCatalog.all(in: library).count == 1 { LucentStateView(title: "尚未连接影视服务器", symbol: "server.rack") }
+        }
+    }
+
+    #if os(tvOS)
+    private func televisionServerCard(_ server: NativeCatalog) -> some View {
+        HStack(spacing: 20) {
+            if let asset = server.asset {
+                Image(asset).resizable().scaledToFit().frame(width: 44, height: 44)
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                Text(server.name).font(.headline).lineLimit(1)
+                if let id = server.sourceID, let count = counts[id] {
+                    Text("电影 \(count.movies) · 剧集 \(count.series)")
+                        .font(.caption)
+                }
+                Text(address(server))
+                    .font(.caption2)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            Spacer(minLength: 8)
+            Image(systemName: "chevron.right").font(.caption)
+        }
+        .padding(22)
+        .frame(maxWidth: .infinity, minHeight: 130, alignment: .leading)
+        .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 28))
+    }
+
+    private var televisionAddSource: some View {
+        televisionSourceActions {
+            Button("配置媒体库", systemImage: "rectangle.stack.badge.plus") {
+                configuringLibrary = true
+            }
+            Button("添加影音服务器", systemImage: "plus") {
+                choosingServerKind = true
+            }
+            .confirmationDialog("添加影音服务器", isPresented: $choosingServerKind, titleVisibility: .visible) {
+                ForEach(NativeServerKind.allCases) { value in
+                    Button { editor = .init(id: UUID(), kind: value) } label: {
+                        Label(value.title, image: value.asset)
+                    }
+                }
+            }
+        }
+    }
+
+    private func televisionSourceActions<Actions: View>(@ViewBuilder actions: () -> Actions) -> some View {
+        HStack(spacing: 24, content: actions)
+            .controlSize(.regular)
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.capsule)
+            .frame(maxWidth: .infinity)
+            .focusSection()
+    }
+
+    private var televisionLibraryCard: some View {
+        let movies = library.localCatalogCards.filter { $0.identity?.seriesName == nil }.count
+        let series = library.localCatalogCards.count - movies
+        let isConfigured = library.localLibraryItems.contains { $0.missingSince == nil }
+
+        return Button { configuringLibrary = true } label: {
+            TVSourceCardLabel(
+                symbol: "square.stack.3d.up.fill",
+                title: Text(libraryDisplayName.isEmpty ? "我的媒体库" : libraryDisplayName),
+                detail: Text("电影 \(movies) · 剧集 \(series)"),
+                status: Text(isConfigured ? "已配置" : "未配置")
+            )
+        }
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.roundedRectangle)
+    }
+
+    private var televisionLibraryConfiguration: some View {
+        TVSecondaryFormLayout(title: "配置聚合媒体库") {
+            VStack(spacing: 24) {
+                televisionSourceActions {
+                    Button("添加存储", systemImage: "externaldrive.badge.plus") { addingStorage = true }
+                        .confirmationDialog("添加存储", isPresented: $addingStorage, titleVisibility: .visible) {
+                            storageChoices(select: dispatchStorage)
+                        }
+                    Button("导入文件源", systemImage: "folder.badge.plus") { storageManager = true }
+                }
+                ScrollView {
+                    AggregateLibraryOverview(manageStorage: { storageManager = true }, importSource: { storageManager = true },
+                                             editStorage: { storage in
+                        if storage.kind == .cloud { editCloud(storage.id) }
+                        else { selectedStorage = storage }
+                    })
+                    .padding(.bottom, 24)
+                }
+            }
+        }
+    }
+    #endif
+
     private var storageManagerContent: some View {
         StorageManagementView(add: { pendingAdd = true; storageManager = false }, edit: { id in
             pendingStorage = library.libraryStorages.first { $0.id == id }; storageManager = false
         })
     }
     private enum StorageAction { case local, smb, webDAV, cloud, dlna }
+    #if os(macOS)
     @State private var pendingAddStorageAction: StorageAction?
+    #endif
     private func dispatchStorage(_ action: StorageAction) {
         switch action {
         case .local: addFolder()
@@ -222,27 +418,108 @@ struct NativeServerEditor: View {
     @State private var usesToken = false
     @State private var busy = false
     @State private var error: String?
-    var body: some View {
-        NavigationStack {
-            editorForm
-        }
+
+    private var defaultPort: String { draft.usesHTTPS ? "443" : kind.port }
+
+    private var protocolSelection: Binding<Bool> {
+        Binding(get: { draft.usesHTTPS }, set: { usesHTTPS in
+            guard draft.usesHTTPS != usesHTTPS else { return }
+            let port = draft.port.trimmingCharacters(in: .whitespacesAndNewlines)
+            let usesDefaultPort = port.isEmpty || port == defaultPort
+            draft.usesHTTPS = usesHTTPS
+            if usesDefaultPort { draft.port = defaultPort }
+        })
     }
 
-    @ViewBuilder private var editorForm: some View {
+    @ViewBuilder var body: some View {
         #if os(tvOS)
-        TVSettingsLayout(title: kind.title, symbol: "server.rack") { form }
+        TVSecondaryFormLayout(title: existingID == nil ? "添加影音服务器" : "编辑影音服务器",
+                              illustrationAsset: kind.asset, cancel: { dismiss() }) { televisionForm }
         #else
-        form
+        NavigationStack { form }
         #endif
     }
 
+    #if os(tvOS)
+    private var televisionForm: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                LucentFormField("服务器") {
+                    Text(kind.title)
+                        .font(.callout.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 64)
+                        .background(.regularMaterial, in: Capsule())
+                }
+                LucentFormField("名称") {
+                    TextField("选填（自动获取）", text: $draft.name)
+                }
+                LucentFormField("协议") {
+                    Picker("协议", selection: protocolSelection) {
+                        Text("HTTP").tag(false)
+                        Text("HTTPS").tag(true)
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                }
+                LucentFormField("服务器地址") {
+                    TextField("必填（127.0.0.1 / sample.com）", text: $draft.host)
+                }
+                LucentFormField("端口号") {
+                    TextField(defaultPort, text: $draft.port)
+                }
+                if kind != .plex {
+                    LucentFormField("使用访问令牌") {
+                        Picker("使用访问令牌", selection: $usesToken) {
+                            Text("关闭").tag(false)
+                            Text("开启").tag(true)
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                        .frame(maxWidth: .infinity)
+                    }
+                }
+                if usesToken || kind == .plex {
+                    LucentFormField("访问令牌") {
+                        SecureField(existingID == nil ? "填写访问令牌" : "留空沿用原令牌", text: $token)
+                    }
+                    if kind.embyKind != nil && existingID == nil {
+                        LucentFormField("用户 ID") { TextField("用户 ID", text: $userID) }
+                    }
+                } else {
+                    LucentFormField("用户名") { TextField("用户名", text: $username) }
+                    LucentFormField("密码") {
+                        SecureField(existingID == nil ? "选填" : "账户不变时可留空", text: $password)
+                            .textContentType(.password)
+                            .privacySensitive()
+                    }
+                }
+                LucentFormField("路径") { TextField("选填（/path）", text: $draft.path) }
+                if let error { Text(error).foregroundStyle(.red) }
+                if busy { ProgressView("正在连接") }
+                LabeledContent {
+                    TVConnectionSubmitButton(title: existingID == nil ? "添加" : "保存", action: save)
+                        .disabled(busy || draft.address == nil)
+                } label: {
+                    EmptyView()
+                }
+            }
+            .font(.callout)
+            .padding(.top, 12)
+            .padding(.bottom, 30)
+        }
+        .lucentTextInput()
+        .autocorrectionDisabled()
+        .onChange(of: draft.host) { _, _ in draft.absorbPastedAddress() }
+        .task { load() }
+    }
+    #else
     private var form: some View {
             Form {
                 Section {
                     LucentFormField("名称") { TextField("选填（自动获取）", text: $draft.name) }
-                    Toggle("HTTPS", isOn: $draft.usesHTTPS)
+                    Toggle("HTTPS", isOn: protocolSelection)
                     LucentFormField("服务器地址") { TextField("必填（127.0.0.1 / sample.com）", text: $draft.host) }
-                    LucentFormField("端口号") { TextField(kind.port, text: $draft.port) }
+                    LucentFormField("端口号") { TextField(defaultPort, text: $draft.port) }
                     LucentFormField("路径") { TextField("选填（/path）", text: $draft.path) }
                 }
                 Section("登录") {
@@ -263,14 +540,20 @@ struct NativeServerEditor: View {
                 .onChange(of: draft.host) { _, _ in draft.absorbPastedAddress() }
                 .task { load() }
     }
+    #endif
     private func load() {
         if let source = library.embySources.first(where: { $0.id == existingID }) {
-            draft = .init(address: source.baseAddress, name: source.name); username = source.username ?? ""
+            draft = .init(address: source.baseAddress, name: source.name)
+            if draft.path == "/emby/" { draft.path = "" }
+            username = source.username ?? ""
         } else if let source = library.jellyfinSources.first(where: { $0.id == existingID }) {
             draft = .init(address: source.baseAddress, name: source.name); username = source.username ?? ""
         } else if let source = library.plexSources.first(where: { $0.id == existingID }) {
             draft = .init(address: source.baseAddress, name: source.name); usesToken = true
-        } else { draft.port = kind.port; draft.usesHTTPS = kind == .ugreen }
+        } else {
+            draft.usesHTTPS = kind == .ugreen
+            draft.port = defaultPort
+        }
     }
     private func save() {
         guard let address = draft.address else { return }

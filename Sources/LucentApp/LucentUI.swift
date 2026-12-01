@@ -7,10 +7,12 @@ import UIKit
 
 /// Shared semantic styles. Video overlays intentionally stay dark; ordinary pages follow appearance.
 enum LucentUI {
+    static let aggregateLibrarySymbol = "rectangle.stack"
     #if os(tvOS)
     static let libraryColumnCount = 6
     static let libraryOverviewColumnCount = 4
     static let sourceContentWidth: CGFloat = 1600
+    static let detailPageInset: CGFloat = 80
     static let detailContentWidth: CGFloat = 1400
     static let detailHeroContentWidth: CGFloat = 960
     static let detailTitleWidth: CGFloat = 460
@@ -24,6 +26,73 @@ enum LucentUI {
     static let detailTitleWidth: CGFloat = 250
     static let detailTitleHeight: CGFloat = 100
     #endif
+    static var detailSectionTitleFont: Font {
+        #if os(tvOS)
+        .callout.weight(.semibold)
+        #else
+        .title3.bold()
+        #endif
+    }
+    static func detailTitleSpacing(_ compact: CGFloat) -> CGFloat {
+        #if os(tvOS)
+        24
+        #else
+        compact
+        #endif
+    }
+
+    static var detailCardSpacing: CGFloat {
+        #if os(tvOS)
+        40
+        #else
+        13
+        #endif
+    }
+    static var detailCastImageWidth: CGFloat {
+        #if os(tvOS)
+        176
+        #else
+        88
+        #endif
+    }
+    static var detailCastImageHeight: CGFloat {
+        detailCastImageWidth * 112 / 88
+    }
+    static var detailEpisodeImageWidth: CGFloat {
+        #if os(tvOS)
+        368
+        #else
+        210
+        #endif
+    }
+    static var detailEpisodeImageHeight: CGFloat {
+        #if os(tvOS)
+        detailEpisodeImageWidth * 9 / 16
+        #else
+        122
+        #endif
+    }
+    static var detailCastNameFont: Font {
+        #if os(tvOS)
+        .system(size: 27, weight: .semibold)
+        #else
+        .caption.weight(.semibold)
+        #endif
+    }
+    static var detailCastRoleFont: Font {
+        #if os(tvOS)
+        .system(size: 23)
+        #else
+        .caption2
+        #endif
+    }
+    static var episodeCardSpacing: CGFloat {
+        #if os(tvOS)
+        54
+        #else
+        13
+        #endif
+    }
     static let catalogPosterRequestWidth = 350
     static let posterAspectRatio: CGFloat = 2.0 / 3.0
     #if os(tvOS)
@@ -151,6 +220,57 @@ struct LucentCountBadge: View {
     }
 }
 
+struct LucentDetailCastLayout<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(alignment: .top, spacing: LucentUI.detailCardSpacing, content: content)
+                #if os(tvOS)
+                .padding(.vertical, 12)
+                #endif
+        }
+        #if os(tvOS)
+        .contentMargins(.horizontal, 0, for: .scrollContent)
+        .scrollClipDisabled()
+        .lucentDetailFocusRow()
+        #endif
+    }
+}
+
+extension View {
+    @ViewBuilder func lucentDetailFocusRow() -> some View {
+        #if os(tvOS)
+        frame(maxWidth: .infinity, alignment: .leading).focusSection()
+        #else
+        self
+        #endif
+    }
+}
+
+struct LucentDetailCardFocus: ViewModifier {
+    var scale: CGFloat = 1.08
+
+    #if os(tvOS)
+    @FocusState private var focused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #endif
+
+    func body(content: Content) -> some View {
+        #if os(tvOS)
+        content
+            .scaleEffect(focused ? scale : 1)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: focused)
+            .lucentReadableFocus()
+            .focused($focused)
+            .focusEffectDisabled()
+            .zIndex(focused ? 1 : 0)
+        #else
+        content
+        #endif
+    }
+}
+
 struct LucentLoadingView: View {
     var title: String? = nil
     var body: some View {
@@ -181,8 +301,10 @@ struct LucentStateView: View {
 struct LucentSettingsPageStyle: ViewModifier {
     func body(content: Content) -> some View {
         content.lucentScrollBackgroundHidden()
+            #if !os(tvOS)
             .environment(\.defaultMinListRowHeight, LucentUI.controlSize)
-            .background(LucentUI.page).tint(.gray)
+            #endif
+            .background(LucentUI.page)
             #if os(iOS)
             .listSectionSpacing(.compact)
             #endif
@@ -198,16 +320,17 @@ struct LucentSettingsPageStyle: ViewModifier {
     }
 }
 
-/// tvOS menu pickers show only the selected value. Let LabeledContent own the
-/// field label while the system menu continues to own selection and focus.
+/// On tvOS, the menu displays the value while LabeledContent displays the field name.
 struct LucentSettingsPicker<Selection: Hashable, Options: View>: View {
     let title: LocalizedStringKey
     @Binding var selection: Selection
+    private let prefersInitialFocus: Bool
     @ViewBuilder let options: () -> Options
 
-    init(_ title: LocalizedStringKey, selection: Binding<Selection>, @ViewBuilder content: @escaping () -> Options) {
+    init(_ title: LocalizedStringKey, selection: Binding<Selection>, prefersInitialFocus: Bool = false, @ViewBuilder content: @escaping () -> Options) {
         self.title = title
         _selection = selection
+        self.prefersInitialFocus = prefersInitialFocus
         options = content
     }
 
@@ -215,10 +338,51 @@ struct LucentSettingsPicker<Selection: Hashable, Options: View>: View {
         #if os(tvOS)
         LabeledContent(title) {
             Picker(title, selection: $selection, content: options)
-                .labelsHidden().pickerStyle(.menu)
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .tvFirstSetting(prefersInitialFocus)
+                .frame(maxWidth: .infinity, alignment: .trailing)
         }
         #else
         Picker(title, selection: $selection, content: options)
+            #if os(iOS)
+            .tint(Color(uiColor: .secondaryLabel))
+            #endif
+        #endif
+    }
+}
+
+#if os(tvOS)
+private struct TVFirstSettingFocus: ViewModifier {
+    @Environment(\.tvSettingsFocusScope) private var scope
+    let preferred: Bool
+
+    func body(content: Content) -> some View {
+        if let scope, preferred {
+            content.prefersDefaultFocus(in: scope)
+        } else {
+            content
+        }
+    }
+}
+#endif
+
+extension View {
+    @ViewBuilder func tvFirstSetting(_ preferred: Bool = true) -> some View {
+        #if os(tvOS)
+        modifier(TVFirstSettingFocus(preferred: preferred))
+        #else
+        self
+        #endif
+    }
+}
+
+extension View {
+    @ViewBuilder func tvSettingHelp(_ title: LocalizedStringKey, _ detail: LocalizedStringKey) -> some View {
+        #if os(tvOS)
+        focusedValue(\.tvSettingsHelp, TVSettingsHelp(title: title, detail: detail))
+        #else
+        self
         #endif
     }
 }
@@ -339,22 +503,49 @@ struct LucentSkeleton: View {
     }
 }
 
+struct HomeContinuingCaption: View {
+    let item: MediaCard
+    var cachedYear: String? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            LucentPosterCaption(title: item.seriesName ?? item.name, lines: 1)
+            if let subtitle {
+                Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+        }
+    }
+
+    private var subtitle: String? {
+        guard let season = item.season, let episode = item.episode, episode > 0 else {
+            return item.yearText ?? cachedYear
+        }
+        let label = season == 0 ? MediaIdentity.specialEpisodeTitle(episode) : "S\(season):E\(episode)"
+        return item.kind == "Episode" && item.name != item.seriesName ? "\(label) - \(item.name)" : label
+    }
+}
+
 struct LucentRemoteArtwork: View {
     let request: URLRequest?
     let cacheKey: String
     var maximumPixels = 600
     var symbol = "film"
+    var fitsImage = false
+    var onImage: ((LucentPlatformImage) -> Void)? = nil
     @State private var image: LucentPlatformImage?
     var body: some View {
         GeometryReader { geometry in
             ZStack {
                 LucentArtworkPlaceholder(symbol: symbol, showsSymbol: image == nil)
                 if let image {
-                    Image(lucentImage: image).resizable().scaledToFill()
+                    Image(lucentImage: image).resizable().aspectRatio(contentMode: fitsImage ? .fit : .fill)
                         .frame(width: geometry.size.width, height: geometry.size.height).clipped()
                 }
             }.frame(width: geometry.size.width, height: geometry.size.height)
         }.clipped().accessibilityHidden(true)
+            .onChange(of: image) { _, loaded in
+                if let loaded { onImage?(loaded) }
+            }
             .task(id: "\(cacheKey)|\(request?.url?.absoluteString ?? "")") {
                 image = ArtworkImageDecoder.cachedImage(key: cacheKey, maximumPixelSize: maximumPixels)
                 if image != nil { return }
@@ -380,9 +571,19 @@ struct LucentRemoteArtwork: View {
 struct LucentPlayButton: View {
     var resumeTime: String? = nil
     var episodeLabel: String? = nil
+    var startingTitle: String? = nil
+    var showsPlaybackDetails = true
     var enabled = true
     var isLoading = false
     let action: () -> Void
+    private var titleFont: Font {
+        #if os(tvOS)
+        .system(size: 30, weight: .semibold)
+        #else
+        .headline
+        #endif
+    }
+
     var body: some View {
         Button(action: action) {
             HStack(spacing: 10) {
@@ -390,18 +591,22 @@ struct LucentPlayButton: View {
                 ZStack {
                     // Reserve the same two-line height while centering the visible label.
                     VStack(spacing: 2) {
-                        Text("开始播放").font(.headline)
+                        Text("开始播放").font(titleFont)
                         Text(" ").font(.caption)
                     }
                     .hidden().accessibilityHidden(true)
                     VStack(spacing: 2) {
-                    Text(LocalizedStringKey(resumeTime == nil ? "开始播放" : "继续播放")).font(.headline)
-                    if let episodeLabel {
-                        Text(resumeTime.map { "\(episodeLabel) \($0)" } ?? episodeLabel)
-                            .font(.caption).monospacedDigit()
-                    } else if let resumeTime {
-                        Text("上次播放到：\(resumeTime)").font(.caption)
-                    }
+                        Text(LocalizedStringKey(resumeTime == nil ? "开始播放" : "继续播放")).font(titleFont)
+                        if showsPlaybackDetails {
+                            if let episodeLabel {
+                                Text(resumeTime.map { "\(episodeLabel) \($0)" } ?? episodeLabel)
+                                    .font(.caption).monospacedDigit()
+                            } else if let resumeTime {
+                                Text("上次播放到：\(resumeTime)").font(.caption)
+                            } else if let startingTitle, !startingTitle.isEmpty {
+                                Text(startingTitle).font(.caption).lineLimit(1)
+                            }
+                        }
                     }
                 }
             }
@@ -594,7 +799,11 @@ struct LucentCatalogCaption: View {
 
 enum DetailPosterPalette {
     static func lightColor(from image: LucentPlatformImage) -> Color {
-        let fallback = Color(red: 0.94, green: 0.95, blue: 0.96)
+        colors(from: image, darkFallback: .black).light
+    }
+
+    static func colors(from image: LucentPlatformImage, darkFallback: Color) -> (dark: Color, light: Color) {
+        let fallback = (dark: darkFallback, light: Color(red: 0.94, green: 0.95, blue: 0.96))
         #if os(macOS)
         guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return fallback }
         #else
@@ -621,7 +830,9 @@ enum DetailPosterPalette {
         let values = [Double((best >> 6) & 7), Double((best >> 3) & 7), Double(best & 7)]
         let peak = max(values.max() ?? 0, 1)
         let light = values.map { (218 + $0 / peak * 24) / 255 }
-        return Color(red: light[0], green: light[1], blue: light[2])
+        let dark = values.map { (8 + $0 / peak * 42) / 255 }
+        return (Color(red: dark[0], green: dark[1], blue: dark[2]),
+                Color(red: light[0], green: light[1], blue: light[2]))
     }
 }
 

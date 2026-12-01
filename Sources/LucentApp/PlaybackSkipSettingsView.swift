@@ -34,6 +34,27 @@ struct PlaybackSkipSettingsView: View {
         }
     }
     private func timePicker(_ title: LocalizedStringKey, seconds: Binding<Int>) -> some View {
+        #if os(tvOS)
+        let value = seconds.wrappedValue
+        let maximum = max(value, duration > 0 ? wholeSeconds(duration) : 3600)
+        return VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+            HStack(spacing: 6) {
+                Button("减少一分钟", systemImage: "backward.end") { seconds.wrappedValue = max(0, value - 60) }
+                    .labelStyle(.iconOnly)
+                Button("减少一秒", systemImage: "minus") { seconds.wrappedValue = max(0, value - 1) }
+                    .labelStyle(.iconOnly)
+                Spacer(minLength: 0)
+                Text("\(value / 60):\(String(format: "%02d", value % 60))")
+                    .monospacedDigit()
+                Spacer(minLength: 0)
+                Button("增加一秒", systemImage: "plus") { seconds.wrappedValue = min(maximum, value + 1) }
+                    .labelStyle(.iconOnly)
+                Button("增加一分钟", systemImage: "forward.end") { seconds.wrappedValue = min(maximum, value + 60) }
+                    .labelStyle(.iconOnly)
+            }
+        }
+        #else
         let minutes = Binding(
             get: { seconds.wrappedValue / 60 },
             set: { seconds.wrappedValue = $0 * 60 + seconds.wrappedValue % 60 }
@@ -55,6 +76,7 @@ struct PlaybackSkipSettingsView: View {
             .labelsHidden()
             .pickerStyle(.menu)
         }
+        #endif
     }
 
     private func wholeSeconds(_ value: Double) -> Int {

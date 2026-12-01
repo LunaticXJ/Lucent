@@ -1025,33 +1025,8 @@ struct MobileHomeView: View {
     }
 
     private static func theme(from image: UIImage) -> HeroColors {
-        let fallback = HeroColors(dark: HomePalette.background,
-                                  light: Color(red: 0.94, green: 0.95, blue: 0.96))
-        guard let cgImage = image.cgImage else { return fallback }
-        let width = 24, height = 24
-        var pixels = [UInt8](repeating: 0, count: width * height * 4)
-        guard let context = CGContext(data: &pixels, width: width, height: height,
-            bitsPerComponent: 8, bytesPerRow: width * 4,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
-            return fallback
-        }
-        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
-        var bins = [Double](repeating: 0, count: 512)
-        for index in stride(from: 0, to: pixels.count, by: 4) {
-            let r = Int(pixels[index]), g = Int(pixels[index + 1]), b = Int(pixels[index + 2])
-            let high = max(r, g, b), low = min(r, g, b)
-            guard high >= 28, low <= 225, pixels[index + 3] >= 128 else { continue }
-            let bin = ((r >> 5) << 6) | ((g >> 5) << 3) | (b >> 5)
-            bins[bin] += 0.2 + Double(high - low) / 255
-        }
-        guard let best = bins.indices.max(by: { bins[$0] < bins[$1] }), bins[best] > 0 else { return fallback }
-        let values = [Double((best >> 6) & 7), Double((best >> 3) & 7), Double(best & 7)]
-        let peak = max(values.max() ?? 0, 1)
-        let dark = values.map { (8 + $0 / peak * 42) / 255 }
-        let light = values.map { (218 + $0 / peak * 24) / 255 }
-        return HeroColors(dark: Color(red: dark[0], green: dark[1], blue: dark[2]),
-                          light: Color(red: light[0], green: light[1], blue: light[2]))
+        let colors = DetailPosterPalette.colors(from: image, darkFallback: HomePalette.background)
+        return HeroColors(dark: colors.dark, light: colors.light)
     }
 
     private var continueSection: some View {
@@ -1069,8 +1044,7 @@ struct MobileHomeView: View {
                             Button { open(item, transitionKey: key) } label: {
                                 VStack(alignment: .leading, spacing: 7) {
                                     ZStack(alignment: .bottom) {
-                                        EmbyArtwork(source: source, itemID: item.legacyPresentation.seriesId ?? item.id,
-                                                    backdrop: true, width: 600, allowsPortraitFallback: false)
+                                        continuingArtwork(for: item, source: source)
                                         LinearGradient(colors: [.clear, .black.opacity(0.55)],
                                                        startPoint: .center, endPoint: .bottom)
                                         LucentPlaybackProgressOverlay(
@@ -1092,6 +1066,21 @@ struct MobileHomeView: View {
                 }
                 .padding(.horizontal, HomePalette.inset)
             }
+        }
+    }
+
+    @ViewBuilder
+    private func continuingArtwork(for item: MediaCard, source: EmbySource) -> some View {
+        if item.kind == "Movie",
+           let token = try? KeychainPasswordStore.embyToken(for: source.id), !token.isEmpty {
+            let wideArtwork = EmbyClient.landscapeMovieRequest(source: source, token: token, item: item.legacyPresentation)
+            let request = wideArtwork ?? EmbyClient.posterRequest(source: source, token: token, itemID: item.id)
+            LucentRemoteArtwork(request: request,
+                                cacheKey: "mobile-resume|\(source.id)|\(item.id)|\(request?.url?.path ?? "")",
+                                fitsImage: wideArtwork == nil)
+        } else {
+            EmbyArtwork(source: source, itemID: item.legacyPresentation.seriesId ?? item.id,
+                        backdrop: true, width: 600, allowsPortraitFallback: false)
         }
     }
 
@@ -1570,28 +1559,6 @@ struct MobileHomeView: View {
     return PlaybackProgressPolicy.current.resumePosition(
         position: Double(remote.userData?.playbackPositionTicks ?? 0) / 10_000_000,
         duration: remote.runTimeTicks.map { Double($0) / 10_000_000 }, watched: remote.userData?.played == true) > 0
-}
-
-private struct HomeContinuingCaption: View {
-    let item: MediaCard
-    var cachedYear: String? = nil
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            LucentPosterCaption(title: item.seriesName ?? item.name, lines: 1)
-            if let subtitle {
-                Text(subtitle).font(.caption).foregroundStyle(HomePalette.muted).lineLimit(1)
-            }
-        }
-    }
-
-    private var subtitle: String? {
-        guard let season = item.season, let episode = item.episode, episode > 0 else {
-            return item.yearText ?? cachedYear
-        }
-        let label = season == 0 ? MediaIdentity.specialEpisodeTitle(episode) : "S\(season):E\(episode)"
-        return item.kind == "Episode" && item.name != item.seriesName ? "\(label) - \(item.name)" : label
-    }
 }
 
 private struct HomeContinuingList: View {

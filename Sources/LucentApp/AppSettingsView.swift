@@ -204,7 +204,7 @@ struct AppSettingsView: View {
     private var appearancePage: some View {
         settingsPage("外观与首页") {
             Section {
-                LucentSettingsPicker("主题", selection: $appearance, prefersInitialFocus: true) {
+                LucentSettingsPicker("主题", selection: $appearance, value: Text(LocalizedStringKey(appearance == "dark" ? "深色" : appearance == "light" ? "浅色" : "跟随系统")), prefersInitialFocus: true) {
                     Text("跟随系统").tag("system")
                     Text("深色").tag("dark")
                     Text("浅色").tag("light")
@@ -241,7 +241,7 @@ struct AppSettingsView: View {
                 #endif
                 Toggle("拖动进度预览", isOn: $seekPreviewEnabled)
                     .tvSettingHelp("拖动进度预览", "调整播放进度时，显示目标时间附近的画面预览。")
-                LucentSettingsPicker("自动隐藏控制栏", selection: $controlsAutoHideDelay) {
+                LucentSettingsPicker("自动隐藏控制栏", selection: $controlsAutoHideDelay, value: controlsAutoHideDelay == 0 ? Text("不自动隐藏") : Text("\(Int(controlsAutoHideDelay)) 秒")) {
                     Text("3 秒").tag(3.0)
                     Text("5 秒").tag(5.0)
                     Text("8 秒").tag(8.0)
@@ -249,7 +249,7 @@ struct AppSettingsView: View {
                 }
                 .tvSettingHelp("自动隐藏控制栏", "播放期间没有操作时，控制栏会在指定时间后收起。")
                 .pickerStyle(.menu)
-                LucentSettingsPicker("快进 / 快退间隔", selection: $seekInterval) {
+                LucentSettingsPicker("快进 / 快退间隔", selection: $seekInterval, value: Text("\(Int(seekInterval)) 秒")) {
                     ForEach([5.0, 10.0, 15.0, 30.0], id: \.self) { seconds in
                         Text("\(Int(seconds)) 秒").tag(seconds)
                     }
@@ -260,7 +260,7 @@ struct AppSettingsView: View {
                     .tvSettingHelp("显示剩余时长", "播放进度条显示距离片尾还有多久。")
             }
             Section {
-                LucentSettingsPicker("画面缩放", selection: $videoScaleMode) {
+                LucentSettingsPicker("画面缩放", selection: $videoScaleMode, value: Text(LocalizedStringKey(VideoScaleMode(rawValue: videoScaleMode)?.title ?? VideoScaleMode.fit.title))) {
                     ForEach(VideoScaleMode.allCases, id: \.rawValue) { mode in
                         Text(LocalizedStringKey(mode.title)).tag(mode.rawValue)
                     }
@@ -271,7 +271,7 @@ struct AppSettingsView: View {
                 Toggle("自动跳过片头片尾", isOn: $autoSkipSegments)
             }
             Section {
-                LucentSettingsPicker("扬声器布局", selection: $atmosLayout) {
+                LucentSettingsPicker("扬声器布局", selection: $atmosLayout, value: Text(verbatim: atmosLayout)) {
                     ForEach(["5.1.2", "5.1.4", "7.1.2", "7.1.4", "9.1.6"], id: \.self) { layout in
                         Text(layout).tag(layout)
                     }
@@ -329,7 +329,7 @@ struct AppSettingsView: View {
         settingsPage("聚合媒体库") {
             if library.activeProfile?.isChild != true {
                 Section("扫描与影片资料") {
-                    LucentSettingsPicker("自动扫描", selection: $autoScanInterval, prefersInitialFocus: true) {
+                    LucentSettingsPicker("自动扫描", selection: $autoScanInterval, value: Text(LocalizedStringKey(autoScanInterval == 0 ? "仅手动" : autoScanInterval == 604_800 ? "每周" : "每天")), prefersInitialFocus: true) {
                         Text("仅手动").tag(0.0)
                         Text("每天").tag(86_400.0)
                         Text("每周").tag(604_800.0)

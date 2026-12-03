@@ -33,26 +33,32 @@ struct LocalizationSettingsView: View {
     @AppStorage("lucent.locale.audio") private var audio = "original"
     @EnvironmentObject private var library: LibraryStore
     private let languages: [(String, String)] = [("zh-CN", "简体中文"), ("zh-TW", "繁体中文"), ("en-US", "English (US)"), ("en-GB", "English (UK)"), ("ja-JP", "日本語"), ("ko-KR", "한국어"), ("fr-FR", "Français"), ("de-DE", "Deutsch"), ("es-ES", "Español"), ("pt-BR", "Português (Brasil)"), ("it-IT", "Italiano"), ("ru-RU", "Русский"), ("ar-SA", "العربية"), ("hi-IN", "हिन्दी"), ("th-TH", "ไทย")]
+    private func languageValue(_ id: String) -> Text {
+        if id == "original" { return Text("保留片源默认") }
+        if id == "auto" { return Text("自动") }
+        return Text(verbatim: languages.first { $0.0 == id }?.1 ?? id)
+    }
+
     var body: some View {
         Form {
             Section {
-                LucentSettingsPicker("界面语言", selection: $interface, prefersInitialFocus: true) {
+                LucentSettingsPicker("界面语言", selection: $interface, value: Text(LocalizedStringKey(interface == "zh-Hans" ? "简体中文" : interface == "zh-Hant" ? "繁体中文" : interface == "en" ? "English" : "跟随系统")), prefersInitialFocus: true) {
                     Text("跟随系统").tag("system")
                     Text("简体中文").tag("zh-Hans")
                     Text("繁体中文").tag("zh-Hant")
                     Text("English").tag("en")
                 }
-                LucentSettingsPicker("海报与元数据", selection: $content) {
+                LucentSettingsPicker("海报与元数据", selection: $content, value: languageValue(content)) {
                     Text("自动").tag("auto")
                     languageOptions
                 }
                 .tvSettingHelp("海报与元数据", "自动使用界面或系统首选语言。")
-                LucentSettingsPicker("字幕首选语言", selection: $subtitles) {
+                LucentSettingsPicker("字幕首选语言", selection: $subtitles, value: languageValue(subtitles)) {
                     Text("自动").tag("auto")
                     languageOptions
                 }
                 .tvSettingHelp("字幕首选语言", "此偏好在下次起播时使用，播放中手动选择优先。")
-                LucentSettingsPicker("音轨首选语言", selection: $audio) {
+                LucentSettingsPicker("音轨首选语言", selection: $audio, value: languageValue(audio)) {
                     Text("保留片源默认").tag("original")
                     Text("自动").tag("auto")
                     languageOptions

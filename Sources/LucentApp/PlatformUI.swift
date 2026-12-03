@@ -127,7 +127,7 @@ struct NativePlaybackInputSettings: View {
     var body: some View {
         Form {
             Section("播放控制") {
-                LucentSettingsPicker("快进 / 快退间隔", selection: $interval, prefersInitialFocus: true) {
+                LucentSettingsPicker("快进 / 快退间隔", selection: $interval, value: Text("\(Int(interval)) 秒"), prefersInitialFocus: true) {
                     ForEach([5.0, 10, 15, 30], id: \.self) { Text("\(Int($0)) 秒").tag($0) }
                 }
                 #if os(macOS)

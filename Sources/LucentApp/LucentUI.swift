@@ -320,22 +320,44 @@ struct LucentSettingsPageStyle: ViewModifier {
     }
 }
 
-/// On tvOS, the menu displays the value while LabeledContent displays the field name.
+/// Settings selections use native menus, with a full-row menu label on macOS.
 struct LucentSettingsPicker<Selection: Hashable, Options: View>: View {
     let title: LocalizedStringKey
     @Binding var selection: Selection
     private let prefersInitialFocus: Bool
+    private let value: Text
     @ViewBuilder let options: () -> Options
 
-    init(_ title: LocalizedStringKey, selection: Binding<Selection>, prefersInitialFocus: Bool = false, @ViewBuilder content: @escaping () -> Options) {
+    init(_ title: LocalizedStringKey, selection: Binding<Selection>, value: Text, prefersInitialFocus: Bool = false, @ViewBuilder content: @escaping () -> Options) {
         self.title = title
         _selection = selection
         self.prefersInitialFocus = prefersInitialFocus
+        self.value = value
         options = content
     }
 
     var body: some View {
-        #if os(tvOS)
+        #if os(macOS)
+        Menu {
+            Picker(title, selection: $selection, content: options)
+                .pickerStyle(.inline)
+        } label: {
+            HStack {
+                Text(title)
+                Spacer()
+                value
+                Image(systemName: "chevron.up.chevron.down")
+                    .imageScale(.small)
+            }
+            .frame(maxWidth: .infinity, minHeight: LucentUI.controlSize, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .accessibilityLabel(Text(title))
+        .accessibilityValue(value)
+        #elseif os(tvOS)
         LabeledContent(title) {
             Picker(title, selection: $selection, content: options)
                 .labelsHidden()

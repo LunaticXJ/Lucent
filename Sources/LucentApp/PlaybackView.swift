@@ -256,6 +256,7 @@ struct PlaybackView: View {
     @AppStorage("lucent.player.nextEpisodePrompt") private var nextEpisodePrompt = true
     #if os(macOS)
     @FocusState private var macPlaybackFocused: Bool
+    @Environment(\.closeMacPlayback) private var closeMacPlayback
     #endif
     @StateObject private var playerWindow = PlayerWindowController()
     @StateObject private var danmaku = DanmakuModel()
@@ -767,6 +768,11 @@ struct PlaybackView: View {
             dismissTelevisionPlayback()
             return
         }
+        #elseif os(macOS)
+        if let closeMacPlayback {
+            closeMacPlayback()
+            return
+        }
         #endif
         dismiss()
     }
@@ -1089,6 +1095,12 @@ struct PlaybackView: View {
 
     private var playbackHeader: some View {
         ZStack {
+            #if os(macOS)
+            Text(item.title)
+                .font(.system(size: 13, weight: .semibold))
+                .lineLimit(1)
+                .padding(.horizontal, 116)
+            #else
             VStack(spacing: 4) {
                 Text(item.identity?.seriesName ?? item.title)
                     .font(.system(size: PlayerControlStyle.scaled(16), weight: .semibold))
@@ -1104,7 +1116,9 @@ struct PlaybackView: View {
             #else
             .padding(.horizontal, 116)
             #endif
+            #endif
             HStack(spacing: 10) {
+                #if !os(macOS)
                 roundControl("关闭播放器", systemImage: "xmark") {
                     #if os(iOS)
                     var transaction = Transaction(animation: nil)
@@ -1114,6 +1128,7 @@ struct PlaybackView: View {
                     exitPlayback()
                     #endif
                 }
+                #endif
                 Spacer()
                 #if os(iOS)
                 HStack(spacing: 0) {
@@ -1144,7 +1159,11 @@ struct PlaybackView: View {
                 #endif
             }
         }
+        #if os(macOS)
+        .lucentPlaybackHorizontalPadding().padding(.top, 6).padding(.bottom, 12)
+        #else
         .lucentPlaybackHorizontalPadding().padding(.top, 14).padding(.bottom, 24)
+        #endif
         .background(.linearGradient(colors: [.black.opacity(0.62), .clear],
                                     startPoint: .top, endPoint: .bottom))
     }
@@ -1260,7 +1279,7 @@ struct PlaybackView: View {
                 HStack(spacing: 0) {
                     toolButton("音轨，\(audioSummary)", symbol: "waveform") { openPanel(.audio) }
                     toolButton("字幕，\(subtitleSummary)", symbol: "captions.bubble") { openPanel(.subtitles) }
-                    #if os(iOS)
+                    #if os(iOS) || os(macOS)
                     toolButton("弹幕", symbol: danmakuEnabled ? "list.bullet.rectangle.fill" : "list.bullet.rectangle") { openPanel(.danmaku) }
                     #endif
                     toolButton("更多设置", symbol: "slider.horizontal.3") { openPanel(.settings) }
@@ -2350,6 +2369,7 @@ struct PlaybackView: View {
                 }
             }
             .pickerStyle(.segmented)
+            .labelsHidden()
             Text(LocalizedStringKey(videoScaleMode.explanation))
                 .font(.system(size: PlayerControlStyle.scaled(11))).foregroundStyle(PlayerControlStyle.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)

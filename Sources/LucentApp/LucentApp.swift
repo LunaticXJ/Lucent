@@ -67,6 +67,22 @@ struct LucentApp: App {
         .defaultSize(width: 1200, height: 820)
         .commands { SidebarCommands(); MacLibraryCommands() }
         #endif
+        #if os(macOS)
+        Window("播放器", id: MacPlaybackWindow.sceneID) {
+            MacPlaybackSceneContent()
+        }
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 1080, height: 608)
+        .restorationBehavior(.disabled)
+        .defaultLaunchBehavior(.suppressed)
+
+        Settings {
+            LibraryView(settingsOnly: true)
+                .environmentObject(library)
+                .modifier(LocalizationEnvironment())
+                .modifier(AppAppearance())
+        }
+        #endif
     }
 
     private var libraryRoot: some View {

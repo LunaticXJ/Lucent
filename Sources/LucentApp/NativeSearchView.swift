@@ -89,37 +89,6 @@ import SwiftUI
     }
 }
 
-#if os(macOS)
-struct MacSidebarSearchField: View {
-    @EnvironmentObject private var library: LibraryStore
-    @ObservedObject var model: NativeSearchModel
-    @FocusState private var focused: Bool
-    let showSearch: () -> Void
-
-    var body: some View {
-        HStack(spacing: 7) {
-            Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
-            TextField("搜索影片和剧集", text: $model.query)
-                .textFieldStyle(.plain)
-                .focused($focused)
-                .onSubmit {
-                    showSearch()
-                    model.search(in: library)
-                }
-        }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 6)
-        .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
-        .onChange(of: focused) { _, active in
-            if active {
-                model.prepare(in: library)
-                showSearch()
-            }
-        }
-        .onChange(of: model.focusRequest) { _, _ in focused = true }
-    }
-}
-#endif
 
 struct NativeSearchView: View {
     @Environment(\.contentLocalizationID) private var contentLocalizationID
@@ -141,6 +110,9 @@ struct NativeSearchView: View {
 
     private var hasResults: Bool { model.results.contains { !$0.entries.isEmpty } }
     var body: some View {
+        #if os(macOS)
+        desktopSearch
+        #else
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 #if os(tvOS)
@@ -216,7 +188,84 @@ struct NativeSearchView: View {
                 }
             }
             .onDisappear { model.cancel() }
+        #endif
     }
+
+    #if os(macOS)
+    private var desktopSearch: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            searchField.textFieldStyle(.roundedBorder)
+            if !model.history.isEmpty {
+                HStack {
+                    ScrollView(.horizontal) {
+                        HStack {
+                            ForEach(model.history, id: \.self) { term in
+                                Button(term) { model.query = term; search() }
+                                    .buttonStyle(.bordered)
+                                    .clipShape(Capsule())
+                            }
+                        }
+                    }
+                    .scrollIndicators(.hidden)
+                    Button("清除搜索历史", systemImage: "trash") { model.history = [] }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.borderless)
+                }
+            }
+            let groups = model.results
+            let term = model.submitted
+            if model.busy && groups.isEmpty {
+                LucentLoadingView(title: "正在搜索").frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if groups.isEmpty && model.errors.isEmpty {
+                VStack(spacing: 16) {
+                    Image(systemName: "magnifyingglass").font(.system(size: 84, weight: .light))
+                        .accessibilityHidden(true)
+                    if !term.isEmpty {
+                        Text("未找到匹配内容")
+                    } else {
+                        Text("搜索聚合媒体库和影音服务器内容")
+                    }
+                }
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 24) {
+                        ForEach(groups) { shelf in
+                            VStack(alignment: .leading, spacing: 12) {
+                                NavigationLink { NativeShelfGrid(shelf: shelf) } label: {
+                                    HStack {
+                                        Text(shelf.title).font(.headline)
+                                        Spacer()
+                                        Text("\(shelf.entries.count)").foregroundStyle(.secondary)
+                                    }
+                                }
+                                NativeSearchShelf(entries: shelf.entries)
+                            }
+                        }
+                        ForEach(model.errors, id: \.self) { Text($0).foregroundStyle(.secondary) }
+                    }
+                }
+            }
+        }
+        .padding(20)
+        .background(LucentUI.page)
+        .navigationTitle("搜索")
+        .task(id: NativeSearchModel.contextKey(in: library) + "|" + contentLocalizationID) {
+            model.prepare(in: library)
+        }
+        .onChange(of: model.query) { _, query in
+            if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                model.cancel()
+                model.submitted = ""
+                model.results = []
+                model.errors = []
+            }
+        }
+    }
+
+    #endif
+
     @ViewBuilder private var searchHistory: some View {
         if !model.history.isEmpty {
             HStack {
@@ -322,8 +371,11 @@ private struct NativeSearchShelf: View {
                     .lucentContentButtonStyle()
                     #endif
                 }
-            }.padding(20)
-        }.focusSection().navigationDestination(item: $selected) { NativeEntryPage(route: $0).environmentObject(library) }
+            }
+            #if os(tvOS)
+            .padding(20)
+            #endif
+        }.scrollIndicators(.hidden).focusSection().navigationDestination(item: $selected) { NativeEntryPage(route: $0).environmentObject(library) }
     }
 }
 #endif

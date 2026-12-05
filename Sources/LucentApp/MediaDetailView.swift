@@ -41,7 +41,12 @@ private extension MediaItem {
 struct MediaDetailView: View {
     @EnvironmentObject private var library: LibraryStore
     @Environment(\.dismiss) private var dismiss
+    #if os(macOS)
+    @State private var playbackWindowOwner = UUID()
+    @Environment(\.openWindow) private var openWindow
+    #else
     @State private var playingItem: MediaItem?
+    #endif
     @State private var editingItem: MediaItem?
     @State private var showMetadata = false
     @State private var activeDownloadTask: Task<Void, Never>?
@@ -123,9 +128,11 @@ struct MediaDetailView: View {
             .task(id: advancedDetailItem?.id) {
                 if let selected = advancedDetailItem { await loadServerVersions(for: selected) }
             }
+            #if !os(macOS)
             .discPlaybackCover(item: $playingItem, usesDetailSurface: true) { item in
                 playbackContent(for: item)
             }
+            #endif
             .task(id: itemID) { await loadServerVersions() }
             .sheet(item: $editingItem) { item in
                 MediaEditView(item: item).environmentObject(library)
@@ -195,8 +202,22 @@ struct MediaDetailView: View {
     }
 
     private func presentPlayback(_ selected: MediaItem) {
+        #if os(macOS)
+        let video = activeVersion(for: selected)?.streams.first { $0.type?.lowercased() == "video" }
+        let ratio: CGFloat?
+        if let width = video?.width, let height = video?.height, width > 0, height > 0 {
+            ratio = CGFloat(width) / CGFloat(height)
+        } else {
+            ratio = nil
+        }
+        MacPlaybackWindow.shared.prepare(owner: playbackWindowOwner, item: selected, videoAspectRatio: ratio, onClose: {}) {
+            playbackContent(for: selected)
+        }
+        openWindow(id: MacPlaybackWindow.sceneID)
+        #else
         var transaction = Transaction(animation: nil); transaction.disablesAnimations = true
         withTransaction(transaction) { playingItem = selected }
+        #endif
     }
 
     private func legacyDetail(_ item: MediaItem) -> some View {

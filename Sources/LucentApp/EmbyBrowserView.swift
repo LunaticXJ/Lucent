@@ -206,21 +206,36 @@ private struct EmbyBrowserPageView: View {
     }
 
     private var catalogPage: some View {
+        #if os(macOS)
+        browserContent.toolbar {
+            if facet == nil {
+                ToolbarItem(placement: .principal) {
+                    catalogPicker.fixedSize()
+                }
+            }
+        }
+        #else
         VStack(spacing: 0) {
             if facet == nil {
-                Picker("", selection: $section) {
-                    ForEach(sections, id: \.self) { option in
-                        Text(LocalizedStringKey(option == .programs ? (activeCatalog == .movies ? "电影" : "剧集") : option.rawValue))
-                            .tag(option)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .controlSize(.regular)
-                .padding(.horizontal, LucentUI.pageInset)
-                .padding(.bottom, 12)
+                catalogPicker
+                    .padding(.horizontal, LucentUI.pageInset)
+                    .padding(.bottom, 12)
             }
             browserContent
         }
+        #endif
+    }
+
+    private var catalogPicker: some View {
+        Picker("浏览分类", selection: $section) {
+            ForEach(sections, id: \.self) { option in
+                Text(LocalizedStringKey(option == .programs ? (activeCatalog == .movies ? "电影" : "剧集") : option.rawValue))
+                    .tag(option)
+            }
+        }
+        .labelsHidden()
+        .pickerStyle(.segmented)
+        .controlSize(.regular)
     }
 
     private var genericPage: some View { browserContent }
@@ -235,8 +250,12 @@ private struct EmbyBrowserPageView: View {
 
     private var browserContent: some View {
         GeometryReader { geometry in
+            #if os(macOS)
+            let columns = MacLibraryGrid.columns(landscape: isLibraryOverview)
+            #else
             let columns = Array(repeating: GridItem(.flexible(), spacing: 12),
                                 count: isLibraryOverview ? LucentUI.libraryOverviewColumnCount : LucentUI.libraryColumnCount)
+            #endif
             ScrollView {
                 LazyVStack(spacing: 20) {
                     if entries.isEmpty && !loaded && errorMessage == nil {
@@ -262,8 +281,12 @@ private struct EmbyBrowserPageView: View {
                     }
                     pageStatus
                 }
+                #if os(macOS)
+                .padding(MacLibraryGrid.inset)
+                #else
                 .padding(.horizontal, LucentUI.pageInset)
                 .padding(.top, 8)
+                #endif
                 .padding(.bottom, 32)
             }
             .refreshable { await reload(force: true) }

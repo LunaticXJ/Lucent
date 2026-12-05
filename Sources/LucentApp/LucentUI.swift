@@ -17,6 +17,15 @@ enum LucentUI {
     static let detailHeroContentWidth: CGFloat = 960
     static let detailTitleWidth: CGFloat = 460
     static let detailTitleHeight: CGFloat = 170
+    #elseif os(macOS)
+    static let libraryColumnCount = 3
+    static let libraryOverviewColumnCount = 2
+    static let sourceContentWidth: CGFloat = 1100
+    static let detailPageInset: CGFloat = 18
+    static let detailContentWidth: CGFloat = .infinity
+    static let detailHeroContentWidth: CGFloat = .infinity
+    static let detailTitleWidth: CGFloat = 280
+    static let detailTitleHeight: CGFloat = 96
     #else
     static let libraryColumnCount = 3
     static let libraryOverviewColumnCount = 2
@@ -56,25 +65,41 @@ enum LucentUI {
         #endif
     }
     static var detailCastImageHeight: CGFloat {
+        #if os(macOS)
+        detailCastImageWidth
+        #else
         detailCastImageWidth * 112 / 88
+        #endif
     }
     static var detailEpisodeImageWidth: CGFloat {
         #if os(tvOS)
         368
+        #elseif os(macOS)
+        232
         #else
         210
         #endif
     }
     static var detailEpisodeImageHeight: CGFloat {
-        #if os(tvOS)
+        #if os(tvOS) || os(macOS)
         detailEpisodeImageWidth * 9 / 16
         #else
         122
         #endif
     }
+    static var detailMetadataFont: Font {
+        #if os(macOS)
+        .callout
+        #else
+        .caption
+        #endif
+    }
+
     static var detailCastNameFont: Font {
         #if os(tvOS)
         .system(size: 27, weight: .semibold)
+        #elseif os(macOS)
+        .callout.weight(.semibold)
         #else
         .caption.weight(.semibold)
         #endif
@@ -82,6 +107,8 @@ enum LucentUI {
     static var detailCastRoleFont: Font {
         #if os(tvOS)
         .system(size: 23)
+        #elseif os(macOS)
+        .callout
         #else
         .caption2
         #endif
@@ -94,6 +121,13 @@ enum LucentUI {
         #endif
     }
     static let catalogPosterRequestWidth = 350
+    static var posterCaptionTitleFont: Font {
+        #if os(macOS)
+        .callout
+        #else
+        .footnote
+        #endif
+    }
     static let posterAspectRatio: CGFloat = 2.0 / 3.0
     #if os(tvOS)
     static let controlSize: CGFloat = 72
@@ -320,7 +354,7 @@ struct LucentSettingsPageStyle: ViewModifier {
     }
 }
 
-/// Settings selections use native menus, with a full-row menu label on macOS.
+/// Settings selections use native menus, with a full-row menu label on tvOS.
 struct LucentSettingsPicker<Selection: Hashable, Options: View>: View {
     let title: LocalizedStringKey
     @Binding var selection: Selection
@@ -337,7 +371,7 @@ struct LucentSettingsPicker<Selection: Hashable, Options: View>: View {
     }
 
     var body: some View {
-        #if os(macOS)
+        #if os(tvOS)
         Menu {
             Picker(title, selection: $selection, content: options)
                 .pickerStyle(.inline)
@@ -353,18 +387,9 @@ struct LucentSettingsPicker<Selection: Hashable, Options: View>: View {
             .contentShape(Rectangle())
         }
         .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
+        .tvFirstSetting(prefersInitialFocus)
         .accessibilityLabel(Text(title))
         .accessibilityValue(value)
-        #elseif os(tvOS)
-        LabeledContent(title) {
-            Picker(title, selection: $selection, content: options)
-                .labelsHidden()
-                .pickerStyle(.menu)
-                .tvFirstSetting(prefersInitialFocus)
-                .frame(maxWidth: .infinity, alignment: .trailing)
-        }
         #else
         Picker(title, selection: $selection, content: options)
             #if os(iOS)
@@ -545,10 +570,11 @@ struct LucentSkeleton: View {
 struct HomeContinuingCaption: View {
     let item: MediaCard
     var cachedYear: String? = nil
+    var titleFont: Font = LucentUI.posterCaptionTitleFont
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            LucentPosterCaption(title: item.seriesName ?? item.name, lines: 1)
+            LucentPosterCaption(title: item.seriesName ?? item.name, lines: 1, titleFont: titleFont)
             if let subtitle {
                 Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
@@ -712,9 +738,10 @@ struct LucentPosterCaption: View {
     var subtitle: String? = nil
     var lines = 2
     var reservesSpace = true
+    var titleFont: Font = LucentUI.posterCaptionTitleFont
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.footnote.weight(.medium)).foregroundStyle(.primary)
+            Text(title).font(titleFont.weight(.medium)).foregroundStyle(.primary)
                 .lineLimit(lines, reservesSpace: reservesSpace).frame(maxWidth: .infinity, alignment: .leading)
             if let subtitle {
                 Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -782,6 +809,7 @@ struct LucentPlaybackProgressOverlay: View {
     let position: Double
     let duration: Double?
     var progress: Double? = nil
+    var compact = false
     private var fraction: Double {
         if let progress, progress.isFinite { return min(1, max(0, progress)) }
         guard let duration, duration.isFinite, duration > 0, position.isFinite else { return 0 }
@@ -791,10 +819,22 @@ struct LucentPlaybackProgressOverlay: View {
         VStack(alignment: .trailing, spacing: 6) {
             LucentPlaybackTimeCaption(position: position, duration: duration, onArtwork: true)
                 .frame(maxWidth: .infinity, alignment: .trailing)
-            ProgressView(value: fraction).tint(.white)
+            if compact {
+                GeometryReader { geometry in
+                    Capsule().fill(.white.opacity(0.32))
+                        .overlay(alignment: .leading) {
+                            Capsule().fill(.white)
+                                .frame(width: geometry.size.width * fraction)
+                        }
+                }
+                .frame(height: 3)
+                .accessibilityHidden(true)
+            } else {
+                ProgressView(value: fraction).tint(.white)
+            }
         }
-        .padding(10)
-        .background(LinearGradient(colors: [.clear, .black.opacity(0.65)], startPoint: .top, endPoint: .bottom))
+        .padding(compact ? 8 : 10)
+        .background(LinearGradient(colors: [.clear, .black.opacity(compact ? 0.58 : 0.65)], startPoint: .top, endPoint: .bottom))
         .allowsHitTesting(false)
     }
 }
@@ -987,6 +1027,64 @@ struct EmptyAggregateHome: View {
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(LucentUI.page.ignoresSafeArea())
+    }
+}
+#endif
+
+#if os(macOS)
+enum MacLibraryGrid {
+    static let inset: CGFloat = 16
+
+    static func columns(landscape: Bool) -> [GridItem] {
+        [GridItem(.adaptive(minimum: landscape ? 190 : 128, maximum: landscape ? 258 : 174),
+                  spacing: 18, alignment: .top)]
+    }
+}
+
+struct MacMediaDetailHero<Title: View, Actions: View>: View {
+    let summary: String
+    let information: String
+    let genres: [String]
+    let rating: Double?
+    let ink: Color
+    let showSynopsis: () -> Void
+    @ViewBuilder let title: () -> Title
+    @ViewBuilder let actions: () -> Actions
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            title()
+                .frame(maxWidth: 310, alignment: .leading)
+            HStack(alignment: .bottom, spacing: 24) {
+                actions().frame(width: 260)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 9) {
+                        if let rating, rating > 0 {
+                            Label {
+                                Text(rating.formatted(.number.precision(.fractionLength(1))))
+                            } icon: { Image(systemName: "star.fill").foregroundStyle(.orange) }
+                        }
+                        if !genres.isEmpty { Text(genres.prefix(3).joined(separator: " · ")) }
+                    }.font(.callout.weight(.semibold))
+                    if !information.isEmpty {
+                        Text(information).font(.callout).foregroundStyle(ink.opacity(0.85))
+                    }
+                    if !summary.isEmpty {
+                        Button(action: showSynopsis) {
+                            Text(summary).font(.callout).lineLimit(3)
+                                .multilineTextAlignment(.leading)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityHint("查看完整简介")
+                    }
+                }
+                .foregroundStyle(ink)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(.horizontal, LucentUI.detailPageInset)
+        .padding(.bottom, 16)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 #endif

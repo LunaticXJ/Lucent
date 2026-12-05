@@ -1,90 +1,93 @@
 #if os(macOS)
 import SwiftUI
 
-/// Uses native scroll paging, preserving trackpad scrolling, accessibility and reduced motion.
+/// Presents one featured title at a time, with optional crossfades between titles.
 struct MacHomeHero: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("lucent.home.autoplay") private var autoplay = true
     @Binding var index: Int
     let entries: [NativeMediaEntry]
     @ObservedObject var model: NativeHomeModel
+    let height: CGFloat
+    let background: Color
     let open: (NativeMediaEntry) -> Void
-    let theme: (String, (dark: Color, light: Color)) -> Void
-    @State private var selection: String?
-    @State private var scrolling = false
+    let theme: (String, (dark: Color, light: Color), ColorScheme?) -> Void
+    @State private var hovered = false
     @State private var lastInteraction = Date.distantPast
 
     var body: some View {
-        ScrollView(.horizontal) {
-            LazyHStack(spacing: 0) {
-                ForEach(entries) { entry in
-                    MacHomeHeroCard(entry: entry, model: model, open: { open(entry) },
-                                    theme: { theme(entry.id, $0) })
-                        .containerRelativeFrame(.horizontal)
-                        .id(entry.id)
-                }
-            }.scrollTargetLayout()
+        ZStack {
+            if !entries.isEmpty {
+                let entry = entries[min(max(index, 0), entries.count - 1)]
+                MacHomeHeroCard(entry: entry, model: model, background: background,
+                                open: { open(entry) }, theme: { theme(entry.id, $0, $1) })
+                    .id(entry.id)
+                    .transition(.opacity)
+            }
         }
-        .scrollIndicators(.hidden)
-        .scrollTargetBehavior(.paging)
-        .scrollPosition(id: $selection)
-        .onScrollPhaseChange { _, phase in
-            scrolling = phase.isScrolling
-            if phase.isScrolling { lastInteraction = Date() }
-        }
-        .frame(height: 440)
-        .clipShape(RoundedRectangle(cornerRadius: 24))
+        .simultaneousGesture(DragGesture(minimumDistance: 28).onEnded { value in
+            guard abs(value.translation.width) > abs(value.translation.height) else { return }
+            select(index + (value.translation.width < 0 ? 1 : -1))
+        })
+        .frame(height: height)
+        .clipped()
         .overlay(alignment: .bottom) {
             HStack(spacing: 0) {
                 ForEach(entries.indices, id: \.self) { offset in
                     let distance = abs(offset - index)
                     Button { select(offset) } label: {
                         Circle().fill(.primary.opacity(distance == 0 ? 1 : 0.5))
-                            .frame(width: distance == 0 ? 8 : distance == 1 ? 6 : 4,
-                                   height: distance == 0 ? 8 : distance == 1 ? 6 : 4)
-                            .frame(width: 26, height: 30).contentShape(Rectangle())
+                            .frame(width: 6, height: 6)
+                            .frame(width: 15, height: 28).contentShape(Rectangle())
                     }.buttonStyle(.plain)
                     .accessibilityLabel("第 \(offset + 1) 张：\(entries[offset].title)")
                     .accessibilityAddTraits(distance == 0 ? .isSelected : [])
                 }
-            }.padding(.horizontal, 6).background(.regularMaterial, in: Capsule()).padding(.bottom, 10)
+            }.padding(.bottom, 4)
         }
         .overlay(alignment: .leading) {
-            if entries.count > 1 {
-                Button("上一部", systemImage: "chevron.left") { select((index + entries.count - 1) % entries.count) }
-                    .labelStyle(.iconOnly).padding(10)
+            if hovered && entries.count > 1 {
+                arrow("chevron.left", label: "上一部", offset: -1)
+                    .padding(16)
             }
         }
         .overlay(alignment: .trailing) {
-            if entries.count > 1 {
-                Button("下一部", systemImage: "chevron.right") { select((index + 1) % entries.count) }
-                    .labelStyle(.iconOnly).padding(10)
+            if hovered && entries.count > 1 {
+                arrow("chevron.right", label: "下一部", offset: 1)
+                    .padding(16)
             }
         }
-        .task(id: entries.map(\.id)) {
-            guard !entries.isEmpty else { return }
-            if let selection, entries.contains(where: { $0.id == selection }) { return }
-            let restored = min(max(0, index), entries.count - 1)
-            selection = entries[restored].id
-        }
-        .onChange(of: selection) { _, value in
-            if let next = entries.firstIndex(where: { $0.id == value }), index != next { index = next }
+        .onHover { hovered = $0 }
+        .onChange(of: entries.map(\.id), initial: true) { _, _ in
+            index = min(max(0, index), max(0, entries.count - 1))
         }
         .task(id: [String(autoplay)] + entries.map(\.id)) {
             guard autoplay else { return }
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(5)) } catch { return }
-                guard !scrolling, entries.count > 1, Date().timeIntervalSince(lastInteraction) >= 5 else { continue }
-                select((index + 1) % entries.count, userInitiated: false)
+                guard entries.count > 1, Date().timeIntervalSince(lastInteraction) >= 5 else { continue }
+                select(index + 1, userInitiated: false)
             }
         }
     }
-    private func select(_ offset: Int, userInitiated: Bool = true) {
-        guard entries.indices.contains(offset) else { return }
+    private func arrow(_ symbol: String, label: LocalizedStringKey, offset: Int) -> some View {
+        Button { select(index + offset) } label: {
+            Image(systemName: symbol)
+                .font(.system(size: 26, weight: .medium))
+                .frame(width: 48, height: 48)
+                .background(LucentUI.page.opacity(0.88), in: Circle())
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+
+    private func select(_ page: Int, userInitiated: Bool = true) {
+        guard !entries.isEmpty else { return }
         if userInitiated { lastInteraction = Date() }
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.4)) {
-            selection = entries[offset].id
-            index = offset
+        let next = (page % entries.count + entries.count) % entries.count
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.35)) {
+            index = next
         }
     }
 }
@@ -94,8 +97,9 @@ private struct MacHomeHeroCard: View {
     @Environment(\.contentLocalizationID) private var localizationID
     let entry: NativeMediaEntry
     @ObservedObject var model: NativeHomeModel
+    let background: Color
     let open: () -> Void
-    let theme: ((dark: Color, light: Color)) -> Void
+    let theme: ((dark: Color, light: Color), ColorScheme?) -> Void
     @State private var artwork: TMDBService.DetailArtwork?
     @State private var resolved = false
     @State private var detail: JellyfinItem?
@@ -108,41 +112,79 @@ private struct MacHomeHeroCard: View {
         return raw.flatMap { LocalizationPreferences.current.releaseDate($0) } ?? entry.yearText
     }
 
+    private static func toolbarScheme(for image: NSImage, viewport: CGSize) -> ColorScheme? {
+        guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
+              viewport.width > 0, viewport.height > 0 else { return nil }
+        let scale = max(viewport.width / CGFloat(cgImage.width), viewport.height / CGFloat(cgImage.height))
+        let crop = CGRect(x: (CGFloat(cgImage.width) - viewport.width / scale) / 2,
+                          y: (CGFloat(cgImage.height) - viewport.height / scale) / 2,
+                          width: min(180, viewport.width) / scale,
+                          height: min(48, viewport.height) / scale).integral
+        guard let sample = cgImage.cropping(to: crop) else { return nil }
+        var pixel = [UInt8](repeating: 0, count: 4)
+        return pixel.withUnsafeMutableBytes { buffer in
+            guard let context = CGContext(data: buffer.baseAddress, width: 1, height: 1,
+                                          bitsPerComponent: 8, bytesPerRow: 4,
+                                          space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+            context.interpolationQuality = .high
+            context.draw(sample, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            let brightness = 0.2126 * Double(buffer[0]) + 0.7152 * Double(buffer[1]) + 0.0722 * Double(buffer[2])
+            return brightness < 120 ? .dark : .light
+        }
+    }
+
     var body: some View {
-        ZStack(alignment: .bottomLeading) {
-            GeometryReader { geometry in
-                NativeHeroBackground(entry: entry, preferredURL: artwork?.posterURL, onImage: { image in
-                    theme(DetailPosterPalette.colors(from: image, darkFallback: .black))
-                })
-                    .frame(width: geometry.size.width, height: geometry.size.height).clipped()
-                LinearGradient(colors: [.black.opacity(0.12), .black.opacity(0.88)],
-                               startPoint: .top, endPoint: .bottom)
+        ZStack(alignment: .bottom) {
+            Button(action: open) {
+                GeometryReader { geometry in
+                    NativeHeroBackground(entry: entry, onImage: { image in
+                        theme(DetailPosterPalette.colors(from: image, darkFallback: .black),
+                              Self.toolbarScheme(for: image, viewport: geometry.size))
+                    })
+                    .frame(width: geometry.size.width, height: geometry.size.height)
+                    .clipped()
+                    LinearGradient(stops: [
+                        .init(color: .clear, location: 0.45),
+                        .init(color: background.opacity(0.87), location: 0.86),
+                        .init(color: background, location: 1)
+                    ], startPoint: .top, endPoint: .bottom)
+                    .allowsHitTesting(false)
+                }
+                .contentShape(Rectangle())
             }
-            VStack(alignment: .leading, spacing: 14) {
-                if resolved {
+            .buttonStyle(.plain)
+            .accessibilityLabel(entry.title)
+            VStack(spacing: 9) {
+                Button(action: open) {
                     DetailTitleArtwork(url: artwork?.logoURL, title: artwork?.localizedTitle ?? entry.title,
-                                       maximumWidth: 420, maximumHeight: 125, foreground: .white)
-                } else { Color.clear.frame(height: 125) }
-                HStack(spacing: 10) {
-                    if let rating = detail?.communityRating ?? entry.rating, rating > 0 {
-                        Image(systemName: "star.fill").foregroundStyle(LucentUI.ratingTint)
-                        Text(rating.formatted(.number.precision(.fractionLength(1))))
-                    }
-                    if let date { Text(date) }
-                    if !genres.isEmpty { Text(genres.prefix(3).joined(separator: "、")).lineLimit(1) }
-                }.font(.caption.weight(.semibold)).foregroundStyle(.white)
+                                       maximumWidth: 300, maximumHeight: 84, foreground: .primary)
+                }
+                .buttonStyle(.plain)
+                .help("查看详情")
+                HStack(spacing: 8) {
+                    if let year = entry.yearText ?? date { Text(year) }
+                    if !genres.isEmpty { Text(genres.prefix(3).joined(separator: " · ")).lineLimit(1) }
+                }
+                .font(.callout.weight(.semibold))
                 if !summary.isEmpty {
                     Button { synopsis = true } label: {
-                        Text(summary).font(.footnote).foregroundStyle(.white.opacity(0.88))
-                            .lineLimit(3).multilineTextAlignment(.leading)
+                        Text(summary).font(.callout).foregroundStyle(.secondary)
+                            .lineLimit(2).multilineTextAlignment(.center)
                     }.buttonStyle(.plain).help("查看完整简介")
                 }
-                // Interactive controls use the system foreground, independent of artwork text.
-                Button("查看详情", systemImage: "play.fill", action: open)
-                    .buttonStyle(.borderedProminent)
+                if let rating = detail?.communityRating ?? entry.rating, rating > 0 {
+                    Label {
+                        Text(rating.formatted(.number.precision(.fractionLength(1))))
+                    } icon: {
+                        Image(systemName: "star.fill").foregroundStyle(.orange)
+                    }
+                    .font(.callout.weight(.semibold))
+                }
             }
-            .padding(.horizontal, 54).padding(.top, 28).padding(.bottom, 50)
-            .frame(maxWidth: 760, alignment: .leading)
+            .frame(maxWidth: 740)
+            .padding(.horizontal, 64)
+            .padding(.bottom, 38)
         }
         .sheet(isPresented: $synopsis) { LucentSynopsisSheet(title: "简介", text: summary) { synopsis = false } }
         .task(id: cacheKey) {

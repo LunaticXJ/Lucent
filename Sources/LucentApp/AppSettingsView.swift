@@ -46,7 +46,6 @@ struct AppSettingsView: View {
     }
 
     #if os(macOS)
-    @Environment(\.dismiss) private var dismiss
     @State private var category: MacCategory = .appearance
 
     private enum MacCategory: String, CaseIterable {
@@ -59,11 +58,6 @@ struct AppSettingsView: View {
     private var macPreferences: some View {
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    LucentToolbarButton(symbol: "xmark", label: "关闭") { dismiss() }
-                        .keyboardShortcut(.cancelAction)
-                    Text("偏好设置").font(.headline)
-                }.padding(.horizontal, 12).padding(.top, 10)
                 List(selection: Binding<MacCategory?>(get: { category }, set: { if let value = $0 { category = value } })) {
                     ForEach(MacCategory.allCases.filter { $0 != .sync || library.activeProfile?.isChild != true }, id: \.self) { item in
                         Text(LocalizedStringKey(item.rawValue)).tag(item)

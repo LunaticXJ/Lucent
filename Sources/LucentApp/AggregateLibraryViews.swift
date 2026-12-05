@@ -320,13 +320,18 @@ struct StorageManagementView: View {
     @State private var removing: LibraryStorage?
     @State private var name = ""
     var body: some View {
-        List {
-            group("本地", kinds: [.local])
-            group("网络共享", kinds: [.smb, .webDAV])
-            group("网盘", kinds: [.cloud])
-            group("局域网媒体", kinds: [.dlna])
+        Group {
             if library.libraryStorages.isEmpty {
-                LucentStateView(title: "尚未添加存储", symbol: "externaldrive.badge.plus", message: "添加本地文件夹、网络共享或网盘后选择目录。")
+                LucentStateView(title: "尚未添加存储", symbol: "externaldrive.badge.plus",
+                                message: "添加本地文件夹、网络共享或网盘后选择目录。")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                List {
+                    group("本地", kinds: [.local])
+                    group("网络共享", kinds: [.smb, .webDAV])
+                    group("网盘", kinds: [.cloud])
+                    group("局域网媒体", kinds: [.dlna])
+                }
             }
         }
         #if !os(macOS)

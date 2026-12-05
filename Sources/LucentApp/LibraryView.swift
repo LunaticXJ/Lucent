@@ -64,6 +64,9 @@ private struct BrowsingFileSource: Identifiable {
 }
 
 struct LibraryView: View {
+    #if os(macOS)
+    var settingsOnly = false
+    #endif
 
     private enum SortOrder { case newest, title }
     private enum MediaFilter { case all, unwatched, favorites }
@@ -260,6 +263,18 @@ struct LibraryView: View {
     }
 
     var body: some View {
+        #if os(macOS)
+        if settingsOnly {
+            nativeSettings
+        } else {
+            libraryWindow
+        }
+        #else
+        libraryWindow
+        #endif
+    }
+
+    private var libraryWindow: some View {
         Group {
             #if os(iOS)
             mobilePresentedShell
@@ -301,13 +316,8 @@ struct LibraryView: View {
             NativeHomeView(model: nativeHomeModel, topShelfSelection: $topShelfSelection,
                            showSources: { nativePage = .sources }).environmentObject(library)
             #else
-            NativeHomeView(model: nativeHomeModel, configureLibrary: {
-                configuringNativeLibrary = true
-                nativePage = .sources
-            }, addServer: {
-                choosingNativeServer = true
-                nativePage = .sources
-            }, showSources: { nativePage = .sources }).environmentObject(library)
+            NativeHomeView(model: nativeHomeModel, showSources: { nativePage = .sources })
+                .environmentObject(library)
             #endif
         }, sources: { navigationBody }, search: {
             NativeSearchView(model: nativeSearchModel).environmentObject(library)
@@ -1403,19 +1413,17 @@ struct LibraryView: View {
     }
 
     private var sourcesMacContent: some View {
+        #if os(macOS)
+        nativeSources
+        #else
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 28) { nativeSources }
                 .frame(maxWidth: LucentUI.sourceContentWidth, alignment: .leading)
-                #if os(tvOS)
                 .padding(.horizontal, NativeLayout.pageInset)
                 .padding(.bottom, 24)
                 .padding(.top, NativeLayout.sourceActionTop)
-                #else
-                .padding(24)
-                #endif
                 .frame(maxWidth: .infinity)
         }
-        #if os(tvOS)
         .ignoresSafeArea(.container, edges: .top)
         #endif
     }

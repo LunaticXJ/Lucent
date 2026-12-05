@@ -225,11 +225,17 @@ struct LocalCatalogCollectionView: View {
     var body: some View {
         GeometryReader { geometry in
             ScrollView {
-                let columns = LucentUI.libraryColumnCount
+                #if os(macOS)
+                let overviewColumns = MacLibraryGrid.columns(landscape: true)
+                let columns = MacLibraryGrid.columns(landscape: collection == .continueWatching)
+                #else
+                let overviewColumns = Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: LucentUI.libraryOverviewColumnCount)
+                let columns = Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: LucentUI.libraryColumnCount)
+                #endif
                 if collection == .mediaLibraries {
                     let files = library.localLibraryItems.filter { $0.missingSince == nil }
                     let cards = LocalCatalogIndex(files: files).cards
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: LucentUI.libraryOverviewColumnCount), spacing: 18) {
+                    LazyVGrid(columns: overviewColumns, alignment: .leading, spacing: 22) {
                         ForEach(LocalCatalogCollection.homeCategories.filter {
                             !$0.items(cards: cards, files: files).isEmpty
                         }) { category in
@@ -248,7 +254,7 @@ struct LocalCatalogCollectionView: View {
                         }
                     }.padding(.horizontal, 20).padding(.top, 18).padding(.bottom, 32)
                 } else {
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: columns),
+                LazyVGrid(columns: columns,
                           alignment: .leading, spacing: 22) {
                     ForEach(displayed) { item in
                         Button {

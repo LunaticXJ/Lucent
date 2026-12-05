@@ -94,4 +94,52 @@ struct NativeServerBrowser: View {
         catch { if !Task.isCancelled { self.error = error.localizedDescription } }
     }
 }
+#if os(macOS)
+struct MacSimilarMediaSection: View {
+    @EnvironmentObject private var library: LibraryStore
+    let item: MediaItem
+    let itemID: String
+    let base: String
+    let user: String
+    let token: String
+    @State private var entries: [NativeMediaEntry] = []
+    @State private var selected: NativeEntryRoute?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if !entries.isEmpty {
+                Text("类似作品").font(LucentUI.detailSectionTitleFont)
+                    .accessibilityAddTraits(.isHeader)
+                ScrollView(.horizontal) {
+                    LazyHStack(alignment: .top, spacing: 16) {
+                        ForEach(entries) { entry in
+                            Button { selected = entry.destination(in: library) } label: {
+                                NativeMediaCard(entry: entry, showsProgress: false, captionSpacing: 6, homeCard: true)
+                                    .frame(width: 136)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .scrollIndicators(.hidden)
+            }
+        }
+        .task(id: itemID) {
+            let key: String
+            switch item.location {
+            case .embyItem(let id, _): key = "emby:\(id)"
+            case .jellyfinItem(let id, _): key = "jellyfin:\(id)"
+            default: return
+            }
+            guard let catalog = NativeCatalog.all(in: library).first(where: { $0.id == key }) else { return }
+            entries = []
+            guard let results = try? await ServerDetailClient.similar(baseAddress: base, userID: user, itemID: itemID, token: token),
+                  !Task.isCancelled else { return }
+            entries = results.filter { $0.id != itemID && ($0.type == "Movie" || $0.type == "Series") }
+                .map { NativeMediaEntry(catalog: catalog, remote: $0, plex: nil, local: nil) }
+        }
+        .navigationDestination(item: $selected) { NativeEntryPage(route: $0).environmentObject(library) }
+    }
+}
+#endif
 #endif

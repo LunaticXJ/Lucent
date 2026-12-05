@@ -7,6 +7,7 @@ struct AggregateLibraryConfigurationView: View {
     let addStorage: () -> Void
     @Binding var libraryDisplayName: String
     let editStorage: (UUID) -> Void
+    var embedded = false
     // Presentation is driven by plain Bool flags; the associated values are
     // kept until the next presentation so the destination view stays intact
     // during the pop animation (clearing them mid-pop flashes a blank page).
@@ -59,13 +60,15 @@ struct AggregateLibraryConfigurationView: View {
     }
 
     #if os(macOS)
+    @State private var dashboardHovered = false
+
     private var desktopConfiguration: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 libraryConfigInfoCard
                 desktopSection("存储") {
                     if library.libraryStorages.isEmpty {
-                        configEmptyHint("尚未添加", icon: "externaldrive.badge.plus")
+                        MacSourceEmptyRow("尚未添加存储")
                     } else {
                         ForEach(library.libraryStorages) { storage in
                             configStorageRow(storage)
@@ -75,7 +78,7 @@ struct AggregateLibraryConfigurationView: View {
                 }
                 desktopSection("文件源") {
                     if library.fileSources.isEmpty {
-                        configEmptyHint("尚未导入", icon: "folder.badge.plus")
+                        MacSourceEmptyRow("尚未导入文件源")
                     } else {
                         ForEach(library.fileSources) { source in
                             configFileSourceRow(source)
@@ -85,14 +88,14 @@ struct AggregateLibraryConfigurationView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(24)
+            .padding(MacSourceLayout.pageInset)
         }
         .background(LucentUI.page)
     }
 
     private func desktopSection<Rows: View>(_ title: LocalizedStringKey,
                                              @ViewBuilder rows: () -> Rows) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: MacSourceLayout.sectionSpacing) {
             Text(title).font(.headline).accessibilityAddTraits(.isHeader)
             VStack(spacing: 0, content: rows)
                 .padding(.horizontal, 16)
@@ -136,25 +139,17 @@ struct AggregateLibraryConfigurationView: View {
         .modifier(LucentSettingsPageStyle())
         #endif
         }
-        .lucentPageTitle("配置聚合媒体库").lucentNavigationTitleStyle()
-        .lucentSecondaryPage()
+        .modifier(ConfigurationPageChrome(embedded: embedded))
         .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Menu {
-                    Button("重命名", systemImage: "pencil") {
-                        configNameDraft = libraryDisplayName
-                        renamingConfigLibrary = true
+            if !embedded {
+                ToolbarItem(placement: .primaryAction) {
+                    Menu {
+                        configurationActions()
+                    } label: {
+                        Label("更多", systemImage: "ellipsis").labelStyle(.iconOnly)
                     }
-                    Button("添加存储", systemImage: "externaldrive.badge.plus") {
-                        addStorage()
-                    }
-                    Button("导入文件源", systemImage: "folder.badge.plus") {
-                        showLibraryStorageManager = true
-                    }
-                } label: {
-                    Label("更多", systemImage: "ellipsis").labelStyle(.iconOnly)
+                    .menuIndicator(.hidden)
                 }
-                .menuIndicator(.hidden)
             }
         }
         .alert("修改媒体库名称", isPresented: $renamingConfigLibrary) {
@@ -222,6 +217,19 @@ struct AggregateLibraryConfigurationView: View {
         } message: { Text("保留存储连接、原始文件、观看记录和已下载内容。") }
     }
 
+    @ViewBuilder private func configurationActions() -> some View {
+        Button("重命名", systemImage: "pencil") {
+            configNameDraft = libraryDisplayName
+            renamingConfigLibrary = true
+        }
+        Button("添加存储", systemImage: "externaldrive.badge.plus") {
+            addStorage()
+        }
+        Button("导入文件源", systemImage: "folder.badge.plus") {
+            showLibraryStorageManager = true
+        }
+    }
+
     private var libraryConfigInfoCard: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 14) {
@@ -232,17 +240,47 @@ struct AggregateLibraryConfigurationView: View {
                         .font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
+                #if os(macOS)
+                MacSourceActionPopover(showsButton: dashboardHovered) { dismiss in
+                    Button("重命名", systemImage: "pencil") {
+                        dismiss()
+                        configNameDraft = libraryDisplayName
+                        renamingConfigLibrary = true
+                    }
+                    Button("刷新媒体库", systemImage: "arrow.clockwise") {
+                        dismiss()
+                        refreshConfigLibrary()
+                    }
+                    .disabled(libraryConfigScanning)
+                    Button("重试待匹配", systemImage: "arrow.triangle.2.circlepath") {
+                        dismiss()
+                        library.retryLocalLibraryProcessing()
+                    }
+                }
+                #endif
             }
             if libraryConfigScanning { ProgressView("正在扫描文件源").font(.footnote) }
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(LucentUI.panel, in: RoundedRectangle(cornerRadius: LucentUI.sectionRadius))
+        .background {
+            let shape = RoundedRectangle(cornerRadius: LucentUI.sectionRadius)
+            #if os(macOS)
+            shape.fill(Color(nsColor: .textBackgroundColor))
+                .shadow(color: .black.opacity(0.10), radius: 7, y: 2)
+            #else
+            shape.fill(LucentUI.panel)
+            #endif
+        }
+        #if os(macOS)
+        .onHover { dashboardHovered = $0 }
+        #else
         .contextMenu {
             Button("刷新媒体库", systemImage: "arrow.clockwise") { refreshConfigLibrary() }
                 .disabled(libraryConfigScanning)
             Button("重试待匹配", systemImage: "arrow.triangle.2.circlepath") { library.retryLocalLibraryProcessing() }
         }
+        #endif
     }
 
     private func configEmptyHint(_ text: String, icon: String) -> some View {
@@ -315,3 +353,70 @@ struct AggregateLibraryConfigurationView: View {
         }
     }
 }
+
+private struct ConfigurationPageChrome: ViewModifier {
+    let embedded: Bool
+
+    func body(content: Content) -> some View {
+        if embedded {
+            content
+        } else {
+            content.lucentPageTitle("配置聚合媒体库")
+                .lucentNavigationTitleStyle()
+                .lucentSecondaryPage()
+        }
+    }
+}
+
+#if os(macOS)
+enum MacSourceLayout {
+    static let pageInset: CGFloat = 24
+    static let sectionSpacing: CGFloat = 10
+}
+
+struct MacSourceActionPopover<Actions: View>: View {
+    let showsButton: Bool
+    @ViewBuilder let actions: (@escaping () -> Void) -> Actions
+    @State private var isPresented = false
+
+    init(showsButton: Bool, @ViewBuilder actions: @escaping (@escaping () -> Void) -> Actions) {
+        self.showsButton = showsButton
+        self.actions = actions
+    }
+
+    var body: some View {
+        LucentToolbarButton(symbol: "ellipsis", label: "媒体库操作") { isPresented.toggle() }
+            .opacity(showsButton || isPresented ? 1 : 0)
+            .allowsHitTesting(showsButton || isPresented)
+            .accessibilityHidden(!showsButton && !isPresented)
+            .popover(isPresented: $isPresented, arrowEdge: .top) {
+                VStack(alignment: .leading, spacing: 8) {
+                    actions { isPresented = false }
+                }
+                .labelStyle(.titleAndIcon)
+                .buttonStyle(.plain)
+                .foregroundStyle(.primary)
+                .padding(14)
+            }
+    }
+}
+
+struct MacSourceEmptyRow: View {
+    let title: LocalizedStringKey
+
+    init(_ title: LocalizedStringKey) { self.title = title }
+
+    var body: some View {
+        Text(title)
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity, minHeight: 116)
+            .background(LucentUI.panel, in: RoundedRectangle(cornerRadius: LucentUI.sectionRadius))
+            .overlay {
+                RoundedRectangle(cornerRadius: LucentUI.sectionRadius)
+                    .strokeBorder(.separator, lineWidth: 1)
+            }
+    }
+}
+#endif

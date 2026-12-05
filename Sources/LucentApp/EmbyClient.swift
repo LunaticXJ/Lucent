@@ -630,6 +630,30 @@ enum ServerDetailClient {
         return request
     }
 
+    #if os(macOS)
+    static func similar(baseAddress: String, userID: String, itemID: String, token: String) async throws -> [JellyfinItem] {
+        struct Result: Decodable {
+            let items: [JellyfinItem]
+            enum CodingKeys: String, CodingKey { case items = "Items" }
+        }
+        guard let base = URL(string: baseAddress),
+              var components = URLComponents(url: base.appendingPathComponent("Items")
+                .appendingPathComponent(itemID).appendingPathComponent("Similar"), resolvingAgainstBaseURL: false)
+        else { throw EmbyError.invalidResponse }
+        components.queryItems = [
+            URLQueryItem(name: "UserId", value: userID),
+            URLQueryItem(name: "Limit", value: "16")
+        ]
+        guard let url = components.url else { throw EmbyError.invalidResponse }
+        var request = URLRequest(url: url)
+        request.setValue(token, forHTTPHeaderField: "X-Emby-Token")
+        request.timeoutInterval = 12
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw EmbyError.requestFailed }
+        return try JSONDecoder().decode(Result.self, from: data).items
+    }
+    #endif
+
     static func item(baseAddress: String, userID: String, itemID: String,
                      token: String, fields: String = "People,Genres,Overview,MediaSources,ProviderIds") async throws -> JellyfinItem {
         guard let base = URL(string: baseAddress) else { throw EmbyError.invalidResponse }

@@ -70,7 +70,7 @@ struct NativeAppShell<Home: View, Sources: View, Search: View, Settings: View>: 
     let searchModel: NativeSearchModel
     let refreshCatalog: (NativeCatalog) -> Void
     #if os(macOS)
-    @State private var showsPreferences = false
+    @Environment(\.openSettings) private var openSettings
     #endif
     #if os(tvOS)
     @EnvironmentObject private var library: LibraryStore
@@ -93,24 +93,17 @@ struct NativeAppShell<Home: View, Sources: View, Search: View, Settings: View>: 
     var body: some View {
         #if os(macOS)
         NavigationSplitView {
-            List([NativeAppPage.home, .sources], selection: Binding<NativeAppPage?>(
-                get: { page == .home || page == .sources ? page : nil },
+            List(selection: Binding<NativeAppPage?>(
+                get: { page == .settings ? nil : page },
                 set: { if let destination = $0 { page = destination } }
-            )) { value in
-                Label(LocalizedStringKey(value.title), systemImage: value.symbol).tag(value)
+            )) {
+                ForEach([NativeAppPage.home, .sources, .search], id: \.self) { value in
+                    Label(LocalizedStringKey(value.title), systemImage: value.symbol).tag(value)
+                }
+                Button("设置", systemImage: "gearshape") { openSettings() }
+                    .buttonStyle(.plain)
             }
-            .safeAreaInset(edge: .top, spacing: 0) {
-                MacSidebarSearchField(model: searchModel) { page = .search }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-            }
-            .safeAreaInset(edge: .bottom) {
-                Button { showsPreferences = true } label: {
-                    Label("设置", systemImage: "gearshape")
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
-                }.buttonStyle(.plain).padding(14)
-            }
+            .listStyle(.sidebar)
             .lucentPageTitle("Lucent").navigationSplitViewColumnWidth(min: 180, ideal: 220)
         } detail: {
             switch page {
@@ -123,10 +116,9 @@ struct NativeAppShell<Home: View, Sources: View, Search: View, Settings: View>: 
         .onChange(of: page) { previous, current in
             if current == .settings {
                 page = previous == .settings ? .home : previous
-                showsPreferences = true
+                openSettings()
             }
         }
-        .sheet(isPresented: $showsPreferences) { settings() }
         #else
         TabView(selection: $page) {
             NavigationStack {
@@ -877,6 +869,7 @@ struct NativeMediaCard: View {
     var showsProgress = true
     var isContinuing = false
     var captionSpacing: CGFloat = 9
+    var homeCard = false
 
     private var continuingItem: MediaCard? {
         if let remote = entry.remote { return MediaCard(server: remote) }
@@ -908,17 +901,17 @@ struct NativeMediaCard: View {
                                 cacheKey: artworkKey, maximumPixels: landscape ? 1280 : 750,
                                 fitsImage: embyContinuingMovie && wideArtwork == nil)
                 .aspectRatio(landscape ? 16.0 / 9 : 2.0 / 3, contentMode: .fit)
-                .frame(width: isContinuing ? NativeLayout.landscapeWidth : nil,
-                       height: isContinuing ? NativeLayout.landscapeWidth * 9 / 16 : nil)
+                .frame(width: isContinuing && !homeCard ? NativeLayout.landscapeWidth : nil,
+                       height: isContinuing && !homeCard ? NativeLayout.landscapeWidth * 9 / 16 : nil)
                 .overlay(alignment: .bottomTrailing) {
                     if !isContinuing, let rating = entry.rating {
                         LucentRatingBadge(rating: rating).padding(.trailing, 4).padding(.bottom, landscape ? 44 : 4)
                     }
                 }
                 .overlay(alignment: .bottom) {
-                    if landscape && showsProgress { LucentPlaybackProgressOverlay(position: entry.position, duration: entry.duration, progress: entry.progress) }
+                    if landscape && showsProgress { LucentPlaybackProgressOverlay(position: entry.position, duration: entry.duration, progress: entry.progress, compact: homeCard) }
                 }
-                .clipShape(RoundedRectangle(cornerRadius: LucentUI.cardRadius))
+                .clipShape(RoundedRectangle(cornerRadius: homeCard ? 14 : LucentUI.cardRadius))
                 #if os(tvOS)
                 .hoverEffect(.highlight)
                 #endif
@@ -1304,6 +1297,8 @@ struct NativeHomeView: View {
     @State private var heroArtwork: TMDBService.DetailArtwork?
     #if os(macOS)
     @Environment(\.colorScheme) private var macColorScheme
+    @State private var macViewportHeight: CGFloat = 740
+    @State private var macTitleScheme: ColorScheme?
     @State private var macHeroColors: (dark: Color, light: Color)?
     private var macHomeBackground: Color {
         guard !heroes.isEmpty, let macHeroColors else { return LucentUI.page }
@@ -1334,8 +1329,6 @@ struct NativeHomeView: View {
     #endif
     private var currentHeroIndex: Int { min(max(0, heroIndex), max(0, heroes.count - 1)) }
     #if os(macOS)
-    let configureLibrary: () -> Void
-    let addServer: () -> Void
     private var aggregateHomeEmpty: Bool {
         library.fileSources.isEmpty || library.localLibraryItems.allSatisfy { $0.missingSince != nil }
     }
@@ -1397,10 +1390,10 @@ struct NativeHomeView: View {
     #endif
     private static let homeShelfLimit = 24
     private var visibleShelves: [NativeShelf] {
-        #if os(tvOS)
-        shelves.filter { $0.id != "latest" }
+        #if os(macOS)
+        return shelves.filter { $0.id == "libraries" } + shelves.filter { $0.id != "libraries" && $0.id != "latest" }
         #else
-        shelves
+        return shelves.filter { $0.id != "latest" }
         #endif
     }
     private var heroes: [NativeMediaEntry] {
@@ -1420,9 +1413,6 @@ struct NativeHomeView: View {
                 #endif
                 homeSections
             }
-            #if os(macOS)
-            .padding(.horizontal, contentInset)
-            #endif
             .padding(.bottom, contentInset)
         }
         #if os(tvOS)
@@ -1442,8 +1432,14 @@ struct NativeHomeView: View {
         }
         .ignoresSafeArea(edges: [.leading, .trailing])
         #else
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+            macViewportHeight = height
+        }
+        .scrollIndicators(.hidden)
+        .ignoresSafeArea(.container, edges: heroes.isEmpty ? [] : .top)
         .background(macHomeBackground)
-        .lucentPageTitle(catalog.name)
+        .toolbarBackgroundVisibility(heroes.isEmpty ? .automatic : .hidden, for: .windowToolbar)
+        .navigationTitle(heroes.isEmpty ? catalog.name : "")
         #endif
         #if os(macOS)
         .toolbar { macHomeToolbar }
@@ -1451,7 +1447,27 @@ struct NativeHomeView: View {
     }
 
     #if os(macOS)
+    private var macHomeTitle: some View {
+        Text(catalog.name)
+            .font(.headline)
+            .foregroundStyle((macTitleScheme ?? macColorScheme) == .dark ? Color.white : Color.black)
+            .padding(.leading, 8)
+            .accessibilityAddTraits(.isHeader)
+    }
+
     @ToolbarContentBuilder private var macHomeToolbar: some ToolbarContent {
+        if !heroes.isEmpty {
+            if #available(macOS 26, *) {
+                ToolbarItem(placement: .navigation) {
+                    macHomeTitle
+                }
+                .sharedBackgroundVisibility(.hidden)
+            } else {
+                ToolbarItem(placement: .navigation) {
+                    macHomeTitle
+                }
+            }
+        }
         if catalogs.count > 1 || !aggregateHomeEmpty {
             ToolbarItem(placement: .primaryAction) {
                 NavigationLink { LucentFavoritesView().environmentObject(library) } label: {
@@ -1467,19 +1483,20 @@ struct NativeHomeView: View {
                             Label {
                                 Text(value.name)
                             } icon: {
-                                if value.id == catalog.id {
-                                    Image(systemName: "checkmark")
-                                } else if let asset = value.asset, let icon = NativeServerKind.macMenuIcon(asset: asset) {
+                                if let asset = value.asset, let icon = NativeServerKind.macMenuIcon(asset: asset) {
                                     Image(nsImage: icon)
                                 } else {
                                     Image(systemName: LucentUI.aggregateLibrarySymbol)
                                 }
                             }
+                            .labelStyle(.titleAndIcon)
                         }
+                        .accessibilityAddTraits(value.id == catalog.id ? .isSelected : [])
                     }
                     if catalog.id != "library" {
                         Divider()
                         Button("刷新首页", systemImage: "arrow.clockwise") { refresh() }
+                            .labelStyle(.titleAndIcon)
                     }
                 } label: {
                     if let asset = catalog.asset, let icon = NativeServerKind.macMenuIcon(asset: asset) {
@@ -1496,7 +1513,19 @@ struct NativeHomeView: View {
         Group {
             #if os(macOS)
             if catalog.id == "library" && aggregateHomeEmpty {
-                EmptyAggregateHome(configure: configureLibrary, addServer: addServer)
+                VStack(spacing: 16) {
+                    Text("暂无内容").font(.title3.weight(.semibold))
+                    Button(action: showSources) {
+                        HStack(spacing: 6) {
+                            Text("前往添加片源")
+                            Image(systemName: "chevron.right").imageScale(.small)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(LucentUI.page)
                     .lucentPageTitle("首页")
                     .toolbar { macHomeToolbar }
             } else {
@@ -1597,7 +1626,6 @@ struct NativeHomeView: View {
             }
             #else
             localMediaShortcut
-            if model.loading { LucentLoadingView(title: "正在读取内容").frame(maxWidth: .infinity).padding(50) }
             #endif
             if let error = model.error { LucentStateView(title: "读取失败", symbol: "wifi.exclamationmark", message: error, actionTitle: "重试") { refresh() } }
             if !showsHomeLoading && model.error == nil && shelves.isEmpty {
@@ -1607,10 +1635,14 @@ struct NativeHomeView: View {
                     showSources()
                 }.frame(maxWidth: .infinity, minHeight: 400)
             }
+            #if os(macOS)
+            ForEach(visibleShelves.filter { !$0.entries.isEmpty || model.shelfErrors[$0.id] != nil }) { shelf in
+                macShelf(shelf)
+            }
+            #else
             ForEach(visibleShelves) { shelf in
                 VStack(alignment: .leading, spacing: 16) {
                     HStack {
-                        #if os(tvOS)
                         Button { allShelf = shelf } label: {
                             Text(LocalizedStringKey(shelf.title))
                                 .font(LucentUI.detailSectionTitleFont)
@@ -1619,24 +1651,13 @@ struct NativeHomeView: View {
                         }
                         .buttonStyle(.plain)
                         Spacer(minLength: 0)
-                        #else
-                        Text(LocalizedStringKey(shelf.title)).font(.title2.bold())
-                        Spacer()
-                        Button("查看全部") { allShelf = shelf }
-                        #endif
                     }
-                    #if os(tvOS)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .focusSection()
-                    #endif
                     if let message = model.shelfErrors[shelf.id] {
                         LucentStateView(title: "读取失败", message: message, actionTitle: "重试") { refresh() }
                     } else if shelf.entries.isEmpty && model.loading {
-                        #if os(tvOS)
                         shelfSkeleton(landscape: shelf.landscape)
-                        #else
-                        ProgressView().frame(maxWidth: .infinity).padding(30)
-                        #endif
                     }
                     if !shelf.entries.isEmpty {
                         ScrollView(.horizontal) {
@@ -1650,26 +1671,60 @@ struct NativeHomeView: View {
                                 }
                             }
                             .padding(.vertical, 20)
-                            #if os(macOS)
-                            .padding(.horizontal, 20)
-                            #endif
                         }
-                        #if os(tvOS)
                         .contentMargins(.horizontal, 0, for: .scrollContent)
-                        #endif
                         .scrollClipDisabled()
                         .focusSection()
                     }
                 }
             }
-            #if os(tvOS)
             localMediaShortcut
             #endif
         }
-        #if os(tvOS)
         .padding(.horizontal, contentInset)
-        #endif
     }
+
+    #if os(macOS)
+    private func macShelf(_ shelf: NativeShelf) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(LocalizedStringKey(shelf.title))
+                    .font(.title3.weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                if !shelf.entries.isEmpty {
+                    Button {
+                        allShelf = shelf
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text("查看全部")
+                            Image(systemName: "chevron.right").imageScale(.small)
+                        }
+                        .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("查看全部")
+                }
+            }
+            if let message = model.shelfErrors[shelf.id] {
+                LucentStateView(title: "读取失败", message: message, actionTitle: "重试") { refresh() }
+            }
+            if !shelf.entries.isEmpty {
+                ScrollView(.horizontal) {
+                    LazyHStack(alignment: .top, spacing: homeCardSpacing) {
+                        ForEach(shelf.entries.prefix(Self.homeShelfLimit)) { entry in
+                            Button { selected = entry.destination(in: library) } label: {
+                                homeShelfCard(entry, shelf: shelf)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .scrollIndicators(.hidden)
+            }
+        }
+    }
+    #endif
 
     #if os(tvOS)
     private var homeCaptionSpacing: CGFloat { 30 }
@@ -1683,20 +1738,34 @@ struct NativeHomeView: View {
             .frame(width: cardWidth(shelf.landscape))
         #else
         let isContinuing = shelf.id == "continue" || shelf.id == LocalCatalogCollection.continueWatching.rawValue
-        return NativeMediaCard(entry: entry, landscape: shelf.landscape, showsProgress: isContinuing, isContinuing: isContinuing)
-            .frame(width: cardWidth(shelf.landscape))
+        return NativeMediaCard(entry: entry, landscape: shelf.landscape, showsProgress: isContinuing, isContinuing: isContinuing,
+                               captionSpacing: 6, homeCard: true)
+            .frame(width: shelf.id == "libraries" ? 232 : cardWidth(shelf.landscape))
         #endif
     }
 
     @ViewBuilder private var localMediaShortcut: some View {
         if catalog.id == "library", !library.localLibraryItems.isEmpty {
-            NavigationLink { LocalCatalogCollectionView(collection: .mediaLibraries, detailPresented: .constant(false)) } label: {
-                #if os(tvOS)
-                Label("我的媒体", systemImage: "square.grid.2x2").font(.title3.weight(.semibold))
-                #else
-                Label("我的媒体", systemImage: "square.grid.2x2").font(.title2.bold())
-                #endif
+            #if os(macOS)
+            HStack {
+                Text("我的媒体").font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                Spacer()
+                NavigationLink {
+                    LocalCatalogCollectionView(collection: .mediaLibraries, detailPresented: .constant(false))
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("查看全部")
+                        Image(systemName: "chevron.right").imageScale(.small)
+                    }
+                    .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
             }
+            #else
+            NavigationLink { LocalCatalogCollectionView(collection: .mediaLibraries, detailPresented: .constant(false)) } label: {
+                Label("我的媒体", systemImage: "square.grid.2x2").font(.title3.weight(.semibold))
+            }
+            #endif
         }
     }
 
@@ -1704,7 +1773,7 @@ struct NativeHomeView: View {
         #if os(tvOS)
         44
         #else
-        22
+        14
         #endif
     }
 
@@ -1712,21 +1781,23 @@ struct NativeHomeView: View {
         #if os(tvOS)
         60
         #else
-        28
+        16
         #endif
     }
     private func cardWidth(_ landscape: Bool) -> CGFloat {
         #if os(tvOS)
         landscape ? 370 : 230
         #else
-        landscape ? 280 : 160
+        landscape ? 260 : 136
         #endif
     }
     private var hero: some View {
         #if os(macOS)
         MacHomeHero(index: $heroIndex, entries: heroes, model: model,
-            open: { selected = $0.destination(in: library) }, theme: { id, colors in
+            height: max(360, macViewportHeight * 0.84), background: macHomeBackground,
+            open: { selected = $0.destination(in: library) }, theme: { id, colors, scheme in
                 guard heroes.indices.contains(currentHeroIndex), heroes[currentHeroIndex].id == id else { return }
+                macTitleScheme = scheme
                 withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.6)) { macHeroColors = colors }
             })
         #else
@@ -1921,6 +1992,27 @@ struct NativeShelfGrid: View {
     let shelf: NativeShelf
     @State private var selected: NativeEntryRoute?
     var body: some View {
+        #if os(macOS)
+        ScrollView {
+            LazyVGrid(columns: MacLibraryGrid.columns(landscape: shelf.landscape),
+                      alignment: .leading, spacing: 22) {
+                ForEach(shelf.entries) { entry in
+                    Button { selected = entry.destination(in: library) } label: {
+                        NativeMediaCard(entry: entry, landscape: shelf.landscape,
+                                        showsProgress: shelf.id == "continue",
+                                        isContinuing: shelf.id == "continue",
+                                        captionSpacing: 6, homeCard: true)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(MacLibraryGrid.inset)
+        }
+        .scrollIndicators(.hidden)
+        .lucentPageTitle(shelf.title)
+        .background(LucentUI.page)
+        .navigationDestination(item: $selected) { NativeEntryPage(route: $0).environmentObject(library) }
+        #else
         ScrollView {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: shelf.landscape ? NativeLayout.landscapeWidth : NativeLayout.gridMinimum,
                                             maximum: shelf.landscape ? NativeLayout.landscapeWidth + 60 : NativeLayout.gridMaximum), spacing: NativeLayout.gridSpacing)], spacing: 28) {
@@ -1930,6 +2022,7 @@ struct NativeShelfGrid: View {
             }.padding(NativeLayout.pageInset)
         }.lucentPageTitle(shelf.title).background(LucentUI.page)
             .navigationDestination(item: $selected) { NativeEntryPage(route: $0).environmentObject(library) }
+        #endif
     }
 }
 #endif

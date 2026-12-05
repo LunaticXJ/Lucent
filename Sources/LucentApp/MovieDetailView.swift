@@ -88,12 +88,15 @@ struct MovieDetailView: View {
                     #if os(tvOS)
                     let sectionSpacing: CGFloat = 60
                     let contentTopInset: CGFloat = 28
+                    #elseif os(macOS)
+                    let sectionSpacing: CGFloat = 26
+                    let contentTopInset: CGFloat = 12
                     #else
                     let sectionSpacing: CGFloat = 26
                     let contentTopInset: CGFloat = 14
                     #endif
                     VStack(alignment: .leading, spacing: sectionSpacing) {
-                        #if !os(tvOS)
+                        #if os(iOS)
                         if let summary = detail?.overview ?? item.metadata?.summary ?? item.serverSummary,
                            !summary.isEmpty {
                             Button { overviewExpanded = true } label: {
@@ -125,13 +128,19 @@ struct MovieDetailView: View {
                             DetailMediaSkeleton()
                         } else {
                             castSection
+                            #if os(macOS)
+                            if let server {
+                                MacSimilarMediaSection(item: item, itemID: server.itemID,
+                                                       base: server.base, user: server.user, token: server.token)
+                            }
+                            #endif
                             mediaSection
                         }
                         if let loadError {
                             Text(loadError).font(.caption).foregroundStyle(detailInk.opacity(0.65))
                         }
                     }
-                    #if os(tvOS)
+                    #if os(tvOS) || os(macOS)
                     .padding(.horizontal, LucentUI.detailPageInset)
                     #else
                     .padding(.horizontal, 22)
@@ -162,10 +171,8 @@ struct MovieDetailView: View {
         .toolbar(.hidden, for: .tabBar)
         .toolbar(.hidden, for: .navigationBar)
         #else
-        .overlay(alignment: .top) {
-            topControls
-                .padding(.top, 8)
-        }
+        .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+        .toolbar { ToolbarItem(placement: .primaryAction) { navigationActions } }
         #endif
         .onReceive(library.$items) { values in
             if server == nil, let current = values.first(where: { $0.id == item.id }) { detail = current.localDetailItem() }
@@ -229,20 +236,27 @@ struct MovieDetailView: View {
     private var detailHeroFraction: CGFloat {
         #if os(tvOS)
         0.94
+        #elseif os(macOS)
+        0.87
         #else
         0.76
         #endif
     }
 
     private func hero(width: CGFloat, height: CGFloat, pull: CGFloat) -> some View {
-        ZStack(alignment: .bottom) {
+        #if os(macOS)
+        let preferredPoster: URL? = server == nil && item.metadata?.backdropPath == nil ? artwork?.posterURL : nil
+        #else
+        let preferredPoster = artwork?.posterURL
+        #endif
+        return ZStack(alignment: .bottom) {
             ZStack {
                 Group {
                     if artworkResolved {
                         SeriesArtwork(baseAddress: server?.base, token: server?.token,
-                                      itemID: server?.itemID, backdrop: artwork?.posterURL == nil,
+                                      itemID: server?.itemID, backdrop: preferredPoster == nil,
                                       fallback: item.metadata?.backdropPath.flatMap { URL(string: "https://image.tmdb.org/t/p/original\($0)") },
-                                      preferredURL: artwork?.posterURL,
+                                      preferredURL: preferredPoster,
                                       maximumWidth: min(4096, Int((max(width, (height - pull) * 16 / 9) * posterDisplayScale).rounded(.up))), fallbackToBackdrop: true,
                                       targetPixelSize: CGSize(width: (width * posterDisplayScale).rounded(), height: ((height - pull) * posterDisplayScale).rounded()),
                                       onImage: updatePosterColors)
@@ -269,6 +283,14 @@ struct MovieDetailView: View {
                 ], startPoint: .top, endPoint: .bottom)
             }
             .mask { TVDetailArtworkFade() }
+            #elseif os(macOS)
+            .overlay {
+                LinearGradient(stops: [
+                    .init(color: .clear, location: 0.50),
+                    .init(color: background.opacity(0.92), location: 0.92),
+                    .init(color: background, location: 1)
+                ], startPoint: .top, endPoint: .bottom)
+            }
             #else
             .mask { HeroArtworkFade() }
             #endif
@@ -305,6 +327,31 @@ struct MovieDetailView: View {
                         .frame(width: 480)
                         .lucentDetailFocusRow()
                     }
+                }
+            }
+            #elseif os(macOS)
+            MacMediaDetailHero(summary: detail?.overview ?? item.metadata?.summary ?? item.serverSummary ?? "",
+                               information: [displayDate, technicalSummary.isEmpty ? nil : technicalSummary].compactMap { $0 }.joined(separator: " · "),
+                               genres: detail?.genres ?? item.metadata?.genres ?? [],
+                               rating: detail?.communityRating ?? item.metadata?.rating, ink: detailInk,
+                               showSynopsis: { overviewExpanded = true }) {
+                DetailTitleArtwork(url: artwork?.logoURL, title: artwork?.localizedTitle ?? detail?.name ?? item.title,
+                                   fallbackRequest: server.flatMap { ServerDetailClient.logoRequest(baseAddress: $0.base, token: $0.token, itemID: $0.itemID) },
+                                   maximumWidth: LucentUI.detailTitleWidth, maximumHeight: LucentUI.detailTitleHeight, foreground: detailInk)
+            } actions: {
+                VStack(spacing: 8) {
+                    HStack(spacing: 10) {
+                        Button(item.watched ? "标记为未观看" : "标记为已看完", systemImage: item.watched ? "checkmark.circle.fill" : "checkmark.circle") {
+                            if item.watched { library.markUnwatched(id: item.id) }
+                            else { library.markWatched(id: item.id) }
+                        }
+                        Button(item.isFavorite ? "取消收藏" : "收藏", systemImage: item.isFavorite ? "heart.fill" : "heart") {
+                            library.toggleFavorite(id: item.id)
+                        }
+                    }
+                    .labelStyle(.iconOnly)
+                    .lucentNativeGlassButton()
+                    LucentPlayButton(resumeTime: isInProgress ? clock(progressSeconds) : nil) { play() }
                 }
             }
             #else

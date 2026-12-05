@@ -80,6 +80,106 @@ struct NativeSourcesView: View {
     @AppStorage("lucent.library.displayName") private var libraryDisplayName = ""
     #if os(macOS)
     @State private var libraryStorageManager = false
+    @State private var desktopTab: DesktopTab = .library
+
+    private enum DesktopTab {
+        case library, servers
+    }
+
+    private var desktopSources: some View {
+        Group {
+            if library.activeProfile?.isChild == true {
+                LucentStateView(title: "当前资料不能管理片源", symbol: "lock", message: "请切换至成人资料。")
+            } else if desktopTab == .library {
+                AggregateLibraryConfigurationView(showLibraryStorageManager: $libraryStorageManager,
+                    addStorage: { addingStorage = true }, libraryDisplayName: $libraryDisplayName,
+                    editStorage: { id in
+                        guard let storage = library.libraryStorages.first(where: { $0.id == id }) else { return }
+                        if storage.kind == .cloud { editCloud(id) } else { selectedStorage = storage }
+                    }, embedded: true)
+            } else {
+                let servers = NativeCatalog.all(in: library).filter { $0.id != "library" }
+                if servers.isEmpty {
+                    LucentStateView(title: "尚未连接影视服务器", symbol: "server.rack")
+                        .padding(MacSourceLayout.pageInset)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ScrollView {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 168, maximum: 188), spacing: 14)],
+                                  alignment: .leading, spacing: 14) {
+                            ForEach(servers) { server in serverEntry(server) }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(MacSourceLayout.pageInset)
+                    }
+                    .scrollIndicators(.hidden)
+                }
+            }
+        }
+        .background(LucentUI.page)
+        .toolbar {
+            if library.activeProfile?.isChild != true {
+                ToolbarItem(placement: .principal) {
+                    Picker("片源", selection: $desktopTab) {
+                        Text("聚合媒体库").tag(DesktopTab.library)
+                        Text("影视服务器").tag(DesktopTab.servers)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
+                }
+                if desktopTab == .servers {
+                    ToolbarItem(placement: .primaryAction) {
+                        Menu {
+                            ForEach(NativeServerKind.allCases) { kind in
+                                Button {
+                                    editor = .init(id: UUID(), kind: kind)
+                                } label: {
+                                    Label {
+                                        Text(LocalizedStringKey(kind.title))
+                                    } icon: {
+                                        if let icon = kind.macMenuIcon {
+                                            Image(nsImage: icon)
+                                        } else {
+                                            Image(systemName: "server.rack")
+                                        }
+                                    }
+                                    .labelStyle(.titleAndIcon)
+                                }
+                            }
+                        } label: {
+                            Label("添加影视服务器", systemImage: "plus").labelStyle(.iconOnly)
+                        }
+                    }
+                } else {
+                    ToolbarItem(placement: .primaryAction) {
+                        Menu {
+                            Section("添加存储") {
+                                storageChoices(select: dispatchStorage)
+                                    .labelStyle(.titleAndIcon)
+                            }
+                            Section {
+                                Button("导入文件源", systemImage: "folder.badge.plus") {
+                                    libraryStorageManager = true
+                                }
+                                .labelStyle(.titleAndIcon)
+                            }
+                        } label: {
+                            Label("添加", systemImage: "plus").labelStyle(.iconOnly)
+                        }
+                    }
+                }
+            }
+        }
+        .onChange(of: configuringLibrary, initial: true) { _, requested in
+            guard requested else { return }
+            desktopTab = .library
+            configuringLibrary = false
+        }
+        .onChange(of: chooseServer, initial: true) { _, requested in
+            if requested { desktopTab = .servers }
+        }
+    }
     #endif
     #if os(tvOS)
     @State private var choosingServerKind = false
@@ -97,19 +197,12 @@ struct NativeSourcesView: View {
     let addDLNA: () -> Void
     let addFolder: () -> Void
     let editCloud: (UUID) -> Void
-    private var serverColumns: [GridItem] {
-        #if os(tvOS)
-        [GridItem(.adaptive(minimum: 460, maximum: 560), spacing: 36)]
-        #else
-        [GridItem(.adaptive(minimum: 280, maximum: 480), spacing: 22)]
-        #endif
-    }
+    #if os(tvOS)
     private var sourceOverview: some View {
         VStack(alignment: .leading, spacing: 24) {
             if library.activeProfile?.isChild == true {
                 LucentStateView(title: "当前资料不能管理片源", symbol: "lock", message: "请切换至成人资料。")
             } else {
-                #if os(tvOS)
                 televisionAddSource
                 VStack(alignment: .leading, spacing: 16) {
                     TVSourceSectionTitle(title: "聚合媒体库")
@@ -117,48 +210,26 @@ struct NativeSourcesView: View {
                 }
                 TVSourceSectionTitle(title: "影视服务器")
                 serverGrid
-                #else
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("聚合媒体库").font(.headline).accessibilityAddTraits(.isHeader)
-                    Button { configuringLibrary = true } label: {
-                        HStack(spacing: 16) {
-                            Image(systemName: LucentUI.aggregateLibrarySymbol).font(.title).frame(width: 52)
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text(libraryDisplayName.isEmpty ? "我的媒体库" : libraryDisplayName).font(.headline)
-                                Text("电影 \(library.localCatalogCards.filter { $0.identity?.seriesName == nil }.count) · 剧集 \(library.localCatalogCards.filter { $0.identity?.seriesName != nil }.count)")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Image(systemName: "chevron.right").foregroundStyle(.secondary)
-                        }.padding(20).frame(maxWidth: .infinity, alignment: .leading)
-                    }.buttonStyle(.bordered)
-                }
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("影视服务器").font(.headline).accessibilityAddTraits(.isHeader)
-                    serverGrid
-                }
-                #endif
             }
         }
     }
 
+    #endif
+
     var body: some View {
-        sourceOverview
+        Group {
+            #if os(macOS)
+            desktopSources
+            #else
+            sourceOverview
+            #endif
+        }
         #if os(tvOS)
         .navigationDestination(isPresented: $configuringLibrary) {
             televisionLibraryConfiguration
         }
         #endif
         #if os(macOS)
-        .navigationDestination(isPresented: $configuringLibrary) {
-            AggregateLibraryConfigurationView(showLibraryStorageManager: $libraryStorageManager,
-                addStorage: { addingStorage = true }, libraryDisplayName: $libraryDisplayName,
-                editStorage: { id in
-                    guard let storage = library.libraryStorages.first(where: { $0.id == id }) else { return }
-                    if storage.kind == .cloud { editCloud(id) } else { selectedStorage = storage }
-                })
-                .environmentObject(library)
-        }
         .sheet(isPresented: $chooseServer, onDismiss: {
             if let kind = pendingServerKind {
                 pendingServerKind = nil
@@ -183,32 +254,6 @@ struct NativeSourcesView: View {
                 }
                 Button("取消") { chooseServer = false }.keyboardShortcut(.cancelAction)
             }.padding(24).frame(width: 320)
-        }
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Menu {
-                    Section("聚合媒体库") {
-                        Button("添加存储", systemImage: "externaldrive.badge.plus") { addingStorage = true }
-                        Button("从存储导入目录", systemImage: "folder.badge.plus") {
-                            configuringLibrary = true
-                            libraryStorageManager = true
-                        }
-                    }
-                    Section("影视服务器") {
-                        ForEach(NativeServerKind.allCases) { value in
-                            Button { editor = .init(id: UUID(), kind: value) } label: {
-                                Label {
-                                    Text(LocalizedStringKey(value.title))
-                                } icon: {
-                                    if let icon = value.macMenuIcon { Image(nsImage: icon) }
-                                    else { Image(systemName: "server.rack") }
-                                }
-                            }
-                        }
-                    }
-                } label: { Label("添加", systemImage: "plus") }
-                .disabled(library.activeProfile?.isChild == true)
-            }
         }
         #endif
         #if os(tvOS)
@@ -289,63 +334,93 @@ struct NativeSourcesView: View {
         Button("DLNA", systemImage: "dot.radiowaves.left.and.right") { select(.dlna) }
     }
 
+    #if os(tvOS)
     private var serverGrid: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            LazyVGrid(columns: serverColumns, spacing: 32) {
-                ForEach(NativeCatalog.all(in: library).filter { $0.id != "library" }) { server in
-                    Button {
-                        guard let id = server.sourceID else { return }
-                        editor = .init(id: UUID(), kind: serverKind(server), existing: id)
-                    } label: {
-                        #if os(tvOS)
-                        televisionServerCard(server)
-                        #else
-                        VStack(alignment: .leading, spacing: 16) {
-                            HStack {
-                                Text(server.name).font(.headline).lineLimit(2)
-                                Spacer()
-                                if let asset = server.asset { Image(asset).resizable().scaledToFit().frame(width: 44, height: 44) }
-                            }
-                            if let id = server.sourceID, let count = counts[id] {
-                                HStack(spacing: 18) {
-                                    Label("\(count.movies)", systemImage: "film")
-                                    Label("\(count.series)", systemImage: "tv")
-                                }.font(.subheadline).lineLimit(1).foregroundStyle(.secondary)
-                            }
-                            Text(address(server)).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                            if let id = server.sourceID, let error = connectionErrors[id] {
-                                Text(error).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                            }
-                        }
-                        .padding(22).frame(maxWidth: .infinity, minHeight: 130, alignment: .leading)
-                        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 28))
-                        .contentShape(RoundedRectangle(cornerRadius: 28))
-                        #endif
-                    }
-                    .buttonStyle(.bordered)
-                    #if os(tvOS)
-                    .buttonBorderShape(.roundedRectangle)
-                    #endif
-                    .task(id: "\(server.id)|\(countsRevision)") { await loadCounts(server) }
-                    .contextMenu {
-                        Button("刷新连接与数量", systemImage: "arrow.clockwise") { Task { await loadCounts(server) } }
-                        Button("编辑", systemImage: "pencil") { if let id = server.sourceID { editor = .init(id: UUID(), kind: serverKind(server), existing: id) } }
-                        Button("移除", systemImage: "trash", role: .destructive) { removal = server }
-                    }
-                }
+        let servers = NativeCatalog.all(in: library).filter { $0.id != "library" }
+        return VStack(alignment: .leading, spacing: 20) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 460, maximum: 560), spacing: 36)], spacing: 32) {
+                ForEach(servers) { server in serverEntry(server) }
             }
-            if NativeCatalog.all(in: library).count == 1 {
-                #if os(macOS)
-                Label("尚未连接影视服务器", systemImage: "server.rack")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .padding(.vertical, 8)
-                #else
+            if servers.isEmpty {
                 LucentStateView(title: "尚未连接影视服务器", symbol: "server.rack")
-                #endif
             }
         }
     }
+    #endif
+
+    private func serverEntry(_ server: NativeCatalog) -> some View {
+        Button {
+            guard let id = server.sourceID else { return }
+            editor = .init(id: UUID(), kind: serverKind(server), existing: id)
+        } label: {
+            #if os(tvOS)
+            televisionServerCard(server)
+            #else
+            desktopServerCard(server)
+            #endif
+        }
+        #if os(tvOS)
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.roundedRectangle)
+        #else
+        .buttonStyle(.plain)
+        #endif
+        .task(id: "\(server.id)|\(countsRevision)") { await loadCounts(server) }
+        .contextMenu {
+            Button("刷新连接与数量", systemImage: "arrow.clockwise") { Task { await loadCounts(server) } }
+            Button("编辑", systemImage: "pencil") {
+                if let id = server.sourceID { editor = .init(id: UUID(), kind: serverKind(server), existing: id) }
+            }
+            Button("移除", systemImage: "trash", role: .destructive) { removal = server }
+        }
+    }
+
+    #if os(macOS)
+    private func desktopServerCard(_ server: NativeCatalog) -> some View {
+        let count = server.sourceID.flatMap { counts[$0] }
+        let error = server.sourceID.flatMap { connectionErrors[$0] }
+        let accent: Color = server.id.hasPrefix("emby:") ? .green :
+            server.id.hasPrefix("jellyfin:") ? .purple : .orange
+        let shape = RoundedRectangle(cornerRadius: 22)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .top, spacing: 6) {
+                Text(server.name).font(.headline).lineLimit(1)
+                if count != nil || error != nil {
+                    Circle().fill(count != nil ? Color.green : Color.orange)
+                        .frame(width: 6, height: 6)
+                        .padding(.top, 4)
+                        .accessibilityLabel(count != nil ? "已连接" : "连接异常")
+                }
+                Spacer(minLength: 2)
+                if let asset = server.asset {
+                    Image(asset).resizable().scaledToFit().frame(width: 32, height: 32)
+                }
+            }
+            Spacer(minLength: 6)
+            if let count {
+                HStack(spacing: 10) {
+                    Label("\(count.movies)", systemImage: "film")
+                    Label("\(count.series)", systemImage: "play.rectangle")
+                }
+                .font(.caption).foregroundStyle(.secondary)
+            }
+            Text(error ?? address(server))
+                .font(.caption).foregroundStyle(.secondary)
+                .lineLimit(1).truncationMode(.middle)
+        }
+        .padding(13)
+        .frame(maxWidth: .infinity, minHeight: 108, alignment: .leading)
+        .background {
+            shape.fill(LucentUI.panel)
+                .overlay {
+                    shape.fill(LinearGradient(colors: [.clear, accent.opacity(0.17)],
+                                              startPoint: .bottomLeading, endPoint: .topTrailing))
+                }
+        }
+        .contentShape(shape)
+        .help(error ?? address(server))
+    }
+    #endif
 
     #if os(tvOS)
     private func televisionServerCard(_ server: NativeCatalog) -> some View {

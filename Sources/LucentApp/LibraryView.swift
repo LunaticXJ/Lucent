@@ -339,6 +339,22 @@ struct LibraryView: View {
         }
         #endif
         #if os(macOS)
+        .fileImporter(isPresented: $showFolderImporter, allowedContentTypes: [.folder]) { result in
+            switch result {
+            case .success(let url): library.addFolder(url)
+            case .failure(let error): library.errorMessage = error.localizedDescription
+            }
+        }
+        .alert("无法完成操作", isPresented: Binding(
+            get: { library.errorMessage != nil },
+            set: { if !$0 { library.errorMessage = nil } }
+        )) {
+            Button("好") { library.errorMessage = nil }
+        } message: {
+            Text(library.errorMessage ?? "未知错误")
+        }
+        .sheet(isPresented: $showCloud) { cloudSheet }
+        .sheet(item: $editingCloud) { source in cloudTokenSheet(source) }
         .focusedSceneValue(\.lucentLibraryActions, MacLibraryActions(
             navigate: { nativePage = $0 },
             search: { nativePage = .search; nativeSearchModel.focusRequest = UUID() },
@@ -1408,7 +1424,13 @@ struct LibraryView: View {
     private var nativeSources: some View {
         NativeSourcesView(configuringLibrary: $configuringNativeLibrary, chooseServer: $choosingNativeServer, addCloud: { showCloud = true }, addDLNA: { showDLNA = true },
                           addFolder: { showFolderImporter = true },
-                          editCloud: { id in editingCloud = library.cloudSources.first { $0.id == id } })
+                          editCloud: { id in
+                              guard let source = library.cloudSources.first(where: { $0.id == id }) else { return }
+                              cloudToken = ""
+                              cloudClientID = source.oauthClientID ?? ""
+                              cloudRefreshToken = ""
+                              editingCloud = source
+                          })
             .environmentObject(library)
     }
 
@@ -1996,6 +2018,9 @@ struct LibraryView: View {
                     Menu {
                         Button("移除设备及其影片", role: .destructive) { library.removeDLNA(id: source.id) }
                     } label: { Image(systemName: "ellipsis") }
+                    #if os(macOS)
+                    .menuIndicator(.hidden)
+                    #endif
                 }
                 .padding(14)
                 .modifier(LucentGlass(shape: RoundedRectangle(cornerRadius: 16)))
@@ -2463,6 +2488,9 @@ struct LibraryView: View {
                         Image(systemName: "ellipsis")
                             .frame(width: 44, height: 44)
                     }
+                    #if os(macOS)
+                    .menuIndicator(.hidden)
+                    #endif
                     .accessibilityLabel("\(item.title)的更多操作")
                 }
                 .padding(14)
@@ -3216,6 +3244,9 @@ private struct MobileScannedSourceBrowserView: View {
                         .disabled(loading || library.isScanningFileSource(sourceID))
                     Toggle("名称升序", isOn: $ascending)
                 } label: { Image(systemName: "ellipsis") }
+                #if os(macOS)
+                .menuIndicator(.hidden)
+                #endif
                 .accessibilityLabel("目录选项")
             }
             if directory.isEmpty && !embedded {

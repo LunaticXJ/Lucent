@@ -32,6 +32,8 @@ struct MovieDetailView: View {
         guard let posterColors else { return LucentUI.page }
         return colorScheme == .dark ? posterColors.dark : posterColors.light
     }
+    #elseif os(macOS)
+    @State private var backgroundArtwork: LucentPlatformImage?
     #else
     @State private var posterLightColor = Color(red: 0.98, green: 0.95, blue: 0.96)
     private var background: Color { colorScheme == .dark ? Color(red: 0.27, green: 0.22, blue: 0.20) : posterLightColor }
@@ -41,11 +43,19 @@ struct MovieDetailView: View {
         #if os(tvOS)
         let colors = DetailPosterPalette.colors(from: image, darkFallback: .black)
         withAnimation(reducePosterMotion ? nil : .easeInOut(duration: 0.55)) { posterColors = colors }
+        #elseif os(macOS)
+        backgroundArtwork = image
         #else
         posterLightColor = DetailPosterPalette.lightColor(from: image)
         #endif
     }
-    private var detailInk: Color { colorScheme == .dark ? .white : .black }
+    private var detailInk: Color {
+        #if os(macOS)
+        .primary
+        #else
+        colorScheme == .dark ? .white : .black
+        #endif
+    }
 
     private var server: (base: String, user: String, token: String, itemID: String)? {
         serverConnection
@@ -102,7 +112,7 @@ struct MovieDetailView: View {
                             Button { overviewExpanded = true } label: {
                                 Text(summary)
                                     .font(.footnote)
-                                    .foregroundStyle(detailInk.opacity(0.88))
+                                    .foregroundStyle(detailInk.lucentDetailSecondary(0.88))
                                     .lineSpacing(4)
                                     .lineLimit(3)
                                     .multilineTextAlignment(.leading)
@@ -137,7 +147,7 @@ struct MovieDetailView: View {
                             mediaSection
                         }
                         if let loadError {
-                            Text(loadError).font(.caption).foregroundStyle(detailInk.opacity(0.65))
+                            Text(loadError).font(.caption).foregroundStyle(detailInk.lucentDetailSecondary(0.65))
                         }
                     }
                     #if os(tvOS) || os(macOS)
@@ -155,7 +165,11 @@ struct MovieDetailView: View {
             #if os(tvOS)
             .contentMargins(.horizontal, 0, for: .scrollContent)
             #endif
+            #if os(macOS)
+            .background { MacDetailArtworkBackground(image: backgroundArtwork) }
+            #else
             .background(background)
+            #endif
             .detailDiscPageSurface()
             .ignoresSafeArea(edges: .top)
             .lucentHideTopScrollEdge()
@@ -210,6 +224,9 @@ struct MovieDetailView: View {
                         }
 
         } label: { Image(systemName: "ellipsis") }
+        #if os(macOS)
+        .menuIndicator(.hidden)
+        #endif
         .accessibilityLabel("更多")
     }
 
@@ -284,13 +301,7 @@ struct MovieDetailView: View {
             }
             .mask { TVDetailArtworkFade() }
             #elseif os(macOS)
-            .overlay {
-                LinearGradient(stops: [
-                    .init(color: .clear, location: 0.50),
-                    .init(color: background.opacity(0.92), location: 0.92),
-                    .init(color: background, location: 1)
-                ], startPoint: .top, endPoint: .bottom)
-            }
+            .pinnedHeroArtworkWithShortFade()
             #else
             .mask { HeroArtworkFade() }
             #endif
@@ -340,18 +351,26 @@ struct MovieDetailView: View {
                                    maximumWidth: LucentUI.detailTitleWidth, maximumHeight: LucentUI.detailTitleHeight, foreground: detailInk)
             } actions: {
                 VStack(spacing: 8) {
-                    HStack(spacing: 10) {
-                        Button(item.watched ? "标记为未观看" : "标记为已看完", systemImage: item.watched ? "checkmark.circle.fill" : "checkmark.circle") {
+                    LucentPlayButton(resumeTime: isInProgress ? clock(progressSeconds) : nil,
+                                     isLoading: detail == nil && loadError == nil) { play() }
+                    HStack(spacing: 42) {
+                        Button {
                             if item.watched { library.markUnwatched(id: item.id) }
                             else { library.markWatched(id: item.id) }
+                        } label: {
+                            Label(item.watched ? "标记为未观看" : "标记为已看完", systemImage: item.watched ? "flag.fill" : "flag")
+                                .frame(width: 54, height: 34)
+                                .macDetailGlassCapsule()
                         }
-                        Button(item.isFavorite ? "取消收藏" : "收藏", systemImage: item.isFavorite ? "heart.fill" : "heart") {
-                            library.toggleFavorite(id: item.id)
+                        Button { library.toggleFavorite(id: item.id) } label: {
+                            Label(item.isFavorite ? "取消收藏" : "收藏", systemImage: item.isFavorite ? "heart.fill" : "heart")
+                                .frame(width: 54, height: 34)
+                                .macDetailGlassCapsule()
                         }
                     }
                     .labelStyle(.iconOnly)
-                    .lucentNativeGlassButton()
-                    LucentPlayButton(resumeTime: isInProgress ? clock(progressSeconds) : nil) { play() }
+                    .font(.system(size: 17, weight: .medium))
+                    .buttonStyle(.plain)
                 }
             }
             #else
@@ -386,7 +405,7 @@ struct MovieDetailView: View {
                     if (detail != nil || loadError != nil), !technicalSummary.isEmpty {
                         Text(technicalSummary)
                             .font(.caption)
-                            .foregroundStyle(detailInk.opacity(0.8))
+                            .foregroundStyle(detailInk.lucentDetailSecondary(0.8))
                     }
                 }
                 LucentPlayButton(resumeTime: isInProgress ? clock(progressSeconds) : nil,
@@ -446,7 +465,7 @@ struct MovieDetailView: View {
     @ViewBuilder private var castSection: some View {
         if let people = detail?.people, !people.isEmpty {
             VStack(alignment: .leading, spacing: LucentUI.detailTitleSpacing(14)) {
-                Text("演职人员").font(LucentUI.detailSectionTitleFont).foregroundStyle(detailInk)
+                Text("演职人员").lucentDetailSectionHeading(detailInk)
                 LucentDetailCastLayout {
                     ForEach(Array(people.prefix(20)), id: \.stableID) { person in
                         VStack(alignment: .leading, spacing: 5) {
@@ -460,14 +479,14 @@ struct MovieDetailView: View {
                                         .fill(.white.opacity(0.12))
                                         .overlay(Text(String(person.name.prefix(1)))
                                             .font(.title2.weight(.medium))
-                                            .foregroundStyle(detailInk.opacity(0.8)))
+                                            .foregroundStyle(detailInk.lucentDetailSecondary(0.8)))
                                 }
                             }
                             .frame(width: LucentUI.detailCastImageWidth, height: LucentUI.detailCastImageHeight)
                             .clipShape(RoundedRectangle(cornerRadius: 13))
                             Text(person.name).font(LucentUI.detailCastNameFont).foregroundStyle(detailInk).lineLimit(1)
                             if let role = person.role {
-                                Text(role).font(LucentUI.detailCastRoleFont).foregroundStyle(detailInk.opacity(0.65)).lineLimit(1)
+                                Text(role).font(LucentUI.detailCastRoleFont).foregroundStyle(detailInk.lucentDetailSecondary(0.65)).lineLimit(1)
                             }
                         }
                         .frame(width: LucentUI.detailCastImageWidth, alignment: .leading)

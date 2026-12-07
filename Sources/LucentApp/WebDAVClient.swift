@@ -5,7 +5,7 @@ enum WebDAVClient {
         guard let base = URL(string: source.baseAddress),
               !path.split(separator: "/").contains("..") else { throw WebDAVError.invalidAddress }
         var directory = path.split(separator: "/").reduce(base) { $0.appendingPathComponent(String($1), isDirectory: true) }
-        if !directory.path.hasSuffix("/") { directory.appendPathComponent("") }
+        if !directory.hasDirectoryPath { directory.appendPathComponent("") }
         var request = authenticatedRequest(url: directory, source: source, password: password)
         request.httpMethod = "PROPFIND"
         request.timeoutInterval = 25
@@ -13,15 +13,18 @@ enum WebDAVClient {
         request.setValue("application/xml", forHTTPHeaderField: "Content-Type")
         request.httpBody = Data("<?xml version=\"1.0\"?><d:propfind xmlns:d=\"DAV:\"><d:prop><d:resourcetype/></d:prop></d:propfind>".utf8)
         let (data, response) = try await URLSession.shared.data(for: request)
-        guard (response as? HTTPURLResponse)?.statusCode == 207 else { throw WebDAVError.requestFailed }
+        guard let response = response as? HTTPURLResponse else { throw WebDAVError.requestFailed }
+        guard response.statusCode == 207 else { throw WebDAVError.directoryStatus(response.statusCode) }
         var seen = Set<String>()
         return try DAVResponseParser(data: data).parse().compactMap { entry in
             // Some DAV servers mix raw Unicode with existing percent escapes.
             // Foundation's automatic repair double-escapes %20 in that case.
             let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~:/?#[]@!$&'()*+,;=%")
-            guard let href = entry.href.addingPercentEncoding(withAllowedCharacters: allowed),
+            guard let href = entry.href.trimmingCharacters(in: .whitespacesAndNewlines).addingPercentEncoding(withAllowedCharacters: allowed),
                   let url = URL(string: href, relativeTo: directory)?.absoluteURL,
-                  url.scheme == base.scheme, url.host == base.host, url.port == base.port,
+                  url.scheme?.lowercased() == base.scheme?.lowercased(),
+                  url.host?.lowercased() == base.host?.lowercased(),
+                  effectivePort(url) == effectivePort(base),
                   url.user == nil, url.password == nil,
                   let relative = relativePath(url: url, base: base), !relative.isEmpty,
                   !relative.split(separator: "/").contains(".."), relative != path,
@@ -99,6 +102,10 @@ enum WebDAVClient {
         return path.split(separator: "/").reduce(base) { $0.appendingPathComponent(String($1)) }
     }
 
+    private static func effectivePort(_ url: URL) -> Int {
+        url.port ?? (url.scheme?.lowercased() == "https" ? 443 : 80)
+    }
+
     private static func relativePath(url: URL, base: URL) -> String? {
         let basePath = base.path.hasSuffix("/") ? base.path : base.path + "/"
         guard url.path.hasPrefix(basePath) else { return nil }
@@ -146,10 +153,12 @@ private final class DAVResponseParser: NSObject, XMLParserDelegate {
 
 private enum WebDAVError: LocalizedError {
     case invalidAddress, requestFailed, tooManyFiles
+    case directoryStatus(Int)
     var errorDescription: String? {
         switch self {
         case .invalidAddress: "WebDAV 地址无效。"
         case .requestFailed: "无法读取 WebDAV 目录。"
+        case .directoryStatus(let code): "无法读取 WebDAV 目录（HTTP \(code)）。"
         case .tooManyFiles: "片源过大，请选择较小的目录。"
         }
     }

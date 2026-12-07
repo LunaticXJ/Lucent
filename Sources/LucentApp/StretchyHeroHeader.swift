@@ -39,3 +39,24 @@ struct HeroArtworkFade: View {
         ], startPoint: start, endPoint: .bottom)
     }
 }
+
+private struct ShortHeroArtworkFade: View {
+    private static let stops: [Gradient.Stop] = (0...12).map { step in
+        let fraction = Double(step) / 12
+        let opacity = 1 - fraction * fraction * (3 - 2 * fraction)
+        return Gradient.Stop(color: .black.opacity(opacity), location: 0.62 + 0.38 * fraction)
+    }
+
+    var body: some View {
+        LinearGradient(stops: Self.stops, startPoint: .top, endPoint: .bottom)
+    }
+}
+
+extension View {
+    func pinnedHeroArtworkWithShortFade() -> some View {
+        visualEffect { artwork, geometry in
+            artwork.offset(y: max(0, -geometry.frame(in: .scrollView(axis: .vertical)).minY))
+        }
+        .mask { ShortHeroArtworkFade() }
+    }
+}

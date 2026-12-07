@@ -71,11 +71,13 @@ swift += '''
   precondition(series["GenreIds"] == "genre-fixture")
   precondition(series["IsFolder"] == nil && series["ExcludeItemTypes"] == nil)
   precondition(series["Fields"]!.contains("MediaSources"))
+  precondition(series["Fields"]!.contains("CommunityRating"))
   let recentEpisodes = query(try EmbyClient.browseRequest(source: source, token: "fixture", parentID: "library",
    itemType: "Series", sort: .latestEpisodeAdded, ascending: false, includeMediaDetails: false))
   precondition(recentEpisodes["SortBy"] == "DateLastContentAdded")
   precondition(recentEpisodes["SortOrder"] == "Descending")
   precondition(recentEpisodes["Fields"]!.contains("ProductionYear"))
+  precondition(recentEpisodes["Fields"]!.contains("CommunityRating"))
   precondition(!PageState(loaded: true, entries: [], nextStartIndex: 48, totalCount: 100).hasMorePages)
   precondition(!PageState(loaded: true, entries: [], nextStartIndex: 0, totalCount: 0).hasMorePages)
   precondition(PageState(loaded: true, entries: [1,2], nextStartIndex: 48, totalCount: 100).hasMorePages)

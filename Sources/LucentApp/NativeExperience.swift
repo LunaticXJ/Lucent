@@ -809,7 +809,7 @@ struct NativeMediaEntry: Identifiable, Sendable {
     var id: String { catalog.id + ":" + (remote?.id ?? plex?.ratingKey ?? local?.id.uuidString ?? "") }
     var title: String { remote?.name ?? plex?.title ?? local?.catalogDisplayTitle ?? "" }
     var overview: String { remote?.overview ?? local?.metadata?.summary ?? "" }
-    var rating: Double? { remote?.communityRating ?? local?.metadata?.rating }
+    var rating: Double? { remote?.communityRating ?? plex?.rating ?? local?.metadata?.rating }
     var year: Int? { remote?.displayYear ?? plex?.year ?? local?.catalogDisplayYear }
     var yearText: String? { remote?.displayYearText ?? local?.catalogDisplayYearText ?? plex?.year.map(String.init) }
     var isMovie: Bool {
@@ -904,7 +904,7 @@ struct NativeMediaCard: View {
                 .frame(width: isContinuing && !homeCard ? NativeLayout.landscapeWidth : nil,
                        height: isContinuing && !homeCard ? NativeLayout.landscapeWidth * 9 / 16 : nil)
                 .overlay(alignment: .bottomTrailing) {
-                    if !isContinuing, let rating = entry.rating {
+                    if !isContinuing, let rating = entry.rating, rating.isFinite, rating > 0 {
                         LucentRatingBadge(rating: rating).padding(.trailing, 4).padding(.bottom, landscape ? 44 : 4)
                     }
                 }
@@ -1476,10 +1476,11 @@ struct NativeHomeView: View {
             }
             ToolbarItem(placement: .primaryAction) {
                 Menu {
-                    ForEach(catalogs) { value in
-                        Button {
-                            selection = value.id
-                        } label: {
+                    Picker("首页片源", selection: Binding(
+                        get: { catalog.id },
+                        set: { selection = $0 }
+                    )) {
+                        ForEach(catalogs) { value in
                             Label {
                                 Text(value.name)
                             } icon: {
@@ -1490,9 +1491,11 @@ struct NativeHomeView: View {
                                 }
                             }
                             .labelStyle(.titleAndIcon)
+                            .tag(value.id)
                         }
-                        .accessibilityAddTraits(value.id == catalog.id ? .isSelected : [])
                     }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
                     if catalog.id != "library" {
                         Divider()
                         Button("刷新首页", systemImage: "arrow.clockwise") { refresh() }
@@ -1689,7 +1692,7 @@ struct NativeHomeView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text(LocalizedStringKey(shelf.title))
-                    .font(.title3.weight(.semibold))
+                    .lucentDetailSectionHeading(.primary)
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
                 if !shelf.entries.isEmpty {
@@ -1997,11 +2000,12 @@ struct NativeShelfGrid: View {
             LazyVGrid(columns: MacLibraryGrid.columns(landscape: shelf.landscape),
                       alignment: .leading, spacing: 22) {
                 ForEach(shelf.entries) { entry in
-                    Button { selected = entry.destination(in: library) } label: {
+                    NavigationLink { MacDeferredEntryPage(entry: entry) } label: {
                         NativeMediaCard(entry: entry, landscape: shelf.landscape,
                                         showsProgress: shelf.id == "continue",
                                         isContinuing: shelf.id == "continue",
                                         captionSpacing: 6, homeCard: true)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
@@ -2011,7 +2015,6 @@ struct NativeShelfGrid: View {
         .scrollIndicators(.hidden)
         .lucentPageTitle(shelf.title)
         .background(LucentUI.page)
-        .navigationDestination(item: $selected) { NativeEntryPage(route: $0).environmentObject(library) }
         #else
         ScrollView {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: shelf.landscape ? NativeLayout.landscapeWidth : NativeLayout.gridMinimum,

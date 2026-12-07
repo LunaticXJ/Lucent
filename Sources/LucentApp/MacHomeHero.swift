@@ -19,7 +19,7 @@ struct MacHomeHero: View {
         ZStack {
             if !entries.isEmpty {
                 let entry = entries[min(max(index, 0), entries.count - 1)]
-                MacHomeHeroCard(entry: entry, model: model, background: background,
+                MacHomeHeroCard(entry: entry, model: model,
                                 open: { open(entry) }, theme: { theme(entry.id, $0, $1) })
                     .id(entry.id)
                     .transition(.opacity)
@@ -31,6 +31,7 @@ struct MacHomeHero: View {
         })
         .frame(height: height)
         .clipped()
+        .background(background)
         .overlay(alignment: .bottom) {
             HStack(spacing: 0) {
                 ForEach(entries.indices, id: \.self) { offset in
@@ -73,7 +74,7 @@ struct MacHomeHero: View {
     private func arrow(_ symbol: String, label: LocalizedStringKey, offset: Int) -> some View {
         Button { select(index + offset) } label: {
             Image(systemName: symbol)
-                .font(.system(size: 26, weight: .medium))
+                .font(.system(size: 20, weight: .medium))
                 .frame(width: 48, height: 48)
                 .background(LucentUI.page.opacity(0.88), in: Circle())
                 .contentShape(Circle())
@@ -97,10 +98,10 @@ private struct MacHomeHeroCard: View {
     @Environment(\.contentLocalizationID) private var localizationID
     let entry: NativeMediaEntry
     @ObservedObject var model: NativeHomeModel
-    let background: Color
     let open: () -> Void
     let theme: ((dark: Color, light: Color), ColorScheme?) -> Void
     @State private var artwork: TMDBService.DetailArtwork?
+    @State private var serverLogoRequest: URLRequest?
     @State private var resolved = false
     @State private var detail: JellyfinItem?
     @State private var synopsis = false
@@ -144,12 +145,7 @@ private struct MacHomeHeroCard: View {
                     })
                     .frame(width: geometry.size.width, height: geometry.size.height)
                     .clipped()
-                    LinearGradient(stops: [
-                        .init(color: .clear, location: 0.45),
-                        .init(color: background.opacity(0.87), location: 0.86),
-                        .init(color: background, location: 1)
-                    ], startPoint: .top, endPoint: .bottom)
-                    .allowsHitTesting(false)
+                    .pinnedHeroArtworkWithShortFade()
                 }
                 .contentShape(Rectangle())
             }
@@ -158,7 +154,7 @@ private struct MacHomeHeroCard: View {
             VStack(spacing: 9) {
                 Button(action: open) {
                     DetailTitleArtwork(url: artwork?.logoURL, title: artwork?.localizedTitle ?? entry.title,
-                                       maximumWidth: 300, maximumHeight: 84, foreground: .primary)
+                                       fallbackRequest: serverLogoRequest, maximumWidth: 300, maximumHeight: 84, foreground: .primary)
                 }
                 .buttonStyle(.plain)
                 .help("查看详情")
@@ -190,18 +186,26 @@ private struct MacHomeHeroCard: View {
         .task(id: cacheKey) {
             artwork = model.cachedHeroArtwork(cacheKey)
             resolved = artwork != nil
-            guard !resolved else { return }
-            if let id = entry.catalog.sourceID,
-               let source = library.embySources.first(where: { $0.id == id }),
-               let token = try? KeychainPasswordStore.embyToken(for: id), let remote = entry.remote {
-                detail = try? await ServerDetailClient.item(baseAddress: source.baseAddress, userID: source.userID,
-                    itemID: remote.id, token: token, fields: "ProviderIds,Overview,Genres,PremiereDate")
-            } else if let id = entry.catalog.sourceID,
-                      let source = library.jellyfinSources.first(where: { $0.id == id }),
-                      let token = try? KeychainPasswordStore.jellyfinToken(for: id), let remote = entry.remote {
-                detail = try? await ServerDetailClient.item(baseAddress: source.baseAddress, userID: source.userID,
-                    itemID: remote.id, token: token, fields: "ProviderIds,Overview,Genres,PremiereDate")
+            if let id = entry.catalog.sourceID, let remote = entry.remote {
+                let connection: (address: String, userID: String, token: String)?
+                if let source = library.embySources.first(where: { $0.id == id }),
+                   let token = try? KeychainPasswordStore.embyToken(for: id) {
+                    connection = (source.baseAddress, source.userID, token)
+                } else if let source = library.jellyfinSources.first(where: { $0.id == id }),
+                          let token = try? KeychainPasswordStore.jellyfinToken(for: id) {
+                    connection = (source.baseAddress, source.userID, token)
+                } else {
+                    connection = nil
+                }
+                serverLogoRequest = connection.flatMap {
+                    ServerDetailClient.logoRequest(baseAddress: $0.address, token: $0.token, itemID: remote.id)
+                }
+                if !resolved, let connection {
+                    detail = try? await ServerDetailClient.item(baseAddress: connection.address, userID: connection.userID,
+                        itemID: remote.id, token: connection.token, fields: "ProviderIds,Overview,Genres,PremiereDate")
+                }
             }
+            guard !resolved else { return }
             guard !Task.isCancelled else { return }
             guard let token = try? KeychainPasswordStore.metadataToken(), !token.isEmpty else { resolved = true; return }
             let result = try? await TMDBService.detailArtwork(remote: detail ?? entry.remote, metadata: entry.local?.metadata,

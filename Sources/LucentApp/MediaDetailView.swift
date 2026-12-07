@@ -43,7 +43,6 @@ struct MediaDetailView: View {
     @Environment(\.dismiss) private var dismiss
     #if os(macOS)
     @State private var playbackWindowOwner = UUID()
-    @Environment(\.openWindow) private var openWindow
     #else
     @State private var playingItem: MediaItem?
     #endif
@@ -210,10 +209,9 @@ struct MediaDetailView: View {
         } else {
             ratio = nil
         }
-        MacPlaybackWindow.shared.prepare(owner: playbackWindowOwner, item: selected, videoAspectRatio: ratio, onClose: {}) {
+        MacPlaybackWindow.shared.present(owner: playbackWindowOwner, item: selected, videoAspectRatio: ratio, onClose: {}) {
             playbackContent(for: selected)
         }
-        openWindow(id: MacPlaybackWindow.sceneID)
         #else
         var transaction = Transaction(animation: nil); transaction.disablesAnimations = true
         withTransaction(transaction) { playingItem = selected }
@@ -835,3 +833,33 @@ struct LocalPosterView: View {
         #endif
     }
 }
+
+
+#if os(macOS)
+extension View {
+    func macCatalogDetail(itemID: Binding<UUID?>, library: LibraryStore) -> some View {
+        let showingDetail = itemID.wrappedValue != nil
+        return self
+            .accessibilityHidden(showingDetail)
+            .allowsHitTesting(!showingDetail)
+            .overlay {
+                if let id = itemID.wrappedValue {
+                    MediaDetailView(itemID: id, onBack: { itemID.wrappedValue = nil })
+                        .id(id)
+                        .environmentObject(library)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(LucentUI.page)
+                }
+            }
+            .navigationBarBackButtonHidden(showingDetail)
+            .toolbar {
+                if showingDetail {
+                    ToolbarItem(placement: .navigation) {
+                        Button("返回媒体列表", systemImage: "chevron.left") { itemID.wrappedValue = nil }
+                            .labelStyle(.iconOnly)
+                    }
+                }
+            }
+    }
+}
+#endif

@@ -228,11 +228,12 @@ enum EmbyClient {
         var request = try makeRequest(baseAddress: source.baseAddress, path: path, token: token)
         if parentID != nil || itemType != nil {
             var components = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!
+            let fields = includeMediaDetails ? "Overview,MediaSources,MediaStreams,DateCreated,Genres,Studios,ProductionYear" : "DateCreated,ProductionYear"
             components.queryItems = [
                 URLQueryItem(name: "Recursive", value: "false"),
                 URLQueryItem(name: "StartIndex", value: String(startIndex)),
                 URLQueryItem(name: "Limit", value: String(limit)),
-                URLQueryItem(name: "Fields", value: includeMediaDetails ? "Overview,MediaSources,MediaStreams,DateCreated,Genres,Studios,ProductionYear" : "DateCreated,ProductionYear"),
+                URLQueryItem(name: "Fields", value: foldersOnly ? fields : fields + ",CommunityRating"),
                 URLQueryItem(name: "EnableUserData", value: "true"),
                 URLQueryItem(name: "SortBy", value: sort.rawValue),
                 URLQueryItem(name: "SortOrder", value: ascending ? "Ascending" : "Descending")

@@ -30,6 +30,31 @@ struct NativeEntryPage: View {
     }
 }
 
+#if os(macOS)
+struct MacDeferredEntryPage: View {
+    @EnvironmentObject private var library: LibraryStore
+    let entry: NativeMediaEntry
+    @State private var route: NativeEntryRoute?
+    @State private var resolved = false
+
+    var body: some View {
+        Group {
+            if let route {
+                NativeEntryPage(route: route)
+            } else if resolved {
+                ContentUnavailableView("影片无法打开", systemImage: "film")
+            } else {
+                LucentLoadingView(title: "正在读取内容")
+                    .task {
+                        route = entry.destination(in: library)
+                        resolved = true
+                    }
+            }
+        }
+    }
+}
+#endif
+
 struct NativeServerBrowser: View {
     @EnvironmentObject private var library: LibraryStore
     let catalog: NativeCatalog
@@ -47,9 +72,18 @@ struct NativeServerBrowser: View {
         ScrollView {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: NativeLayout.gridMinimum, maximum: NativeLayout.gridMaximum), spacing: NativeLayout.gridSpacing)], alignment: .leading, spacing: 28) {
                 ForEach(entries) { entry in
-                    Button { selected = entry.destination(in: library) } label: { NativeMediaCard(entry: entry) }
-                        .lucentContentButtonStyle()
-                        .task { if entry.id == entries.suffix(6).first?.id { await load() } }
+                    Group {
+                        #if os(macOS)
+                        NavigationLink { MacDeferredEntryPage(entry: entry) } label: {
+                            NativeMediaCard(entry: entry).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        #else
+                        Button { selected = entry.destination(in: library) } label: { NativeMediaCard(entry: entry) }
+                            .lucentContentButtonStyle()
+                        #endif
+                    }
+                    .task { if entry.id == entries.suffix(6).first?.id { await load() } }
                 }
             }.padding(NativeLayout.pageInset)
             if busy { LucentLoadingView(title: "正在读取内容").padding(30) }

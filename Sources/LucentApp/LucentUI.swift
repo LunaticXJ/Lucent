@@ -38,6 +38,8 @@ enum LucentUI {
     static var detailSectionTitleFont: Font {
         #if os(tvOS)
         .callout.weight(.semibold)
+        #elseif os(macOS)
+        .title3.weight(.semibold)
         #else
         .title3.bold()
         #endif
@@ -633,6 +635,36 @@ struct LucentRemoteArtwork: View {
     }
 }
 
+extension Color {
+    func lucentDetailSecondary(_ opacity: Double) -> Color {
+        #if os(macOS)
+        .secondary
+        #else
+        self.opacity(opacity)
+        #endif
+    }
+}
+
+extension View {
+    func lucentDetailSectionHeading(_ foreground: Color) -> some View {
+        #if os(macOS)
+        font(LucentUI.detailSectionTitleFont).foregroundStyle(.primary)
+        #else
+        font(LucentUI.detailSectionTitleFont).foregroundStyle(foreground)
+        #endif
+    }
+}
+
+#if os(macOS)
+extension View {
+    func macDetailGlassCapsule() -> some View {
+        modifier(LucentGlass(shape: Capsule()))
+            .clipShape(Capsule())
+            .contentShape(Capsule())
+    }
+}
+#endif
+
 struct LucentPlayButton: View {
     var resumeTime: String? = nil
     var episodeLabel: String? = nil
@@ -641,9 +673,27 @@ struct LucentPlayButton: View {
     var enabled = true
     var isLoading = false
     let action: () -> Void
+    private var maximumWidth: CGFloat {
+        #if os(macOS)
+        250
+        #else
+        LucentUI.controlSize == 72 ? 560 : 330
+        #endif
+    }
+
+    private var minimumHeight: CGFloat {
+        #if os(macOS)
+        46
+        #else
+        LucentUI.controlSize == 72 ? 88 : 54
+        #endif
+    }
+
     private var titleFont: Font {
         #if os(tvOS)
         .system(size: 30, weight: .semibold)
+        #elseif os(macOS)
+        .system(size: 15, weight: .semibold)
         #else
         .headline
         #endif
@@ -675,14 +725,23 @@ struct LucentPlayButton: View {
                     }
                 }
             }
-        }.lucentNativeGlassButton(expands: true)
-            .frame(maxWidth: LucentUI.controlSize == 72 ? 560 : 330, minHeight: LucentUI.controlSize == 72 ? 88 : 54)
+            #if os(macOS)
+            .frame(maxWidth: maximumWidth, minHeight: minimumHeight)
+            .macDetailGlassCapsule()
+            #endif
+        }
+        #if os(macOS)
+        .buttonStyle(.plain)
+        #else
+        .lucentNativeGlassButton(expands: true)
+        #endif
+            .frame(maxWidth: maximumWidth, minHeight: minimumHeight)
             .disabled(!enabled || isLoading)
             .opacity(isLoading ? 0 : enabled ? 1 : 0.45)
             .accessibilityHidden(isLoading)
             .overlay {
                 if isLoading {
-                    LucentSkeleton(radius: LucentUI.controlSize == 72 ? 44 : 27)
+                    LucentSkeleton(radius: minimumHeight / 2)
                         .accessibilityHidden(true)
                         .allowsHitTesting(false)
                 }
@@ -863,6 +922,9 @@ struct LucentCircularMenu<Content: View>: View {
                 .font(.system(size: 19, weight: .semibold))
                 .frame(width: 22, height: 22)
         }
+        #if os(macOS)
+        .menuIndicator(.hidden)
+        #endif
         .accessibilityLabel("更多")
     }
 }
@@ -970,6 +1032,7 @@ struct MacConnectionSheet<Fields: View, Action: View>: View {
     let title: LocalizedStringKey
     var cancelTitle: LocalizedStringKey = "取消"
     var cancelDisabled = false
+    var height: CGFloat = 580
     let cancel: () -> Void
     @ViewBuilder let fields: () -> Fields
     @ViewBuilder let action: () -> Action
@@ -998,7 +1061,7 @@ struct MacConnectionSheet<Fields: View, Action: View>: View {
             .padding(.horizontal, 24)
             .padding(.vertical, 14)
         }
-        .frame(width: 560, height: 580)
+        .frame(width: 560, height: height)
     }
 }
 #endif
@@ -1041,6 +1104,33 @@ enum MacLibraryGrid {
     }
 }
 
+struct MacDetailArtworkBackground: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let image: LucentPlatformImage?
+
+    var body: some View {
+        ZStack {
+            LucentUI.page
+            if let image {
+                GeometryReader { geometry in
+                    Image(lucentImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: geometry.size.width + 160, height: geometry.size.height + 160)
+                        .clipped()
+                        .blur(radius: 42, opaque: true)
+                        .frame(width: geometry.size.width, height: geometry.size.height)
+                }
+                .clipped()
+                .overlay(LucentUI.page.opacity(colorScheme == .dark ? 0.67 : 0.48))
+            }
+        }
+        .ignoresSafeArea(edges: .top)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
 struct MacMediaDetailHero<Title: View, Actions: View>: View {
     let summary: String
     let information: String
@@ -1067,11 +1157,12 @@ struct MacMediaDetailHero<Title: View, Actions: View>: View {
                         if !genres.isEmpty { Text(genres.prefix(3).joined(separator: " · ")) }
                     }.font(.callout.weight(.semibold))
                     if !information.isEmpty {
-                        Text(information).font(.callout).foregroundStyle(ink.opacity(0.85))
+                        Text(information).font(.callout)
                     }
                     if !summary.isEmpty {
                         Button(action: showSynopsis) {
                             Text(summary).font(.callout).lineLimit(3)
+                                .foregroundStyle(.secondary)
                                 .multilineTextAlignment(.leading)
                         }
                         .buttonStyle(.plain)

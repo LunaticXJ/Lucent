@@ -901,15 +901,11 @@ struct MobileHomeView: View {
                 .frame(width: size.width, height: size.height)
                 .scaleEffect(1 + min(pull / max(baseHeight, 1), 0.4), anchor: .top)
                 .frame(maxHeight: .infinity, alignment: .top)
-                .visualEffect { effect, geometry in
-                    // Cancel only upward page movement for the image; the overlay stays in the scroll flow.
-                    effect.offset(y: max(0, -geometry.frame(in: .scrollView(axis: .vertical)).minY))
-                }
             LinearGradient(colors: [.black.opacity(0.30), .clear],
                            startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.30))
         }
         .frame(width: size.width, height: size.height)
-        .mask { HeroArtworkFade() }
+        .pinnedHeroArtworkWithShortFade()
     }
 
     private func heroLogoRequest(_ item: MediaCard) -> URLRequest? {

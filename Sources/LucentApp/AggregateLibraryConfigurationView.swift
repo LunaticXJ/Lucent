@@ -66,13 +66,19 @@ struct AggregateLibraryConfigurationView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 libraryConfigInfoCard
-                desktopSection("存储") {
-                    if library.libraryStorages.isEmpty {
-                        MacSourceEmptyRow("尚未添加存储")
-                    } else {
-                        ForEach(library.libraryStorages) { storage in
-                            configStorageRow(storage)
-                            if storage.id != library.libraryStorages.last?.id { Divider() }
+                if library.libraryStorages.isEmpty {
+                    desktopSection("存储") { MacSourceEmptyRow("尚未添加存储") }
+                } else {
+                    VStack(alignment: .leading, spacing: MacSourceLayout.sectionSpacing) {
+                        Text("存储").font(.headline).accessibilityAddTraits(.isHeader)
+                        LazyVGrid(columns: MacStorageCard.columns, alignment: .leading, spacing: 14) {
+                            ForEach(library.libraryStorages) { storage in
+                                MacStorageCard(storage: storage, sourceCount: library.fileSources.filter { $0.storageID == storage.id }.count,
+                                    browse: { browsingConfigStorage = storage; showConfigStorageBrowser = true },
+                                    edit: { editStorage(storage.id) },
+                                    rename: { configStorageName = storage.name; renamingConfigStorage = storage },
+                                    remove: { removingConfigStorage = storage })
+                            }
                         }
                     }
                 }
@@ -173,12 +179,21 @@ struct AggregateLibraryConfigurationView: View {
                     .environmentObject(library).lucentSecondaryPage()
             }
         }
+        #if os(macOS)
+        .navigationDestination(isPresented: $showConfigStorageBrowser) {
+            if let storage = browsingConfigStorage {
+                StorageDirectoryBrowser(storageID: storage.id, root: .root)
+                    .environmentObject(library)
+            }
+        }
+        #else
         .navigationDestination(isPresented: $showConfigStorageBrowser) {
             if let storage = browsingConfigStorage {
                 StorageDirectoryBrowser(storageID: storage.id, root: .root, allowsSelection: false)
                     .environmentObject(library).lucentSecondaryPage()
             }
         }
+        #endif
         .alert("重命名存储", isPresented: Binding(get: { renamingConfigStorage != nil },
                                                 set: { if !$0 { renamingConfigStorage = nil } })) {
             TextField("名称", text: $configStorageName)

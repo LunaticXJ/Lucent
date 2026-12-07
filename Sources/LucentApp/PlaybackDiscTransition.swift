@@ -461,109 +461,75 @@ extension EnvironmentValues {
 }
 
 @MainActor
-final class MacPlaybackWindow: ObservableObject {
+final class MacPlaybackWindow: NSObject, NSWindowDelegate {
     static let shared = MacPlaybackWindow()
-    static let sceneID = "lucent-player"
 
-    struct Presentation {
-        let id = UUID()
-        let title: String
-        let aspectRatio: CGFloat
-        let content: () -> AnyView
-    }
-
-    @Published private(set) var presentation: Presentation?
+    private var controller: NSWindowController?
+    private var host: NSHostingController<AnyView>?
     private var owner: UUID?
     private var onClose: (() -> Void)?
 
-    func prepare<Content: View>(owner newOwner: UUID, item: MediaItem, videoAspectRatio: CGFloat? = nil,
-                                onClose: @escaping () -> Void, @ViewBuilder content: @escaping () -> Content) {
+    func present<Content: View>(owner newOwner: UUID, item: MediaItem, videoAspectRatio: CGFloat? = nil,
+                                onClose: @escaping () -> Void, @ViewBuilder content: () -> Content) {
         if owner != newOwner { self.onClose?() }
         owner = newOwner
         self.onClose = onClose
+
+        let root = AnyView(
+            ZStack {
+                Color.black
+                content().id(item.id)
+            }
+            .ignoresSafeArea(.container, edges: .top)
+            .environment(\.closeMacPlayback, { [weak self] in self?.controller?.close() })
+            .modifier(LocalizationEnvironment())
+        )
+        if let controller, let host {
+            controller.window?.title = item.title
+            host.rootView = root
+            controller.showWindow(nil)
+            return
+        }
+
         let localRatio = item.technicalInfo.flatMap { info in
             info.width > 0 && info.height > 0 ? CGFloat(info.width) / CGFloat(info.height) : nil
         }
-        let ratio = videoAspectRatio ?? localRatio ?? 16 / 9
-        presentation = Presentation(title: item.title, aspectRatio: ratio,
-                                    content: { AnyView(content().id(item.id)) })
+        let ratio = max(0.2, min(5, videoAspectRatio ?? localRatio ?? 16 / 9))
+        let visible = (NSApp.keyWindow?.screen ?? NSScreen.main)?.visibleFrame
+            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let width = min(1080, visible.width * 0.88, visible.height * 0.82 * ratio)
+
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: width / ratio),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.title = item.title
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.backgroundColor = .black
+        window.collectionBehavior = [.managed, .fullScreenPrimary]
+        window.contentMinSize = NSSize(width: 640, height: 240)
+        window.delegate = self
+
+        let host = NSHostingController(rootView: root)
+        host.sizingOptions = []
+        window.contentViewController = host
+        self.host = host
+        let controller = NSWindowController(window: window)
+        self.controller = controller
+        window.setContentSize(NSSize(width: width, height: width / ratio))
+        window.setFrameOrigin(NSPoint(x: visible.midX - window.frame.width / 2,
+                                      y: visible.midY - window.frame.height / 2))
+        controller.showWindow(nil)
     }
 
-    func clear(owner: UUID? = nil) {
-        if let owner, owner != self.owner { return }
+    func windowWillClose(_ notification: Notification) {
         let completion = onClose
-        presentation = nil
-        self.owner = nil
+        host = nil
+        controller = nil
+        owner = nil
         onClose = nil
         completion?()
-    }
-}
-
-struct MacPlaybackSceneContent: View {
-    @ObservedObject private var player = MacPlaybackWindow.shared
-    @Environment(\.dismissWindow) private var dismissWindow
-    @State private var content: AnyView?
-
-    var body: some View {
-        ZStack {
-            Color.black
-            if let content { content }
-        }
-        .ignoresSafeArea(.container, edges: .top)
-        .background {
-            if let aspectRatio = player.presentation?.aspectRatio {
-                MacPlaybackInitialSize(aspectRatio: aspectRatio)
-                    .allowsHitTesting(false)
-            }
-        }
-        .frame(minWidth: 640, minHeight: 240)
-        .navigationTitle(player.presentation?.title ?? "Lucent")
-        .environment(\.closeMacPlayback, { dismissWindow(id: MacPlaybackWindow.sceneID) })
-        .modifier(LocalizationEnvironment())
-        .task(id: player.presentation?.id) {
-            guard let presentation = player.presentation else {
-                content = nil
-                return
-            }
-            do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
-            guard player.presentation?.id == presentation.id else { return }
-            content = presentation.content()
-        }
-        .onDisappear { player.clear() }
-    }
-}
-
-private struct MacPlaybackInitialSize: NSViewRepresentable {
-    let aspectRatio: CGFloat
-
-    func makeNSView(context: Context) -> SizingView {
-        let view = SizingView()
-        view.aspectRatio = aspectRatio
-        return view
-    }
-
-    func updateNSView(_ view: SizingView, context: Context) {
-        view.aspectRatio = aspectRatio
-    }
-
-    final class SizingView: NSView {
-        var aspectRatio: CGFloat = 16 / 9
-        private weak var sizedWindow: NSWindow?
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            guard let window, sizedWindow !== window else { return }
-            sizedWindow = window
-            DispatchQueue.main.async { [weak self, weak window] in
-                guard let self, let window, self.window === window,
-                      let screen = window.screen ?? NSScreen.main else { return }
-                let visible = screen.visibleFrame
-                let ratio = max(0.2, min(5, aspectRatio))
-                let width = min(1080, visible.width * 0.88, visible.height * 0.82 * ratio)
-                window.setContentSize(NSSize(width: width, height: width / ratio))
-                window.center()
-            }
-        }
     }
 }
 
@@ -571,17 +537,15 @@ private struct MacPlaybackWindowPresentation<Destination: View>: ViewModifier {
     @Binding var requested: MediaItem?
     let destination: (MediaItem) -> Destination
     @State private var owner = UUID()
-    @Environment(\.openWindow) private var openWindow
 
     func body(content: Content) -> some View {
         content.onChange(of: requested?.id, initial: true) { _, _ in
             guard let requested else {
                 return
             }
-            MacPlaybackWindow.shared.prepare(owner: owner, item: requested, onClose: { self.requested = nil }) {
+            MacPlaybackWindow.shared.present(owner: owner, item: requested, onClose: { self.requested = nil }) {
                 destination(requested)
             }
-            openWindow(id: MacPlaybackWindow.sceneID)
         }
     }
 }

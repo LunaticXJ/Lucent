@@ -257,12 +257,22 @@ struct LocalCatalogCollectionView: View {
                 LazyVGrid(columns: columns,
                           alignment: .leading, spacing: 22) {
                     ForEach(displayed) { item in
-                        Button {
-                            transitionKey = collection == .continueWatching ? nil : "grid:\(item.id)"; selectedItemID = item.id
-                        } label: {
-                            LocalCatalogPosterCard(item: item, showsPlaybackTime: collection == .continueWatching)
-                                .modifier(HomeMatchedSource(key: "grid:\(item.id)", namespace: detailTransition))
-                        }.buttonStyle(.plain)
+                        Group {
+                            #if os(macOS)
+                            Button { selectedItemID = item.id } label: {
+                                LocalCatalogPosterCard(item: item, showsPlaybackTime: collection == .continueWatching)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            #else
+                            Button {
+                                transitionKey = collection == .continueWatching ? nil : "grid:\(item.id)"; selectedItemID = item.id
+                            } label: {
+                                LocalCatalogPosterCard(item: item, showsPlaybackTime: collection == .continueWatching)
+                                    .modifier(HomeMatchedSource(key: "grid:\(item.id)", namespace: detailTransition))
+                            }.buttonStyle(.plain)
+                            #endif
+                        }
                         .contextMenu {
                             Button(item.isFavorite ? "取消收藏" : "收藏", systemImage: "heart") { library.toggleFavorite(id: item.id) }
                             Button("匹配资料", systemImage: "text.magnifyingglass") { matchingItem = item }
@@ -283,6 +293,9 @@ struct LocalCatalogCollectionView: View {
                                            onBack: { withAnimation { selectedCollection = nil } }).environmentObject(library)
             }.lucentSecondaryPage()
         }
+        #if os(macOS)
+        .macCatalogDetail(itemID: $selectedItemID, library: library)
+        #else
         .navigationDestination(item: $selectedItemID) { id in
             Group {
                 #if os(iOS)
@@ -295,6 +308,7 @@ struct LocalCatalogCollectionView: View {
                 #endif
             }.lucentSecondaryPage()
         }
+        #endif
         .onChange(of: selectedItemID) { _, value in detailPresented = value != nil }
         .sheet(item: $matchingItem) { item in MetadataMatchView(item: item).environmentObject(library) }
     }

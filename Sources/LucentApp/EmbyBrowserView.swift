@@ -172,11 +172,15 @@ private struct EmbyBrowserPageView: View {
                 showsDone: false, catalogLibraryID: route.libraryID, catalogType: route.catalog, facet: route.facet,
                 onBack: { withAnimation { selectedDirectory = nil } }).lucentSecondaryPage()
         }
+        #if os(macOS)
+        .macCatalogDetail(itemID: $selectedItemID, library: library)
+        #else
         .navigationDestination(item: $selectedItemID) { id in
             Group {
                 MediaDetailView(itemID: id, onBack: { withAnimation { selectedItemID = nil } }).environmentObject(library)
             }.lucentSecondaryPage()
         }
+        #endif
     }
 
     private var sortMenu: some View {
@@ -297,6 +301,7 @@ private struct EmbyBrowserPageView: View {
         if isPlayable(entry) {
             Button { selectedItemID = library.openEmbyItem(sourceID: source.id, remote: entry).id } label: {
                 SeriesPosterTile(source: source, entry: entry)
+                    .contentShape(Rectangle())
             }.lucentContentButtonStyle()
         } else {
             Button { openDirectory(entry) } label: {
@@ -447,10 +452,10 @@ private struct EmbyBrowserPageView: View {
                                                    facet: facet, includeMediaDetails: false)
             }
             guard !Task.isCancelled, generation == loadGeneration, key == queryKey else { return }
+            library.mergeServerCards(page.items.filter(isPlayable), sourceID: source.id, requestedAt: requestedAt)
             if firstPage { entries = page.items }
             else {
                 let existing = Set(entries.map(\.id))
-                library.mergeServerCards(page.items, sourceID: source.id, requestedAt: requestedAt)
                 entries.append(contentsOf: page.items.filter { !existing.contains($0.id) })
             }
             let count = fetchedCount ?? page.items.count
@@ -508,7 +513,7 @@ private struct SeriesPosterTile: View {
                             .clipped()
                         #endif
                     }
-                    if !folder, let rating = metadata?.rating ?? entry.communityRating, rating > 0 {
+                    if !folder, let rating = [metadata?.rating, entry.communityRating].compactMap({ $0 }).first(where: { $0.isFinite && $0 > 0 }) {
                         LucentRatingBadge(rating: rating)
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                             .padding(3)

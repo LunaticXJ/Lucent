@@ -228,25 +228,8 @@ struct AetherAVKitSurface: NSViewRepresentable {
     }
 }
 
-struct PlayerSurface: NSViewRepresentable {
-    let player: AVPlayer
-    var detachForPictureInPicture = false
-    var videoGravity: AVLayerVideoGravity = .resizeAspect
-
-    func makeNSView(context: Context) -> AVPlayerView {
-        let view = AVPlayerView()
-        view.controlsStyle = .none
-        view.player = detachForPictureInPicture ? nil : player
-        view.videoGravity = videoGravity
-        return view
-    }
-
-    func updateNSView(_ view: AVPlayerView, context: Context) {
-        let boundPlayer = detachForPictureInPicture ? nil : player
-        if view.player !== boundPlayer { view.player = boundPlayer }
-        if view.videoGravity != videoGravity { view.videoGravity = videoGravity }
-    }
-}
+// The playback window owns full screen and Lucent owns the controls.
+typealias PlayerSurface = AetherAVKitSurface
 #else
 struct PlayerSurface: View {
     let player: AVPlayer

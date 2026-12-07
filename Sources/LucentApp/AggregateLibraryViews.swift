@@ -306,6 +306,77 @@ struct AggregateLibraryOverview: View {
     }
 }
 
+#if os(macOS)
+struct MacStorageCard: View {
+    static let columns = [GridItem(.adaptive(minimum: 168, maximum: 188), spacing: 14)]
+    let storage: LibraryStorage
+    let sourceCount: Int
+    let browse: () -> Void
+    let edit: () -> Void
+    let rename: () -> Void
+    let remove: () -> Void
+
+    @State private var hovered = false
+
+    private var canEditConnection: Bool {
+        storage.kind == .smb || storage.kind == .webDAV || storage.kind == .cloud
+    }
+
+    var body: some View {
+        Button(action: browse) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Text(storage.name).font(.headline).lineLimit(1)
+                    Spacer(minLength: 2)
+                    Image(systemName: storage.icon).font(.title3).foregroundStyle(.secondary)
+                        .opacity(hovered ? 0 : 1)
+                }
+                Spacer(minLength: 6)
+                Text(storage.subtitle).font(.caption).lineLimit(1).truncationMode(.middle)
+                    .foregroundStyle(.secondary)
+                Label("\(sourceCount)", systemImage: "folder").font(.caption).foregroundStyle(.secondary)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(RoundedRectangle(cornerRadius: 22))
+        }
+        .buttonStyle(.plain)
+        .frame(minHeight: 108)
+        .background {
+            RoundedRectangle(cornerRadius: 22).fill(LucentUI.panel)
+                .overlay {
+                    RoundedRectangle(cornerRadius: 22).fill(
+                        LinearGradient(colors: [.clear, Color.accentColor.opacity(0.12)],
+                                       startPoint: .bottomLeading, endPoint: .topTrailing))
+                }
+        }
+        .overlay(alignment: .topTrailing) {
+            Menu {
+                editActions
+            } label: {
+                Image(systemName: "ellipsis").frame(width: 24, height: 24)
+            }
+            .menuIndicator(.hidden)
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .accessibilityLabel("编辑存储")
+            .padding(10)
+            .opacity(hovered ? 1 : 0)
+            .allowsHitTesting(hovered)
+            .accessibilityHidden(!hovered)
+        }
+        .onHover { hovered = $0 }
+        .contextMenu { editActions }
+        .help(storage.subtitle)
+    }
+    @ViewBuilder private var editActions: some View {
+        if canEditConnection { Button("编辑连接", systemImage: "slider.horizontal.3", action: edit) }
+        Button("重命名", systemImage: "pencil", action: rename)
+        Button("移除存储", systemImage: "trash", role: .destructive, action: remove)
+    }
+}
+#endif
+
 struct StorageManagementView: View {
     @EnvironmentObject private var library: LibraryStore
     @Environment(\.dismiss) private var dismiss
@@ -326,12 +397,27 @@ struct StorageManagementView: View {
                                 message: "添加本地文件夹、网络共享或网盘后选择目录。")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
+                #if os(macOS)
+                ScrollView {
+                    LazyVGrid(columns: MacStorageCard.columns, alignment: .leading, spacing: 14) {
+                        ForEach(library.libraryStorages) { storage in
+                            MacStorageCard(storage: storage, sourceCount: library.fileSources.filter { $0.storageID == storage.id }.count,
+                                browse: { browsing = storage; browserShown = true },
+                                edit: { edit(storage.id) },
+                                rename: { renaming = storage; name = storage.name },
+                                remove: { removing = storage })
+                        }
+                    }
+                    .padding(MacSourceLayout.pageInset)
+                }
+                #else
                 List {
                     group("本地", kinds: [.local])
                     group("网络共享", kinds: [.smb, .webDAV])
                     group("网盘", kinds: [.cloud])
                     group("局域网媒体", kinds: [.dlna])
                 }
+                #endif
             }
         }
         #if !os(macOS)
@@ -351,8 +437,11 @@ struct StorageManagementView: View {
             ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
             ToolbarItem(placement: .primaryAction) { Button(action: add) { Image(systemName: "plus") }.accessibilityLabel("添加存储") }
         }
-        .sheet(item: $browsing) { storage in
-            NavigationStack { StorageDirectoryBrowser(storageID: storage.id, root: .root) }.environmentObject(library)
+        .navigationDestination(isPresented: $browserShown) {
+            if let storage = browsing {
+                StorageDirectoryBrowser(storageID: storage.id, root: .root)
+                    .environmentObject(library)
+            }
         }
         #endif
         .alert("重命名存储", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
@@ -512,7 +601,6 @@ struct StorageDirectoryBrowser: View {
         .lucentPageTitle(directoryTitle)
         .lucentNavigationTitleStyle()
         .toolbar {
-            ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
             ToolbarItem(placement: .primaryAction) { Button(selectionMode ? "取消选择" : "选择目录") { selectionMode.toggle(); if !selectionMode { selected = [] } } }
         }
         #endif
@@ -673,35 +761,68 @@ private struct DirectoryImportReview: View {
     @State private var importing = false
     @State private var message: String?
     var body: some View {
-        Form {
-            Section {
-                Text("每个目录独立命名、扫描和管理。").foregroundStyle(.secondary)
-            }
-            ForEach(directories) { directory in
-                Section(directory.path.isEmpty ? "根目录" : directory.path) {
-                    TextField("文件源名称", text: Binding(get: { names[directory.identifier] ?? defaultName(directory) }, set: { names[directory.identifier] = $0 }))
-                }
-            }
-            Section { Toggle("导入后立即扫描", isOn: $scanImmediately) } footer: { Text("扫描在后台任务中进行，你可以继续浏览。仅扫描选中的目录及其子目录。") }
-            if let message { Section { Text(LocalizedStringKey(message)).foregroundStyle(.red) } }
+        #if os(macOS)
+        MacConnectionSheet(title: "导入文件源", cancelTitle: "返回", cancelDisabled: importing,
+                           height: min(580, 245 + 64 * CGFloat(directories.count)), cancel: { dismiss() }) {
+            fields
+        } action: {
+            importButton
         }
-        .lucentPageTitle("导入文件源").lucentNavigationTitleStyle()
-        .toolbar {
-            ToolbarItem(placement: .cancellationAction) { Button("返回") { dismiss() } }
-            ToolbarItem(placement: .confirmationAction) {
-                Button("导入 \(directories.count) 个") {
-                    importing = true
-                    Task { @MainActor in
-                    defer { importing = false }
-                    do {
-                        try await library.importDirectories(storageID: storageID, directories: directories.map { ($0, names[$0.identifier] ?? defaultName($0)) }, scanImmediately: scanImmediately)
-                        finished()
-                    } catch { message = error.localizedDescription }
-                    }
-                }.disabled(importing || directories.contains { (names[$0.identifier] ?? defaultName($0)).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+        #else
+        Form { fields }
+            .lucentPageTitle("导入文件源").lucentNavigationTitleStyle()
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("返回") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { importButton }
             }
-        }
+        #endif
     }
+
+    @ViewBuilder private var fields: some View {
+        #if !os(macOS)
+        Section { Text("每个目录独立命名、扫描和管理。").foregroundStyle(.secondary) }
+        #endif
+        ForEach(directories) { directory in
+            Section {
+                TextField("文件源名称", text: Binding(
+                    get: { names[directory.identifier] ?? defaultName(directory) },
+                    set: { names[directory.identifier] = $0 }
+                ))
+            } header: {
+                Text(directory.path.isEmpty ? "根目录" : directory.path)
+                    #if os(macOS)
+                    .lineLimit(1).truncationMode(.middle)
+                    .help(directory.path)
+                    #endif
+            }
+        }
+        Section {
+            Toggle("导入后立即扫描", isOn: $scanImmediately)
+        } footer: {
+            #if !os(macOS)
+            Text("扫描在后台任务中进行，你可以继续浏览。仅扫描选中的目录及其子目录。")
+            #endif
+        }
+        if let message { Section { Text(message).foregroundStyle(.red) } }
+    }
+
+    private var importButton: some View {
+        Button(importing ? "正在导入" : "导入 \(directories.count) 个") {
+            importing = true
+            Task { @MainActor in
+                defer { importing = false }
+                do {
+                    let entries = directories.map { ($0, names[$0.identifier] ?? defaultName($0)) }
+                    try await library.importDirectories(storageID: storageID, directories: entries, scanImmediately: scanImmediately)
+                    finished()
+                } catch { message = error.localizedDescription }
+            }
+        }
+        .disabled(importing || directories.contains {
+            (names[$0.identifier] ?? defaultName($0)).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        })
+    }
+
     private func defaultName(_ directory: StorageDirectory) -> String {
         directory.path.isEmpty ? (library.libraryStorages.first { $0.id == storageID }?.name ?? "全部目录") : directory.name
     }

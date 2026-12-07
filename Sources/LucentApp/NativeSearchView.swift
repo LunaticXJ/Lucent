@@ -94,7 +94,6 @@ struct NativeSearchView: View {
     @Environment(\.contentLocalizationID) private var contentLocalizationID
     @EnvironmentObject private var library: LibraryStore
     @ObservedObject var model: NativeSearchModel
-    @FocusState private var searchFocused: Bool
     @ObservedObject private var recommendationModel: NativeHomeModel
     init(model: NativeSearchModel) {
         self.model = model
@@ -286,8 +285,6 @@ struct NativeSearchView: View {
 
     private var searchField: some View {
         TextField("搜索电影或剧集", text: $model.query).submitLabel(.search).onSubmit(search)
-            .focused($searchFocused)
-            .task(id: model.focusRequest) { searchFocused = true }
     }
 
     private var recommendationEntries: [NativeMediaEntry] {

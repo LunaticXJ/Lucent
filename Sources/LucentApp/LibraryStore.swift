@@ -189,7 +189,13 @@ final class LibraryStore: ObservableObject {
     }
 
     init() {
-        let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        #if os(tvOS)
+        // tvOS only permits writable app files in purgeable storage.
+        let storageDirectory: FileManager.SearchPathDirectory = .cachesDirectory
+        #else
+        let storageDirectory: FileManager.SearchPathDirectory = .applicationSupportDirectory
+        #endif
+        let directory = FileManager.default.urls(for: storageDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Lucent", isDirectory: true)
         fileURL = directory.appendingPathComponent("library.json")
         do {

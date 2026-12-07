@@ -116,6 +116,9 @@ struct MediaDetailView: View {
             .navigationBarBackButtonHidden(false)
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.hidden, for: .navigationBar)
+            #elseif os(tvOS)
+            .toolbar(.hidden, for: .navigationBar)
+            .toolbar(.hidden, for: .tabBar)
             #endif
             .sheet(item: $advancedDetailItem) { selected in
                 NavigationStack {

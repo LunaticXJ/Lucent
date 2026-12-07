@@ -657,7 +657,8 @@ struct NativeServerEditor: View {
                     LucentFormField("用户名") { TextField("用户名", text: $username) }
                     LucentFormField("密码") {
                         SecureField(existingID == nil ? "选填" : "账户不变时可留空", text: $password)
-                            .textContentType(.password)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
                             .privacySensitive()
                     }
                 }

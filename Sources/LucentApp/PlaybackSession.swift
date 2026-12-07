@@ -1100,7 +1100,10 @@ final class PlaybackSession: ObservableObject {
     }
 
     private func extractPreview(at seconds: Double) async -> CGImage? {
-        guard !isPreparing, !isBuffering, !isSeekingPlayback, engineSwitchTarget == nil else { return nil }
+        guard !isPreparing, engineSwitchTarget == nil else { return nil }
+        #if !os(tvOS)
+        guard !isBuffering, !isSeekingPlayback else { return nil }
+        #endif
         if useAether, let engine = aetherEngineStorage,
            let cached = await engine.scrubThumbnail(atSeconds: seconds, maxWidth: 320) { return cached }
         guard !Task.isCancelled, let url = activePlaybackURL else { return nil }

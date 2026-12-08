@@ -47,9 +47,13 @@ struct MetadataMatchView: View {
                 }
             }
             .navigationTitle("匹配在线资料")
+            #if os(tvOS)
+            .onExitCommand { dismiss() }
+            #else
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
             }
+            #endif
         }
         .task {
             query = item.identity?.seriesName ?? item.title

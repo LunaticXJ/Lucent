@@ -534,7 +534,7 @@ struct MediaDetailView: View {
         NavigationStack {
             Form {
                 SecureField("OpenSubtitles API 密钥", text: $subtitleAPIKey)
-                TextField("语言代码（如 zh-CN、en）", text: $subtitleLanguage)
+                TextField("语言代码", text: $subtitleLanguage, prompt: Text("如 zh-CN、en"))
                 Button("搜索字幕") { searchOnlineSubtitles() }
                     .disabled(subtitleBusy || subtitleAPIKey.isEmpty || subtitleLanguage.isEmpty)
                 if subtitleBusy { ProgressView() }

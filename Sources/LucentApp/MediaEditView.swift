@@ -56,18 +56,23 @@ struct MediaEditView: View {
                     TextField("季", text: $season)
                     TextField("集", text: $number)
                 } else {
-                    TextField("年份（可选）", text: $year)
+                    TextField("年份", text: $year, prompt: Text("可选"))
                 }
-                TextField("片头结束时间（秒，可选）", text: $introEnd)
-                TextField("片尾开始时间（秒，可选）", text: $creditsStart)
+                TextField("片头结束时间", text: $introEnd, prompt: Text("秒，可选"))
+                TextField("片尾开始时间", text: $creditsStart, prompt: Text("秒，可选"))
             }
             .navigationTitle("编辑资料")
             .toolbar {
+                #if !os(tvOS)
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                #endif
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存", action: save).disabled(!canSave)
                 }
             }
+            #if os(tvOS)
+            .onExitCommand { dismiss() }
+            #endif
         }
         .frame(minWidth: 350, minHeight: 320)
     }

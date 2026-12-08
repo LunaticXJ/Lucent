@@ -240,11 +240,15 @@ struct NativeSourcesView: View {
     }
     #endif
     #if os(tvOS)
+    private struct TelevisionStorageEditorRoute: Hashable {
+        let id: UUID
+        let kind: LibraryStorage.Kind
+    }
     @State private var choosingImportStorage = false
     @State private var televisionImportStorage: LibraryStorage?
+    @State private var televisionPendingImportStorage: LibraryStorage?
     @State private var televisionPendingStorageAction: StorageAction?
     @State private var televisionPendingServerKind: NativeServerKind?
-    @State private var televisionPendingImportStorage: LibraryStorage?
     @State private var choosingServerKind = false
     #endif
     @State private var editor: NativeServerEdit?
@@ -358,11 +362,25 @@ struct NativeSourcesView: View {
         }
         #endif
         #if os(tvOS)
-        .navigationDestination(item: $editor) { route in
-            NativeServerEditor(kind: route.kind, existingID: route.existing).environmentObject(library)
+        .sheet(isPresented: $choosingServerKind, onDismiss: {
+            let kind = televisionPendingServerKind
+            televisionPendingServerKind = nil
+            if let kind { editor = .init(id: UUID(), kind: kind) }
+        }) {
+            TVSourceChoiceSheet(title: "连接影视服务器") {
+                ForEach(NativeServerKind.allCases) { kind in
+                    Button {
+                        televisionPendingServerKind = kind
+                        choosingServerKind = false
+                    } label: {
+                        Text(LocalizedStringKey(kind.title)).frame(maxWidth: .infinity)
+                    }
+                }
+            }
         }
-        .onChange(of: editor != nil) { wasEditing, isEditing in
-            if wasEditing && !isEditing { countsRevision = UUID() }
+        .navigationDestination(item: $editor) { route in
+            NativeServerEditor(kind: route.kind, existingID: route.existing, onSaved: { countsRevision = UUID() })
+                .environmentObject(library)
         }
         #else
         .sheet(item: $editor, onDismiss: { countsRevision = UUID() }) { route in NativeServerEditor(kind: route.kind, existingID: route.existing).environmentObject(library) }
@@ -377,7 +395,7 @@ struct NativeSourcesView: View {
         }) {
             Group {
                 #if os(tvOS)
-                TVSecondaryFormLayout(title: "存储", showsCancel: false) { storageManagerContent }
+                TVSecondaryFormLayout(title: "存储") { storageManagerContent }
                 #else
                 NavigationStack { storageManagerContent }
                 #endif
@@ -505,23 +523,7 @@ struct NativeSourcesView: View {
             Button("连接影视服务器", systemImage: "plus") {
                 choosingServerKind = true
             }
-            .sheet(isPresented: $choosingServerKind, onDismiss: {
-                if let kind = televisionPendingServerKind {
-                    televisionPendingServerKind = nil
-                    editor = .init(id: UUID(), kind: kind)
-                }
-            }) {
-                TVSourceChoiceSheet(title: "连接影视服务器") {
-                    ForEach(NativeServerKind.allCases) { kind in
-                        Button {
-                            televisionPendingServerKind = kind
-                            choosingServerKind = false
-                        } label: {
-                            Text(LocalizedStringKey(kind.title)).frame(maxWidth: .infinity)
-                        }
-                    }
-                }
-            }
+
         }
     }
 
@@ -558,38 +560,12 @@ struct NativeSourcesView: View {
                 TVSecondaryPageHeader(title: "聚合媒体库", horizontalInset: 0) { EmptyView() }
                 VStack(spacing: 24) {
                     televisionSourceActions {
-                        Button("添加存储", systemImage: "externaldrive.badge.plus") { addingStorage = true }
-                            .sheet(isPresented: $addingStorage, onDismiss: {
-                                if let action = televisionPendingStorageAction {
-                                    televisionPendingStorageAction = nil
-                                    dispatchStorage(action)
-                                }
-                            }) {
-                                TVSourceChoiceSheet(title: "添加存储") {
-                                    storageChoices { action in
-                                        televisionPendingStorageAction = action
-                                        addingStorage = false
-                                    }
-                                    .labelStyle(.titleOnly)
-                                }
-                            }
+                        Button("添加存储", systemImage: "externaldrive.badge.plus") {
+                            guard !addingStorage, selectedStorage == nil else { return }
+                            televisionPendingStorageAction = nil
+                            addingStorage = true
+                        }
                         Button("导入文件源", systemImage: "folder.badge.plus") { choosingImportStorage = true }
-                            .sheet(isPresented: $choosingImportStorage, onDismiss: {
-                                televisionImportStorage = televisionPendingImportStorage
-                                televisionPendingImportStorage = nil
-                            }) {
-                                TVSourceChoiceSheet(title: "选择存储") {
-                                    if library.libraryStorages.isEmpty { Text("尚未添加存储").foregroundStyle(.secondary) }
-                                    ForEach(library.libraryStorages) { storage in
-                                        Button {
-                                            televisionPendingImportStorage = storage
-                                            choosingImportStorage = false
-                                        } label: {
-                                            Text(storage.name).frame(maxWidth: .infinity)
-                                        }
-                                    }
-                                }
-                            }
                     }
                     AggregateLibraryOverview(manageStorage: { storageManager = true }, importSource: { choosingImportStorage = true },
                                              editStorage: { storage in
@@ -610,10 +586,47 @@ struct NativeSourcesView: View {
         .frame(maxWidth: LucentUI.sourceContentWidth)
         .frame(maxWidth: .infinity)
         .padding(.horizontal, NativeLayout.pageInset)
-        .navigationDestination(isPresented: Binding(
-            get: { selectedStorage != nil }, set: { if !$0 { selectedStorage = nil } }
-        )) {
-            if let storage = selectedStorage { storageEditor(storage, embedded: true) }
+        .sheet(isPresented: $addingStorage, onDismiss: {
+            let action = televisionPendingStorageAction
+            televisionPendingStorageAction = nil
+            if let action { dispatchStorage(action) }
+        }) {
+            TVSourceChoiceSheet(title: "添加存储") {
+                storageChoices { action in
+                    guard addingStorage, televisionPendingStorageAction == nil else { return }
+                    televisionPendingStorageAction = action
+                    addingStorage = false
+                }
+                .labelStyle(.titleOnly)
+            }
+        }
+        .navigationDestination(item: Binding<TelevisionStorageEditorRoute?>(
+            get: { selectedStorage.map { TelevisionStorageEditorRoute(id: $0.id, kind: $0.kind) } },
+            set: { if $0 == nil { closeTelevisionStorageEditor() } }
+        )) { route in
+            StorageConnectionEditor(kind: route.kind == .smb ? .smb : .webDAV,
+                existingID: library.libraryStorages.contains(where: { $0.id == route.id }) ? route.id : nil,
+                close: closeTelevisionStorageEditor, embedded: true)
+                .environmentObject(library)
+        }
+        .sheet(isPresented: $choosingImportStorage, onDismiss: {
+            let storage = televisionPendingImportStorage
+            televisionPendingImportStorage = nil
+            if let storage { televisionImportStorage = storage }
+        }) {
+            TVSourceChoiceSheet(title: "选择存储") {
+                if library.libraryStorages.isEmpty {
+                    Text("尚未添加存储").foregroundStyle(.secondary)
+                }
+                ForEach(library.libraryStorages) { storage in
+                    Button {
+                        televisionPendingImportStorage = storage
+                        choosingImportStorage = false
+                    } label: {
+                        Text(storage.name).frame(maxWidth: .infinity)
+                    }
+                }
+            }
         }
         .navigationDestination(isPresented: Binding(
             get: { televisionImportStorage != nil },
@@ -624,6 +637,12 @@ struct NativeSourcesView: View {
                     .environmentObject(library)
             }
         }
+    }
+    private func closeTelevisionStorageEditor() {
+        televisionPendingStorageAction = nil
+        pendingAdd = false
+        addingStorage = false
+        selectedStorage = nil
     }
     #endif
 
@@ -687,6 +706,7 @@ struct NativeServerEditor: View {
     @Environment(\.dismiss) private var dismiss
     let kind: NativeServerKind
     var existingID: UUID?
+    var onSaved: () -> Void = {}
     @State private var draft = ServerAddressDraft()
     @State private var username = ""
     @State private var password = ""
@@ -716,7 +736,7 @@ struct NativeServerEditor: View {
     @ViewBuilder var body: some View {
         #if os(tvOS)
         TVSecondaryFormLayout(title: existingID == nil ? "连接影视服务器" : "编辑影音服务器",
-                              illustrationAsset: kind.asset, cancel: { dismiss() }) { televisionForm }
+                              illustrationAsset: kind.asset, cancel: { dismiss() }, cancelDisabled: busy) { televisionForm }
         #else
         form
         #endif
@@ -733,7 +753,7 @@ struct NativeServerEditor: View {
                         .background(.regularMaterial, in: Capsule())
                 }
                 LucentFormField("名称") {
-                    TextField("选填（自动获取）", text: $draft.name)
+                    TextField("名称", text: $draft.name, prompt: Text("选填（自动获取）"))
                 }
                 LucentFormField("协议") {
                     Picker("协议", selection: protocolSelection) {
@@ -744,11 +764,11 @@ struct NativeServerEditor: View {
                     .pickerStyle(.segmented)
                 }
                 LucentFormField("服务器地址") {
-                    TextField("必填（127.0.0.1 / sample.com）", text: $draft.host)
+                    TextField("服务器地址", text: $draft.host, prompt: Text("必填（127.0.0.1 / sample.com）"))
                 }
-                LucentFormField("路径") { TextField("选填（/path）", text: $draft.path) }
+                LucentFormField("路径") { TextField("路径", text: $draft.path, prompt: Text("选填（/path）")) }
                 LucentFormField("端口号") {
-                    TextField(defaultPort, text: $draft.port)
+                    TextField("端口号", text: $draft.port, prompt: Text(defaultPort))
                 }
                 if kind != .plex {
                     LucentFormField("使用访问令牌") {
@@ -763,7 +783,7 @@ struct NativeServerEditor: View {
                 }
                 if usesToken || kind == .plex {
                     LucentFormField("访问令牌") {
-                        SecureField(existingID == nil ? "填写访问令牌" : "留空沿用原令牌", text: $token)
+                        SecureField("访问令牌", text: $token, prompt: Text(existingID == nil ? "填写访问令牌" : "留空沿用原令牌"))
                     }
                     if kind.embyKind != nil && existingID == nil {
                         LucentFormField("用户 ID") { TextField("用户 ID", text: $userID) }
@@ -771,7 +791,7 @@ struct NativeServerEditor: View {
                 } else {
                     LucentFormField("用户名") { TextField("用户名", text: $username) }
                     LucentFormField("密码") {
-                        SecureField(existingID == nil ? "选填" : "账户不变时可留空", text: $password)
+                        SecureField("密码", text: $password, prompt: Text(existingID == nil ? "选填" : "账户不变时可留空"))
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .privacySensitive()
@@ -825,7 +845,7 @@ struct NativeServerEditor: View {
                     }
                     #endif
                     if usesToken || kind == .plex {
-                        SecureField(existingID == nil ? "访问令牌" : "留空沿用原令牌", text: $token)
+                        SecureField("访问令牌", text: $token, prompt: existingID == nil ? nil : Text("留空沿用原令牌"))
                         if kind.embyKind != nil && existingID == nil { TextField("用户 ID", text: $userID) }
                     } else {
                         TextField("用户名", text: $username)
@@ -893,7 +913,11 @@ struct NativeServerEditor: View {
                 let saved = usesToken ? await library.addJellyfin(address: address, token: token) : await library.addJellyfin(address: address, username: username, password: password)
                 if saved { savedID = library.jellyfinSources.last?.id }
             } else if await library.addPlex(address: address, token: token) { savedID = library.plexSources.last?.id }
-            if let savedID { library.renameServer(id: savedID, name: draft.name); dismiss() }
+            if let savedID {
+                library.renameServer(id: savedID, name: draft.name)
+                onSaved()
+                dismiss()
+            }
             else { error = library.errorMessage ?? "连接失败"; library.errorMessage = nil }
         }
     }

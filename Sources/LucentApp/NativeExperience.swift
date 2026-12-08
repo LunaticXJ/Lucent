@@ -772,7 +772,6 @@ struct TVSecondaryFormLayout<Content: View>: View {
     var illustrationAsset: String? = nil
     var cancel: (() -> Void)? = nil
     var cancelDisabled = false
-    var showsCancel = true
     @ViewBuilder let content: () -> Content
 
     @ViewBuilder private var pageContent: some View {
@@ -787,13 +786,15 @@ struct TVSecondaryFormLayout<Content: View>: View {
 
     var body: some View {
         pageContent
-            .modifier(TVSecondaryPageChrome(title: title, actionTitle: showsCancel ? "取消" : nil, actionDisabled: cancelDisabled,
-                                            actionSize: .regular, horizontalInset: 0, matchesSourceTab: true) {
-                if let cancel { cancel() } else { dismiss() }
-            })
+            .modifier(TVSecondaryPageChrome(title: title, actionSize: .regular,
+                                            horizontalInset: 0, matchesSourceTab: true))
             .frame(maxWidth: LucentUI.sourceContentWidth)
             .frame(maxWidth: .infinity)
             .padding(.horizontal, NativeLayout.pageInset)
+            .onExitCommand {
+                guard !cancelDisabled else { return }
+                if let cancel { cancel() } else { dismiss() }
+            }
     }
 }
 

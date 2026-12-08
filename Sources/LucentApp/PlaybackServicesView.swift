@@ -42,7 +42,7 @@ struct PlaybackServicesView: View {
                 Section {
                     SecureField("API Key", text: $key).lucentStandaloneFormRow().tvFirstSetting()
                         .tvSettingHelp("API Key", "搜索需 API Key。")
-                    TextField("OpenSubtitles 用户名（可选）", text: $username).lucentStandaloneFormRow()
+                    TextField("OpenSubtitles 用户名", text: $username, prompt: Text("可选")).lucentStandaloneFormRow()
                     .tvSettingHelp("用户名", "填写 OpenSubtitles 用户名以登录账户。")
                     SecureField("密码", text: $password).lucentStandaloneFormRow()
                     .tvSettingHelp("密码", "填写 OpenSubtitles 账户密码。")
@@ -88,12 +88,12 @@ struct PlaybackServicesView: View {
                 }
                 Section {
                     #if os(tvOS)
-                    TextField("", text: $blockedDanmakuWords)
+                    TextField("屏蔽词", text: $blockedDanmakuWords)
                         .lucentStandaloneFormRow()
                         .accessibilityLabel("屏蔽词")
                         .tvSettingHelp("弹幕屏蔽词", "每行输入一个屏蔽词，适用于所有影片。")
                     #else
-                    TextField("", text: $blockedDanmakuWords, axis: .vertical)
+                    TextField("屏蔽词", text: $blockedDanmakuWords, axis: .vertical)
                         .lineLimit(3...8)
                         .accessibilityLabel("屏蔽词")
                     #endif

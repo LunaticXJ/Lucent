@@ -1119,27 +1119,27 @@ struct LibraryView: View {
     private var serverAddressFields: some View {
         VStack(spacing: 20) {
             LucentFormField("名称") {
-                TextField("选填，默认使用服务器地址", text: $serverDraft.name)
+                TextField("名称", text: $serverDraft.name, prompt: Text("选填，默认使用服务器地址"))
                     .textInputAutocapitalization(.never)
             }
             LucentFormField("协议") {
                 Toggle("HTTPS", isOn: $serverDraft.usesHTTPS)
             }
             LucentFormField("服务器地址") {
-                TextField("域名、IP 或完整服务器网址", text: $serverDraft.host)
+                TextField("服务器地址", text: $serverDraft.host, prompt: Text("域名、IP 或完整服务器网址"))
                     .keyboardType(.URL)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .onChange(of: serverDraft.host) { _, _ in serverDraft.absorbPastedAddress() }
             }
             LucentFormField("路径") {
-                TextField("选填，例如 /emby", text: $serverDraft.path)
+                TextField("路径", text: $serverDraft.path, prompt: Text("选填，例如 /emby"))
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .textContentType(nil)
             }
             LucentFormField("端口号") {
-                TextField(serverDraft.usesHTTPS ? "选填，默认 443" : "选填，默认 80", text: $serverDraft.port)
+                TextField("端口号", text: $serverDraft.port, prompt: Text(serverDraft.usesHTTPS ? "选填，默认 443" : "选填，默认 80"))
                     .keyboardType(.numberPad)
             }
         }
@@ -1153,15 +1153,14 @@ struct LibraryView: View {
             }
             if editing ? embyReplacementUsesToken : embyUsesToken {
                 LucentFormField("访问令牌") {
-                    SecureField(editing ? "留空则沿用原令牌" : "必填", text: editing ? $replacementToken : $embyToken)
+                    SecureField("访问令牌", text: editing ? $replacementToken : $embyToken, prompt: Text(editing ? "留空则沿用原令牌" : "必填"))
                 }
                 if !editing {
-                    LucentFormField("用户 ID") { TextField("必填", text: $embyUserID) }
+                    LucentFormField("用户 ID") { TextField("用户 ID", text: $embyUserID, prompt: Text("必填")) }
                 }
             } else {
                 LucentFormField("用户名") {
-                    TextField(editing ? "原用户名" : "必填",
-                              text: editing ? $embyReplacementUsername : $embyUsername)
+                    TextField("用户名", text: editing ? $embyReplacementUsername : $embyUsername, prompt: Text(editing ? "原用户名" : "必填"))
                         .textInputAutocapitalization(.never)
                         .textContentType(.username)
                 }
@@ -1171,12 +1170,11 @@ struct LibraryView: View {
             LucentFormField("登录方式") { Toggle("使用访问令牌", isOn: $jellyfinUsesToken) }
             if jellyfinUsesToken {
                 LucentFormField("访问令牌") {
-                    SecureField(editing ? "留空则沿用原令牌" : "必填",
-                                text: editing ? $replacementToken : $jellyfinToken)
+                    SecureField("访问令牌", text: editing ? $replacementToken : $jellyfinToken, prompt: Text(editing ? "留空则沿用原令牌" : "必填"))
                 }
             } else {
                 LucentFormField("用户名") {
-                    TextField(editing ? "原用户名" : "必填", text: $jellyfinUsername)
+                    TextField("用户名", text: $jellyfinUsername, prompt: Text(editing ? "原用户名" : "必填"))
                         .textInputAutocapitalization(.never)
                         .textContentType(.username)
                 }
@@ -1196,8 +1194,7 @@ struct LibraryView: View {
                 }
             }
             LucentFormField("访问令牌") {
-                SecureField(editing ? "留空则沿用原令牌" : "必填",
-                            text: editing ? $replacementToken : $plexToken)
+                SecureField("访问令牌", text: editing ? $replacementToken : $plexToken, prompt: Text(editing ? "留空则沿用原令牌" : "必填"))
             }
         }
     }
@@ -1385,7 +1382,7 @@ struct LibraryView: View {
         nativeSources
         #else
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 28) { nativeSources }
+            nativeSources
                 .frame(maxWidth: LucentUI.sourceContentWidth, alignment: .leading)
                 .padding(.horizontal, NativeLayout.pageInset)
                 .padding(.bottom, 24)
@@ -1461,15 +1458,12 @@ struct LibraryView: View {
             .toolbar(.hidden, for: .navigationBar)
             .fullScreenCover(isPresented: $showCloud) {
                 NavigationStack { cloudSheet }
-                    .onExitCommand { if !addingCloud { showCloud = false } }
             }
             .fullScreenCover(isPresented: $showDLNA) {
                 NavigationStack { dlnaSheet }
-                    .onExitCommand { showDLNA = false }
             }
             .fullScreenCover(item: $editingCloud) { source in
                 NavigationStack { cloudTokenSheet(source) }
-                    .onExitCommand { editingCloud = nil }
             }
             #else
             .navigationTitle(sourcePageTitle)
@@ -1683,7 +1677,7 @@ struct LibraryView: View {
             Form {
                 Section("Trakt 应用") {
                     TextField("Client ID", text: $traktClientID)
-                    SecureField("Client Secret（留空则沿用已保存值）", text: $traktClientSecret)
+                    SecureField("Client Secret", text: $traktClientSecret, prompt: Text("留空则沿用已保存值"))
                     Text("在 Trakt 创建应用后填写凭据；Secret 保存在本机 Keychain。")
                         .font(.footnote)
                 }
@@ -2000,11 +1994,11 @@ struct LibraryView: View {
             }
             SecureField("OAuth 访问令牌", text: $cloudToken)
                 .lucentStandaloneFormRow()
-            TextField(cloudProvider == .pan123 ? "123 开放平台 clientID" : "OAuth 应用 ID（可选）",
-                      text: $cloudClientID)
+            TextField(cloudProvider == .pan123 ? "123 开放平台 clientID" : "OAuth 应用 ID",
+                      text: $cloudClientID, prompt: Text("可选"))
                 .lucentStandaloneFormRow()
-            SecureField(cloudProvider == .pan123 ? "123 开放平台 clientSecret" : "刷新令牌（可选）",
-                        text: $cloudRefreshToken)
+            SecureField(cloudProvider == .pan123 ? "123 开放平台 clientSecret" : "刷新令牌",
+                        text: $cloudRefreshToken, prompt: Text("可选"))
                 .lucentStandaloneFormRow()
             if cloudProvider == .baiduPan {
                 SecureField("百度开放平台 SecretKey", text: $cloudClientSecret)
@@ -2095,7 +2089,7 @@ struct LibraryView: View {
                     Text(authorization.url.absoluteString)
                         .font(.caption.monospaced())
                     Link("打开 Dropbox 授权页", destination: authorization.url)
-                    TextField("授权页显示的授权码", text: $dropboxAuthorizationCode)
+                    TextField("授权码", text: $dropboxAuthorizationCode, prompt: Text("授权页显示的授权码"))
                         .lucentStandaloneFormRow()
                     Button("换取刷新令牌") {
                         addingCloud = true
@@ -2472,7 +2466,7 @@ struct LibraryView: View {
         NavigationStack {
             Form {
                 Section("连接地址") {
-                    TextField("服务器地址或 IP", text: $smbHost)
+                    TextField("服务器地址", text: $smbHost, prompt: Text("主机名或 IP 地址"))
                     TextField("共享名称", text: $smbShare)
                 }
                 if !smbDiscovery.hosts.isEmpty {
@@ -2483,8 +2477,8 @@ struct LibraryView: View {
                     }
                 }
                 Section("登录账户") {
-                    TextField("用户名（访客可留空）", text: $smbUsername)
-                    SecureField("密码（访客可留空）", text: $smbPassword)
+                    TextField("用户名", text: $smbUsername, prompt: Text("访客可留空"))
+                    SecureField("密码", text: $smbPassword, prompt: Text("访客可留空"))
                 }
                 Text("凭据保存在本机钥匙串。连接后可浏览目录，选择并导入文件源后才会扫描入库。")
                     .font(.footnote)
@@ -2525,8 +2519,8 @@ struct LibraryView: View {
             Form {
                 Section("连接地址") { TextField("地址", text: $webDAVAddress, prompt: Text("https://server.example/videos/").foregroundStyle(.secondary)) }
                 Section("登录账户") {
-                    TextField("用户名（访客可留空）", text: $webDAVUsername)
-                    SecureField("密码（访客可留空）", text: $webDAVPassword)
+                    TextField("用户名", text: $webDAVUsername, prompt: Text("访客可留空"))
+                    SecureField("密码", text: $webDAVPassword, prompt: Text("访客可留空"))
                 }
                 Text("公网地址需要 HTTPS。凭据保存在本机钥匙串。")
                     .font(.footnote).foregroundStyle(.secondary)
@@ -2598,7 +2592,7 @@ struct LibraryView: View {
                 TextField("用户名", text: $editedSMBUsername)
                 Toggle("更新密码", isOn: $replaceSMBPassword)
                 if replaceSMBPassword {
-                    SecureField("新密码（留空表示访客访问）", text: $editedSMBPassword)
+                    SecureField("新密码", text: $editedSMBPassword, prompt: Text("留空表示访客访问"))
                 }
             }
             .navigationTitle("SMB 登录凭据")
@@ -2915,8 +2909,8 @@ struct LibraryView: View {
         NavigationStack {
             Form {
                 TextField("播放列表名称", text: $smartName)
-                TextField("标题包含（可选）", text: $smartTitle)
-                TextField("剧集名称包含（可选）", text: $smartSeries)
+                TextField("标题包含", text: $smartTitle, prompt: Text("可选"))
+                TextField("剧集名称包含", text: $smartSeries, prompt: Text("可选"))
                 Toggle("只显示收藏", isOn: $smartFavorites)
                 Toggle("只显示未看完", isOn: $smartUnwatched)
                 Picker("最近添加", selection: $smartRecentDays) {
@@ -2989,7 +2983,7 @@ struct LibraryView: View {
                     .disabled(newProfileName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
                 Section("家长 PIN") {
-                    SecureField("4–8 位数字", text: $newProfilePIN)
+                    SecureField("家长 PIN", text: $newProfilePIN, prompt: Text("4–8 位数字"))
                     Button("设置或更新 PIN") {
                         if library.configureProfilePIN(newProfilePIN) { newProfilePIN = "" }
                     }

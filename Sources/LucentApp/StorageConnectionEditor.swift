@@ -50,6 +50,14 @@ struct ServerAddressDraft {
 
 
 struct StorageConnectionEditor: View {
+    private func connectionPrompt(_ prompt: LocalizedStringKey) -> Text? {
+        #if os(tvOS)
+        nil
+        #else
+        Text(prompt)
+        #endif
+    }
+
     enum Kind { case smb, webDAV }
     @EnvironmentObject private var library: LibraryStore
     @StateObject private var discovery = SMBDiscovery()
@@ -156,27 +164,27 @@ struct StorageConnectionEditor: View {
         #else
         ScrollView {
             VStack(alignment: .leading, spacing: connectionFieldSpacing) {
-                LucentFormField("名称") { TextField("必填",text:$name) }
+                LucentFormField("名称") { TextField("名称", text: $name, prompt: connectionPrompt("必填")) }
                 LucentFormField("同步") { Toggle("允许云端同步",isOn:$syncAllowed) }
                 if kind == .webDAV {
                     LucentFormField("协议") { Toggle("HTTPS",isOn:$https) }
                 }
-                LucentFormField("服务器地址") { TextField("必填（127.0.0.1 / sample.com）",text:$host).lucentURLInput() }
+                LucentFormField("服务器地址") { TextField("服务器地址", text: $host, prompt: connectionPrompt("必填（127.0.0.1 / sample.com）")).lucentURLInput() }
                 if kind == .webDAV {
-                        LucentFormField("路径") { TextField("选填（默认 /）",text:$path) }
-                LucentFormField("端口号") { TextField(https ? "443" : "80",text:$port).lucentTimeInput() }
+                        LucentFormField("路径") { TextField("路径", text: $path, prompt: connectionPrompt("选填（默认 /）")) }
+                LucentFormField("端口号") { TextField("端口号", text: $port, prompt: connectionPrompt(https ? "443" : "80")).lucentTimeInput() }
                 }
-                LucentFormField("用户名") { TextField("选填，留空以访客身份登录",text:$username).textContentType(.username) }
+                LucentFormField("用户名") { TextField("用户名", text: $username, prompt: connectionPrompt("选填，留空以访客身份登录")).textContentType(.username) }
                 LucentFormField("密码") {
                     #if os(tvOS)
-                    SecureField("选填", text: $password).textContentType(.password).privacySensitive()
+                    SecureField("密码", text: $password).textContentType(.password).privacySensitive()
                     #else
                     LucentPasswordInput(text: $password, visible: $showPassword, placeholder: "选填").privacySensitive()
                     #endif
                 }
                 if kind == .smb {
-                    LucentFormField("域名") { TextField("选填",text:$domain) }
-                    LucentFormField("共享名称") { TextField("必填，也可从下方选择",text:$share) }
+                    LucentFormField("域名") { TextField("域名", text: $domain, prompt: connectionPrompt("选填")) }
+                    LucentFormField("共享名称") { TextField("共享名称", text: $share, prompt: connectionPrompt("必填，也可从下方选择")) }
                     shareDiscovery
                 }
                 if let error { Text(error).font(.footnote).foregroundStyle(.red).frame(maxWidth:.infinity,alignment:.leading) }

@@ -929,7 +929,7 @@ struct LibraryView: View {
 
     private var serverGrid: some View {
         VStack(alignment: .leading, spacing: 18) {
-            LazyVGrid(columns: ServerSourceCard.columns, alignment: .leading, spacing: ServerSourceCard.spacing) {
+            LazyVGrid(columns: SourceCardLayout.columns, alignment: .leading, spacing: SourceCardLayout.spacing) {
                 ForEach(library.embySources) { source in
                     serverCard(id: source.id, name: source.name, kind: "emby", username: source.username,
                                counts: serverMediaCounts[source.id], brandAsset: source.kind.assetName) {

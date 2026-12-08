@@ -71,9 +71,9 @@ struct AggregateLibraryConfigurationView: View {
                 } else {
                     VStack(alignment: .leading, spacing: MacSourceLayout.sectionSpacing) {
                         Text("存储").font(.headline).accessibilityAddTraits(.isHeader)
-                        LazyVGrid(columns: MacStorageCard.columns, alignment: .leading, spacing: 14) {
+                        LazyVGrid(columns: StorageSourceCard.columns, alignment: .leading, spacing: StorageSourceCard.spacing) {
                             ForEach(library.libraryStorages) { storage in
-                                MacStorageCard(storage: storage, sourceCount: library.fileSources.filter { $0.storageID == storage.id }.count,
+                                StorageSourceCard(storage: storage, sourceCount: library.fileSources.filter { $0.storageID == storage.id }.count,
                                     browse: { browsingConfigStorage = storage; showConfigStorageBrowser = true },
                                     edit: { editStorage(storage.id) },
                                     rename: { configStorageName = storage.name; renamingConfigStorage = storage },

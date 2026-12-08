@@ -176,8 +176,7 @@ struct NativeAppShell<Home: View, Sources: View, Search: View, Settings: View>: 
             NavigationStack {
                 LucentFavoritesView()
                     .onExitCommand { showFavorites = false }
-                    .modifier(TVSecondaryPageChrome(title: "收藏", actionTitle: "返回",
-                                                    action: { showFavorites = false }))
+                    .modifier(TVSecondaryPageChrome(title: "收藏"))
             }
             .background { TVAmbientBackground() }
         }

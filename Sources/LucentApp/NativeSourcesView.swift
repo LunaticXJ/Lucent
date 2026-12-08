@@ -163,7 +163,7 @@ struct NativeSourcesView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     ScrollView {
-                        LazyVGrid(columns: ServerSourceCard.columns, alignment: .leading, spacing: ServerSourceCard.spacing) {
+                        LazyVGrid(columns: SourceCardLayout.columns, alignment: .leading, spacing: SourceCardLayout.spacing) {
                             ForEach(servers) { server in serverEntry(server) }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -459,7 +459,7 @@ struct NativeSourcesView: View {
             if servers.isEmpty {
                 TVSourceEmptySection(title: "尚未连接影视服务器")
             } else {
-                LazyVGrid(columns: ServerSourceCard.columns, alignment: .leading, spacing: ServerSourceCard.spacing) {
+                LazyVGrid(columns: SourceCardLayout.columns, alignment: .leading, spacing: SourceCardLayout.spacing) {
                     ForEach(servers) { server in serverEntry(server) }
                 }
             }
@@ -555,7 +555,7 @@ struct NativeSourcesView: View {
     private var televisionLibraryConfiguration: some View {
         ScrollView {
             VStack(spacing: 0) {
-                TVSecondaryPageHeader(title: "配置聚合媒体库", horizontalInset: 0) { EmptyView() }
+                TVSecondaryPageHeader(title: "聚合媒体库", horizontalInset: 0) { EmptyView() }
                 VStack(spacing: 24) {
                     televisionSourceActions {
                         Button("添加存储", systemImage: "externaldrive.badge.plus") { addingStorage = true }

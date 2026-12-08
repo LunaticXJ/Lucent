@@ -433,6 +433,22 @@ extension View {
     }
 }
 
+enum SourceCardLayout {
+    #if os(tvOS)
+    static let scale: CGFloat = 2.35
+    #else
+    static let scale: CGFloat = 1
+    #endif
+
+    static var inset: CGFloat { 13 * scale }
+    static var spacing: CGFloat { 14 * scale }
+    static var height: CGFloat { 108 * scale }
+    static var radius: CGFloat { 22 * scale }
+    static var columns: [GridItem] {
+        [GridItem(.adaptive(minimum: 162 * scale, maximum: 188 * scale), spacing: spacing)]
+    }
+}
+
 struct ServerSourceCard: View {
     enum Connection {
         case unknown, checking, connected, unavailable
@@ -455,17 +471,6 @@ struct ServerSourceCard: View {
         }
     }
 
-    #if os(tvOS)
-    private static let scale: CGFloat = 2.35
-    #else
-    private static let scale: CGFloat = 1
-    #endif
-
-    static var columns: [GridItem] {
-        [GridItem(.adaptive(minimum: 162 * scale, maximum: 188 * scale), spacing: 14 * scale)]
-    }
-    static var spacing: CGFloat { 14 * scale }
-
     let name: String
     let asset: String?
     let accent: Color
@@ -475,8 +480,8 @@ struct ServerSourceCard: View {
     let action: () -> Void
 
     var body: some View {
-        let scale = Self.scale
-        let cornerRadius = 22 * scale
+        let scale = SourceCardLayout.scale
+        let cornerRadius = SourceCardLayout.radius
         let shape = RoundedRectangle(cornerRadius: cornerRadius)
         Button(action: action) {
             VStack(alignment: .leading, spacing: 6 * scale) {
@@ -511,8 +516,13 @@ struct ServerSourceCard: View {
                     .lineLimit(1)
             }
             .font(.system(size: 11 * scale))
-            .padding(13 * scale)
-            .frame(maxWidth: .infinity, minHeight: 108 * scale, alignment: .leading)
+            .padding(SourceCardLayout.inset)
+            #if os(tvOS)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: SourceCardLayout.height)
+            #else
+            .frame(maxWidth: .infinity, minHeight: SourceCardLayout.height, alignment: .leading)
+            #endif
             .background {
                 LucentUI.panel
                     .overlay {

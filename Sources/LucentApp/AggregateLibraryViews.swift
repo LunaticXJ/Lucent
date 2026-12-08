@@ -14,8 +14,6 @@ struct AggregateLibraryOverview: View {
     @State private var browsingStorage: LibraryStorage?
     @State private var storageBrowserShown = false
     @State private var fileSourceBrowserShown = false
-    @Namespace private var overviewCoordinates
-    @State private var storageLabelLeading: CGFloat = 20
     @State private var renamingStorage: LibraryStorage?
     @State private var removingStorage: LibraryStorage?
     #endif
@@ -37,7 +35,6 @@ struct AggregateLibraryOverview: View {
             fileSourceSection
         }
         #if os(tvOS)
-        .coordinateSpace(name: overviewCoordinates)
         .navigationDestination(isPresented: $storageBrowserShown) {
             if let storage = browsingStorage {
                 StorageDirectoryBrowser(storageID: storage.id, root: .root)
@@ -146,36 +143,20 @@ struct AggregateLibraryOverview: View {
             if library.libraryStorages.isEmpty {
                 TVSourceEmptySection(title: "尚未添加")
             } else {
-                VStack(spacing: 16) {
+                LazyVGrid(columns: StorageSourceCard.columns, alignment: .leading, spacing: StorageSourceCard.spacing) {
                     ForEach(library.libraryStorages) { storage in
-                        Button {
-                            browsingStorage = storage
-                            storageBrowserShown = true
-                        } label: {
-                            TVSourceCardLabel(
-                                symbol: storage.icon,
-                                title: Text(storage.name),
-                                detail: storage.subtitle.isEmpty ? nil : Text(storage.subtitle)
-                            )
-                            .onGeometryChange(for: CGFloat.self) { geometry in
-                                geometry.frame(in: .named(overviewCoordinates)).minX
-                            } action: { leading in
-                                if storage.id == library.libraryStorages.first?.id {
-                                    storageLabelLeading = max(0, leading)
-                                }
-                            }
-                        }
-                        .buttonStyle(.bordered)
-                        .buttonBorderShape(.roundedRectangle)
-                        .contextMenu {
-                            if storage.kind != .local && storage.kind != .dlna {
-                                Button("编辑连接", systemImage: "slider.horizontal.3") { editStorage(storage) }
-                            }
-                            Button("重命名", systemImage: "pencil") { name = storage.name; renamingStorage = storage }
-                            Button("移除存储", systemImage: "trash", role: .destructive) { removingStorage = storage }
-                        }
+                        StorageSourceCard(storage: storage,
+                            sourceCount: library.fileSources.filter { $0.storageID == storage.id }.count,
+                            browse: {
+                                browsingStorage = storage
+                                storageBrowserShown = true
+                            },
+                            edit: { editStorage(storage) },
+                            rename: { name = storage.name; renamingStorage = storage },
+                            remove: { removingStorage = storage })
                     }
                 }
+                .focusSection()
             }
         }
         .alert("重命名存储", isPresented: Binding(get: { renamingStorage != nil }, set: { if !$0 { renamingStorage = nil } }), presenting: renamingStorage) { storage in
@@ -231,7 +212,7 @@ struct AggregateLibraryOverview: View {
             televisionMetric("待匹配", value: items.filter { $0.metadata == nil }.count, symbol: "magnifyingglass",
                              scanning: library.fileSources.contains { library.isScanningFileSource($0.id) })
         }
-        .padding(.horizontal, TVSourceCardLabel.inset + storageLabelLeading)
+        .padding(.horizontal, StorageSourceCard.inset)
         .padding(.vertical, 20)
         .modifier(LucentGlass(shape: RoundedRectangle(cornerRadius: LucentUI.sectionRadius)))
         #else
@@ -392,9 +373,18 @@ struct AggregateLibraryOverview: View {
     }
 }
 
-#if os(macOS)
-struct MacStorageCard: View {
-    static let columns = [GridItem(.adaptive(minimum: 168, maximum: 188), spacing: 14)]
+#if os(macOS) || os(tvOS)
+struct StorageSourceCard: View {
+    #if os(tvOS)
+    static var inset: CGFloat { SourceCardLayout.inset }
+    static var spacing: CGFloat { SourceCardLayout.spacing }
+    static var columns: [GridItem] { SourceCardLayout.columns }
+    #else
+    static let inset: CGFloat = 14
+    static let spacing: CGFloat = 14
+    static let columns = [GridItem(.adaptive(minimum: 168, maximum: 188), spacing: spacing)]
+    #endif
+
     let storage: LibraryStorage
     let sourceCount: Int
     let browse: () -> Void
@@ -402,40 +392,60 @@ struct MacStorageCard: View {
     let rename: () -> Void
     let remove: () -> Void
 
+    #if os(macOS)
     @State private var hovered = false
+    #endif
 
     private var canEditConnection: Bool {
         storage.kind == .smb || storage.kind == .webDAV || storage.kind == .cloud
     }
 
     var body: some View {
+        let scale = SourceCardLayout.scale
+        let radius = SourceCardLayout.radius
+        let shape = RoundedRectangle(cornerRadius: radius)
         Button(action: browse) {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 6) {
+            VStack(alignment: .leading, spacing: 6 * scale) {
+                HStack(spacing: 6 * scale) {
                     Text(storage.name).font(.headline).lineLimit(1)
-                    Spacer(minLength: 2)
+                    Spacer(minLength: 2 * scale)
                     Image(systemName: storage.icon).font(.title3).foregroundStyle(.secondary)
+                        #if os(macOS)
                         .opacity(hovered ? 0 : 1)
+                        #endif
                 }
-                Spacer(minLength: 6)
+                Spacer(minLength: 6 * scale)
                 Text(storage.subtitle).font(.caption).lineLimit(1).truncationMode(.middle)
                     .foregroundStyle(.secondary)
                 Label("\(sourceCount)", systemImage: "folder").font(.caption).foregroundStyle(.secondary)
             }
-            .padding(14)
+            .padding(Self.inset)
+            #if os(tvOS)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(RoundedRectangle(cornerRadius: 22))
-        }
-        .buttonStyle(.plain)
-        .frame(minHeight: 108)
-        .background {
-            RoundedRectangle(cornerRadius: 22).fill(LucentUI.panel)
-                .overlay {
-                    RoundedRectangle(cornerRadius: 22).fill(
+            .frame(height: SourceCardLayout.height)
+            #else
+            .frame(maxWidth: .infinity, minHeight: SourceCardLayout.height, alignment: .leading)
+            #endif
+            .background {
+                LucentUI.panel
+                    .overlay {
                         LinearGradient(colors: [.clear, Color.accentColor.opacity(0.12)],
-                                       startPoint: .bottomLeading, endPoint: .topTrailing))
-                }
+                                       startPoint: .bottomLeading, endPoint: .topTrailing)
+                    }
+                    .clipShape(shape)
+            }
+            .contentShape(shape)
+            #if os(tvOS)
+            .contentShape(.hoverEffect, shape)
+            .hoverEffect(.highlight)
+            #endif
         }
+        #if os(tvOS)
+        .buttonStyle(.borderless)
+        .buttonBorderShape(.roundedRectangle(radius: radius))
+        .contentShape(.contextMenuPreview, shape)
+        #else
+        .buttonStyle(.plain)
         .overlay(alignment: .topTrailing) {
             Menu {
                 editActions
@@ -452,8 +462,9 @@ struct MacStorageCard: View {
             .accessibilityHidden(!hovered)
         }
         .onHover { hovered = $0 }
-        .contextMenu { editActions }
         .help(storage.subtitle)
+        #endif
+        .contextMenu { editActions }
     }
     @ViewBuilder private var editActions: some View {
         if canEditConnection { Button("编辑连接", systemImage: "slider.horizontal.3", action: edit) }
@@ -485,9 +496,9 @@ struct StorageManagementView: View {
             } else {
                 #if os(macOS)
                 ScrollView {
-                    LazyVGrid(columns: MacStorageCard.columns, alignment: .leading, spacing: 14) {
+                    LazyVGrid(columns: StorageSourceCard.columns, alignment: .leading, spacing: StorageSourceCard.spacing) {
                         ForEach(library.libraryStorages) { storage in
-                            MacStorageCard(storage: storage, sourceCount: library.fileSources.filter { $0.storageID == storage.id }.count,
+                            StorageSourceCard(storage: storage, sourceCount: library.fileSources.filter { $0.storageID == storage.id }.count,
                                 browse: { browsing = storage; browserShown = true },
                                 edit: { edit(storage.id) },
                                 rename: { renaming = storage; name = storage.name },

@@ -48,6 +48,7 @@ struct LocalizationSettingsView: View {
                     Text("繁体中文").tag("zh-Hant")
                     Text("English").tag("en")
                 }
+                .tvSettingHelp("界面语言", "设置应用界面使用的语言。")
                 LucentSettingsPicker("海报与元数据", selection: $content, value: languageValue(content)) {
                     Text("自动").tag("auto")
                     languageOptions
@@ -64,12 +65,12 @@ struct LocalizationSettingsView: View {
                     languageOptions
                 }
                 .tvSettingHelp("音轨首选语言", "此偏好在下次起播时使用，播放中手动选择优先。")
-            } header: { Text("语言") } footer: { Text("自动使用界面或系统首选语言。字幕和音轨偏好在下次起播时使用；播放中手动选择优先。") }
+            } header: { Text("语言") } footer: { TVSettingsFormFooter("自动使用界面或系统首选语言。字幕和音轨偏好在下次起播时使用；播放中手动选择优先。") }
             Section {
                 Button("更新已有影片的本地化资料") { Task { await library.refreshLocalizedMetadata() } }
                     .disabled(library.enrichingMetadata)
                     .tvSettingHelp("更新已有影片的本地化资料", "按已匹配的 TMDB 编号更新资料。影视服务器资料由服务器提供。")
-            } footer: { Text("按已匹配的 TMDB 编号更新聚合媒体库，不重新识别文件。影视服务器资料由服务器提供。") }
+            } footer: { TVSettingsFormFooter("按已匹配的 TMDB 编号更新聚合媒体库，不重新识别文件。影视服务器资料由服务器提供。") }
         }
             .modifier(LucentSettingsPageStyle())
         .lucentPageTitle("语言与地区").lucentNavigationTitleStyle()

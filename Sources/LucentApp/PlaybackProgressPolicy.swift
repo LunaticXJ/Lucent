@@ -45,13 +45,16 @@ struct PlaybackProgressSettings: View {
                 LucentSettingsPicker("开始记忆进度", selection: $minimum, value: Text("\(Int(minimum))%"), prefersInitialFocus: true) {
                     ForEach([0.0, 1, 2, 3, 5, 10], id: \.self) { Text("\(Int($0))%").tag($0) }
                 }
+                .tvSettingHelp("开始记忆进度", "低于开始比例时不保存续播点。")
                 LucentSettingsPicker("视为播放完成", selection: $completed, value: Text("\(Int(completed))%")) {
                     ForEach([80.0, 85, 90, 95, 98], id: \.self) { Text("\(Int($0))%").tag($0) }
                 }
-            } footer: { Text("低于开始比例时不保存续播点；达到完成比例后标记已看完，下次从头播放。") }
+                .tvSettingHelp("视为播放完成", "达到完成比例后标记为已看完，下次从头播放。")
+            } footer: { TVSettingsFormFooter("低于开始比例时不保存续播点；达到完成比例后标记已看完，下次从头播放。") }
             Section {
                 Toggle("片尾提示下一集", isOn: $nextPrompt)
-            } footer: { Text("达到完成比例后显示提示，当前影片继续播放。") }
+                    .tvSettingHelp("片尾提示下一集", "达到完成比例后显示提示，当前影片继续播放。")
+            } footer: { TVSettingsFormFooter("达到完成比例后显示提示，当前影片继续播放。") }
         }
             .modifier(LucentSettingsPageStyle())
         .navigationTitle("进度记忆")

@@ -25,25 +25,22 @@ struct MovieDetailView: View {
     @State private var serverConnection: (base: String, user: String, token: String, itemID: String)?
 
     @Environment(\.colorScheme) private var colorScheme
-    #if os(tvOS)
-    @Environment(\.accessibilityReduceMotion) private var reducePosterMotion
-    @State private var posterColors: (dark: Color, light: Color)?
-    private var background: Color {
-        guard let posterColors else { return LucentUI.page }
-        return colorScheme == .dark ? posterColors.dark : posterColors.light
-    }
-    #elseif os(macOS)
+    #if os(tvOS) || os(macOS)
     @State private var backgroundArtwork: LucentPlatformImage?
-    #else
+    #endif
+    #if os(tvOS)
+    @Environment(\.tvHomeArtworkSeed) private var homeArtworkSeed
+    private var featuredArtwork: TVHomeArtworkSeed? {
+        homeArtworkSeed?.localizationID == contentLocalizationID ? homeArtworkSeed : nil
+    }
+    @State private var posterScrollOffset: CGFloat = 0
+    #elseif !os(macOS)
     @State private var posterLightColor = Color(red: 0.98, green: 0.95, blue: 0.96)
     private var background: Color { colorScheme == .dark ? Color(red: 0.27, green: 0.22, blue: 0.20) : posterLightColor }
     #endif
 
     private func updatePosterColors(_ image: LucentPlatformImage) {
-        #if os(tvOS)
-        let colors = DetailPosterPalette.colors(from: image, darkFallback: .black)
-        withAnimation(reducePosterMotion ? nil : .easeInOut(duration: 0.55)) { posterColors = colors }
-        #elseif os(macOS)
+        #if os(tvOS) || os(macOS)
         backgroundArtwork = image
         #else
         posterLightColor = DetailPosterPalette.lightColor(from: image)
@@ -165,7 +162,22 @@ struct MovieDetailView: View {
             #if os(tvOS)
             .contentMargins(.horizontal, 0, for: .scrollContent)
             #endif
-            #if os(macOS)
+            #if os(tvOS)
+            .onScrollGeometryChange(for: CGFloat.self) { geometry in
+                max(0, geometry.contentOffset.y + geometry.contentInsets.top)
+            } action: { _, offset in
+                posterScrollOffset = offset
+            }
+            .background {
+                let artworkHeight = max(620, geometry.size.height * detailHeroFraction)
+                TVPinnedDetailArtwork(image: featuredArtwork?.backdrop ?? backgroundArtwork,
+                                      scrollOffset: posterScrollOffset, foregroundFadeHeight: artworkHeight) {
+                    if featuredArtwork?.backdrop == nil {
+                        heroArtwork(width: geometry.size.width, height: artworkHeight, pull: 0)
+                    }
+                }
+            }
+            #elseif os(macOS)
             .background { MacDetailArtworkBackground(image: backgroundArtwork) }
             #else
             .background(background)
@@ -196,6 +208,13 @@ struct MovieDetailView: View {
             await load()
         }
         .task(id: "\(item.id)|\(item.metadata?.providerID ?? 0)|\(contentLocalizationID)") {
+            #if os(tvOS)
+            if let cached = featuredArtwork?.artwork {
+                artwork = cached
+                artworkResolved = true
+                return
+            }
+            #endif
             artwork = nil
             artworkResolved = false
             artworkRetriedID = nil
@@ -205,6 +224,9 @@ struct MovieDetailView: View {
             }
         }
         .onChange(of: detail?.id) { _, _ in
+            #if os(tvOS)
+            guard featuredArtwork?.artwork == nil else { return }
+            #endif
             guard artworkResolved, artwork?.posterURL == nil, let detail else { return }
             Task { await loadArtwork(remote: detail) }
         }
@@ -260,57 +282,74 @@ struct MovieDetailView: View {
         #endif
     }
 
-    private func hero(width: CGFloat, height: CGFloat, pull: CGFloat) -> some View {
-        #if os(macOS)
+    private func heroArtwork(width: CGFloat, height: CGFloat, pull: CGFloat) -> some View {
+        #if os(tvOS)
+        let preferredPoster: URL? = nil
+        #elseif os(macOS)
         let preferredPoster: URL? = server == nil && item.metadata?.backdropPath == nil ? artwork?.posterURL : nil
         #else
         let preferredPoster = artwork?.posterURL
         #endif
-        return ZStack(alignment: .bottom) {
-            ZStack {
-                Group {
-                    if artworkResolved {
-                        SeriesArtwork(baseAddress: server?.base, token: server?.token,
-                                      itemID: server?.itemID, backdrop: preferredPoster == nil,
-                                      fallback: item.metadata?.backdropPath.flatMap { URL(string: "https://image.tmdb.org/t/p/original\($0)") },
-                                      preferredURL: preferredPoster,
-                                      maximumWidth: min(4096, Int((max(width, (height - pull) * 16 / 9) * posterDisplayScale).rounded(.up))), fallbackToBackdrop: true,
-                                      targetPixelSize: CGSize(width: (width * posterDisplayScale).rounded(), height: ((height - pull) * posterDisplayScale).rounded()),
-                                      onImage: updatePosterColors)
-                    } else { DetailSkeletonBlock(cornerRadius: 0) }
-                }
-                .frame(width: width, height: height)
-                .scaleEffect(1 + min(pull / max(height - pull, 1), 0.4), anchor: .top)
-                .clipped()
-                #if os(iOS)
-                .visualEffect { effect, geometry in
-                    effect.offset(y: max(0, -geometry.frame(in: .scrollView(axis: .vertical)).minY))
-                }
-                #endif
-                LinearGradient(colors: [.black.opacity(0.28), .clear],
-                               startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.30))
-            }
+        let catalogBackdrop = item.metadata?.backdropPath.flatMap { URL(string: "https://image.tmdb.org/t/p/original\($0)") }
+        #if os(tvOS)
+        let fallbackArtwork = catalogBackdrop ?? artwork?.backdropURL ?? artwork?.posterURL
+        let fitPortraitArtwork = true
+        #else
+        let fallbackArtwork = catalogBackdrop
+        let fitPortraitArtwork = false
+        #endif
+        return ZStack {
+            detailArtworkView(preferredPoster: preferredPoster, fallbackArtwork: fallbackArtwork,
+                              width: width, height: height, pull: pull, fitPortraitArtwork: fitPortraitArtwork)
             .frame(width: width, height: height)
-            #if os(tvOS)
-            .overlay {
-                LinearGradient(stops: [
-                    .init(color: .clear, location: 0.45),
-                    .init(color: .black.opacity(0.24), location: 0.70),
-                    .init(color: .black.opacity(0.65), location: 1)
-                ], startPoint: .top, endPoint: .bottom)
+            .scaleEffect(1 + min(pull / max(height - pull, 1), 0.4), anchor: .top)
+            .clipped()
+            #if os(iOS)
+            .visualEffect { effect, geometry in
+                effect.offset(y: max(0, -geometry.frame(in: .scrollView(axis: .vertical)).minY))
             }
-            .mask { TVDetailArtworkFade() }
-            #elseif os(macOS)
-            .pinnedHeroArtworkWithShortFade()
-            #else
-            .mask { HeroArtworkFade() }
+            #endif
+            #if !os(tvOS)
+            LinearGradient(colors: [.black.opacity(0.28), .clear],
+                           startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.30))
+            #endif
+        }
+        .frame(width: width, height: height)
+        #if os(tvOS)
+        .mask { TVDetailArtworkFade(scrollOffset: posterScrollOffset, artworkHeight: height) }
+        #elseif os(macOS)
+        .pinnedHeroArtworkWithShortFade(fadeFraction: 0.30)
+        #else
+        .mask { HeroArtworkFade() }
+        #endif
+    }
+
+    @ViewBuilder private func detailArtworkView(preferredPoster: URL?, fallbackArtwork: URL?,
+                                                width: CGFloat, height: CGFloat, pull: CGFloat,
+                                                fitPortraitArtwork: Bool) -> some View {
+        if artworkResolved {
+            SeriesArtwork(baseAddress: server?.base, token: server?.token,
+                          itemID: server?.itemID, backdrop: preferredPoster == nil,
+                          fallback: fallbackArtwork,
+                          preferredURL: preferredPoster,
+                          maximumWidth: min(4096, Int((max(width, (height - pull) * 16 / 9) * posterDisplayScale).rounded(.up))), fallbackToBackdrop: true,
+                          targetPixelSize: CGSize(width: (width * posterDisplayScale).rounded(), height: ((height - pull) * posterDisplayScale).rounded()),
+                          fitPortraitArtwork: fitPortraitArtwork, onImage: updatePosterColors)
+        } else { DetailSkeletonBlock(cornerRadius: 0) }
+    }
+
+    private func hero(width: CGFloat, height: CGFloat, pull: CGFloat) -> some View {
+        ZStack(alignment: .bottom) {
+            #if !os(tvOS)
+            heroArtwork(width: width, height: height, pull: pull)
             #endif
             #if os(tvOS)
             let summary = detail?.overview ?? item.metadata?.summary ?? item.serverSummary ?? ""
             let heroLoading = detail == nil && loadError == nil
+            let titleArtwork = artwork ?? featuredArtwork?.artwork
             TVDetailHero(summary: summary, information: technicalSummary, metadata: televisionMetadata, rating: detail?.communityRating ?? item.metadata?.rating,
-                         isLoading: heroLoading, isTitleLoading: !artworkResolved || heroLoading) {
-                DetailTitleArtwork(url: artwork?.logoURL, title: artwork?.localizedTitle ?? detail?.name ?? item.title,
+                         isLoading: heroLoading, isTitleLoading: !artworkResolved && featuredArtwork?.artwork == nil) {
+                DetailTitleArtwork(url: titleArtwork?.logoURL, title: titleArtwork?.localizedTitle ?? detail?.name ?? item.title,
                                    maximumWidth: 480, maximumHeight: 160, foreground: .white)
             } actions: {
                 VStack(alignment: .leading, spacing: 20) {
@@ -334,7 +373,6 @@ struct MovieDetailView: View {
                         }
                         .lucentNativeGlassButton(expands: true)
                         .font(.caption)
-                        .frame(minHeight: 30)
                         .frame(width: 480)
                         .lucentDetailFocusRow()
                     }
@@ -435,7 +473,7 @@ struct MovieDetailView: View {
             .padding(.bottom, 0)
             #endif
         }
-        .frame(width: width, height: height)
+        .frame(width: width, height: height, alignment: .bottom)
         .clipped()
     }
 
@@ -543,10 +581,7 @@ struct MovieDetailView: View {
     }
 
     private func loadArtwork(remote: JellyfinItem?) async {
-        guard let token = try? KeychainPasswordStore.metadataToken(), !token.isEmpty else {
-            artworkResolved = true
-            return
-        }
+        let token = KeychainPasswordStore.metadataToken
         let remoteArtworkID = TMDBService.artworkID(remote: remote, metadata: nil)
         if let remoteArtworkID {
             guard remoteArtworkID != artworkRetriedID else { return }
@@ -557,7 +592,7 @@ struct MovieDetailView: View {
             language: TMDBService.deviceLanguage, token: token,
             displayWidthPixels: LucentDisplay.maximumArtworkPixels)
         guard !Task.isCancelled else { return }
-        if let result, result.posterURL != nil || artwork == nil { artwork = result }
+        if let result, result.posterURL != nil || result.backdropURL != nil || artwork == nil { artwork = result }
         artworkResolved = true
     }
 }

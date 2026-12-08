@@ -221,6 +221,8 @@ struct LibrarySnapshot: Codable {
     var fileSources: [LibraryFileSource]? = nil
     var storageFileIdentities: [String: UUID]? = nil
     var pendingScopeScanIDs: [UUID]? = nil
+    var pendingScopeMetadataRetryIDs: Set<UUID>? = nil
+    var pendingMetadataRetryItemIDs: Set<UUID>? = nil
     var items: [MediaItem]
     var folders: [FolderSource]
     var smbSources: [SMBSource]?

@@ -23,6 +23,7 @@ enum PlaybackServiceConfiguration {
 enum PlaybackServiceScope { case subtitles, danmaku }
 
 struct PlaybackServicesView: View {
+    @Environment(\.dismiss) private var dismiss
     let scope: PlaybackServiceScope
     @AppStorage("lucent.danmaku.scrollFixedComments") private var scrollFixedComments = false
     @AppStorage("lucent.danmaku.blocked") private var blockedDanmakuWords = ""
@@ -39,30 +40,37 @@ struct PlaybackServicesView: View {
         Form {
             if scope == .subtitles {
                 Section {
-                    SecureField("API Key", text: $key).tvFirstSetting()
-                    TextField("OpenSubtitles 用户名（可选）", text: $username)
-                    SecureField("密码", text: $password)
+                    SecureField("API Key", text: $key).lucentStandaloneFormRow().tvFirstSetting()
+                        .tvSettingHelp("API Key", "搜索需 API Key。")
+                    TextField("OpenSubtitles 用户名（可选）", text: $username).lucentStandaloneFormRow()
+                    .tvSettingHelp("用户名", "填写 OpenSubtitles 用户名以登录账户。")
+                    SecureField("密码", text: $password).lucentStandaloneFormRow()
+                    .tvSettingHelp("密码", "填写 OpenSubtitles 账户密码。")
                     Button(loggedIn ? "重新登录" : "登录账户") { login() }
+                        .tvSettingHelp("登录账户", "登录可使用账户下载额度，约 24 小时后需更新登录状态。")
                         .disabled(key.isEmpty || username.isEmpty || password.isEmpty || busy)
                     if loggedIn {
                         Button("退出账户", role: .destructive) {
                             do { try KeychainPasswordStore.setPlaybackServiceSecret("", key: "opensubtitles-session"); loggedIn = false }
                             catch { status = error.localizedDescription }
                         }
+                        .tvSettingHelp("退出账户", "退出本机的 OpenSubtitles 登录。")
                     }
                     Link("申请 OpenSubtitles API Key", destination: URL(string: "https://www.opensubtitles.com/consumers")!)
+                    .tvSettingHelp("申请 API Key", "打开 OpenSubtitles 的 API Key 申请页面。")
                 } header: { Text("OpenSubtitles") } footer: {
-                    Text("搜索需 API Key；登录可使用账户下载额度。登录状态约 24 小时后需更新。")
+                    TVSettingsFormFooter("搜索需 API Key；登录可使用账户下载额度。登录状态约 24 小时后需更新。")
                 }
             }
             if scope == .danmaku {
                 Section {
                     Toggle("固定弹幕改为滚动", isOn: $scrollFixedComments)
                         .tvFirstSetting()
+                        .tvSettingHelp("固定弹幕改为滚动", "开启后，顶部和底部的固定弹幕都会从右向左滚动。")
                 } header: {
                     Text("显示")
                 } footer: {
-                    Text("开启后，顶部和底部的固定弹幕都会从右向左滚动。")
+                    TVSettingsFormFooter("开启后，顶部和底部的固定弹幕都会从右向左滚动。")
                 }
                 Section {
                     ForEach(danmakuServers) { server in danmakuServerRow(server) }
@@ -72,33 +80,35 @@ struct PlaybackServicesView: View {
                     Button { editingDanmakuServer = CustomDanmakuServer() } label: {
                         Label("添加服务器", systemImage: "plus")
                     }
+                    .tvSettingHelp("添加服务器", "填写兼容弹弹play 的服务器地址，保留鉴权路径。")
+                } header: {
+                    Text("弹幕服务器")
                 } footer: {
-                    Text("支持兼容弹弹play协议的 API。可填写服务器根地址或以 /api/v2 结尾的地址，并保留服务提供的鉴权路径。")
+                    TVSettingsFormFooter("支持兼容弹弹play协议的 API。可填写服务器根地址或以 /api/v2 结尾的地址，并保留服务提供的鉴权路径。")
                 }
                 Section {
                     #if os(tvOS)
-                    TextField("屏蔽词", text: $blockedDanmakuWords)
+                    TextField("", text: $blockedDanmakuWords)
+                        .lucentStandaloneFormRow()
+                        .accessibilityLabel("屏蔽词")
+                        .tvSettingHelp("弹幕屏蔽词", "每行输入一个屏蔽词，适用于所有影片。")
                     #else
-                    TextField("屏蔽词", text: $blockedDanmakuWords, axis: .vertical)
+                    TextField("", text: $blockedDanmakuWords, axis: .vertical)
                         .lineLimit(3...8)
+                        .accessibilityLabel("屏蔽词")
                     #endif
                 } header: {
                     Text("弹幕屏蔽词")
                 } footer: {
-                    Text("每行输入一个屏蔽词，适用于所有影片。")
+                    TVSettingsFormFooter("每行输入一个屏蔽词，适用于所有影片。")
                 }
             }
             if scope == .subtitles {
                 Section {
-                    Button("保存配置") {
-                        do {
-                            if key != (try KeychainPasswordStore.openSubtitlesAPIKey() ?? "") {
-                                try KeychainPasswordStore.setPlaybackServiceSecret("", key: "opensubtitles-session"); loggedIn = false
-                            }
-                            try KeychainPasswordStore.setOpenSubtitlesAPIKey(key.trimmingCharacters(in: .whitespacesAndNewlines))
-                            status = "已保存"
-                        } catch { status = error.localizedDescription }
-                    }.disabled(busy)
+                    #if !os(macOS)
+                    Button("保存配置") { _ = saveSubtitleConfiguration() }.disabled(busy)
+                    .tvSettingHelp("保存配置", "保存字幕搜索所用的 API Key。")
+                    #endif
                     if busy { ProgressView() }
                     if let status { Text(LocalizedStringKey(status)).font(.footnote).foregroundStyle(.secondary) }
                 }
@@ -107,13 +117,32 @@ struct PlaybackServicesView: View {
         .lucentPageTitle(scope == .subtitles ? "字幕服务配置" : "弹幕服务").lucentNavigationTitleStyle()
         .lucentTextInput().autocorrectionDisabled()
         .modifier(LucentSettingsPageStyle())
-        .navigationDestination(item: $editingDanmakuServer) { server in
-            CustomDanmakuServerEditor(server: server,
-                existing: danmakuServers.contains(where: { $0.id == server.id }), save: { newServer in
-                    storeDanmakuServer(newServer)
-                    UserDefaults.standard.set("custom:" + newServer.id.uuidString, forKey: "lucent.danmaku.selectedServer")
-                }, remove: { persistDanmakuServers(danmakuServers.filter { $0.id != server.id }) }).lucentSecondaryPage()
+        #if os(macOS)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if scope == .subtitles {
+                MacSettingsDoneBar(disabled: busy) {
+                    if saveSubtitleConfiguration() { dismiss() }
+                }
+            }
         }
+        .sheet(item: $editingDanmakuServer) { server in
+            NavigationStack { danmakuServerEditor(server) }
+                .frame(width: 580, height: 520)
+        }
+        #else
+        .navigationDestination(item: $editingDanmakuServer) { server in
+            #if os(tvOS)
+            TVSettingsLayout(title: "弹幕服务器", symbol: "server.rack",
+                             initialHelp: "填写弹幕服务器名称和地址。") {
+                danmakuServerEditor(server)
+            }
+            .modifier(TVSecondaryPageChrome(title: "弹幕服务器", actionSize: .regular,
+                                            matchesSourceTab: true, showsTitle: false))
+            #else
+            danmakuServerEditor(server).lucentSecondaryPage()
+            #endif
+        }
+        #endif
         .task {
             if scope == .subtitles {
                 key = (try? KeychainPasswordStore.openSubtitlesAPIKey()) ?? ""
@@ -121,6 +150,30 @@ struct PlaybackServicesView: View {
             }
         }
     }
+    private func saveSubtitleConfiguration() -> Bool {
+        let value = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            if value != (try KeychainPasswordStore.openSubtitlesAPIKey() ?? "") {
+                try KeychainPasswordStore.setPlaybackServiceSecret("", key: "opensubtitles-session")
+                loggedIn = false
+                try KeychainPasswordStore.setOpenSubtitlesAPIKey(value)
+            }
+            status = "已保存"
+            return true
+        } catch {
+            status = error.localizedDescription
+            return false
+        }
+    }
+
+    private func danmakuServerEditor(_ server: CustomDanmakuServer) -> some View {
+        CustomDanmakuServerEditor(server: server,
+            existing: danmakuServers.contains(where: { $0.id == server.id }), save: { newServer in
+                storeDanmakuServer(newServer)
+                UserDefaults.standard.set("custom:" + newServer.id.uuidString, forKey: "lucent.danmaku.selectedServer")
+            }, remove: { persistDanmakuServers(danmakuServers.filter { $0.id != server.id }) })
+    }
+
     private func login() {
         busy = true; status = nil
         Task {
@@ -148,9 +201,11 @@ struct PlaybackServicesView: View {
             }
             .buttonStyle(.plain)
             .tvFirstSetting(server.id == danmakuServers.first?.id)
+                    .tvSettingHelp("弹幕服务器", "编辑这台弹幕服务器的名称和连接地址。")
             Toggle("启用", isOn: Binding(get: { server.enabled }, set: { enabled in
                 var value = server; value.enabled = enabled; storeDanmakuServer(value)
             })).labelsHidden().accessibilityLabel("启用：\(server.displayName)")
+                .tvSettingHelp("启用服务器", "启用后可在播放器中选择此弹幕来源。")
         }
     }
 
@@ -178,39 +233,66 @@ private struct CustomDanmakuServerEditor: View {
     var body: some View {
         Form {
             Section {
-                LabeledContent("名称") { TextField("服务器名称", text: $server.name).multilineTextAlignment(.trailing) }
+                LabeledContent("名称") { TextField("名称", text: $server.name, prompt: Text("服务器名称").foregroundStyle(.secondary))
+                        .labelsHidden().multilineTextAlignment(.trailing)
+                        .tvSettingHelp("名称", "输入播放器来源列表中显示的名称。") }
+                    .lucentStandaloneFormRow()
                 LabeledContent("地址") {
-                    TextField("https://example.com", text: $server.address).multilineTextAlignment(.trailing)
+                    TextField("地址", text: $server.address, prompt: Text(verbatim: "https://example.com").foregroundStyle(.secondary))
+                        .labelsHidden().multilineTextAlignment(.trailing)
                         #if os(iOS)
                         .keyboardType(.URL).textInputAutocapitalization(.never)
                         #endif
                 }
+                .lucentStandaloneFormRow()
+                .tvSettingHelp("地址", "仅填写 API 基础地址，无需填写搜索或弹幕接口路径。")
                 Toggle("启用", isOn: $server.enabled)
-            } footer: { Text("仅填写 API 基础地址，不需要填写搜索或弹幕接口路径。") }
+                    .tvSettingHelp("启用", "允许播放器使用该弹幕来源。")
+            } footer: { TVSettingsFormFooter("仅填写 API 基础地址，不需要填写搜索或弹幕接口路径。") }
             .disabled(busy)
             Section {
                 Button("检测连接") { test() }.disabled(!valid || busy)
+                    .tvSettingHelp("检测连接", "检测搜索接口是否兼容，实际弹幕以播放时的匹配结果为准。")
                 if busy { ProgressView() }
                 if let status { Text(LocalizedStringKey(status)).font(.footnote).foregroundStyle(.secondary) }
-            } footer: { Text("检测会验证搜索接口是否兼容；实际弹幕以播放时的匹配和下载结果为准。") }
+            } footer: { TVSettingsFormFooter("检测会验证搜索接口是否兼容；实际弹幕以播放时的匹配和下载结果为准。") }
             Section {
-                Button("保存配置") {
-                    guard valid else { return }
-                    server.name = server.displayName
-                    server.address = server.address.trimmingCharacters(in: .whitespacesAndNewlines)
-                    save(server); dismiss()
-                }.disabled(!valid || busy)
+                #if !os(macOS)
+                Button("保存配置", action: complete).disabled(!valid || busy)
+                    .tvSettingHelp("保存配置", "保存此弹幕服务器并返回列表。")
+                #endif
                 if existing {
                     Button("删除服务器", role: .destructive) { remove(); dismiss() }.disabled(busy)
+                    .tvSettingHelp("删除服务器", "从可用弹幕来源中移除此服务器。")
                 }
             }
         }
         .lucentPageTitle("弹幕服务器").lucentNavigationTitleStyle()
         .modifier(LucentSettingsPageStyle())
         .autocorrectionDisabled()
+        #if os(tvOS)
+        .scrollClipDisabled()
+        #endif
         .onChange(of: server) { _, _ in status = nil }
+        #if os(macOS)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            MacSettingsDoneBar(title: "保存", cancel: { dismiss() }, complete: complete)
+        }
+        #endif
         .onDisappear { testTask?.cancel() }
     }
+    private func complete() {
+        guard !busy else { return }
+        guard valid else {
+            status = server.displayName.isEmpty ? "请输入服务器名称。" : "请输入有效的服务器地址。"
+            return
+        }
+        server.name = server.displayName
+        server.address = server.address.trimmingCharacters(in: .whitespacesAndNewlines)
+        save(server)
+        dismiss()
+    }
+
     private func test() {
         guard let endpoint = try? server.endpoint() else { return }
         busy = true; status = nil

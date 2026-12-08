@@ -374,6 +374,26 @@ actor TMDBCatalogRecognizer {
         }
         return nil
     }
+    private func numberedSequel(_ input: CatalogRecognitionInput) async throws -> CatalogRecognitionResult? {
+        guard input.kind != .tv, let year = input.year else { return nil }
+        let separator = CharacterSet(charactersIn: ":：")
+        let pattern = #"(?<=\p{Han})[1-9][0-9]?\s*(?=[:：])"#
+        var matches = Set<Int>()
+        for title in input.names where title.rangeOfCharacter(from: separator) != nil {
+            let key = Self.nameKey(title)
+            let values = try await candidates(title, .movie, year)
+            for value in values where Int(value.year ?? "") == year {
+                let matchesTitle = directNames(value).contains { name in
+                    let unnumbered = name.replacingOccurrences(of: pattern, with: "", options: .regularExpression)
+                    return unnumbered != name && Self.nameKey(unnumbered) == key
+                }
+                if matchesTitle { matches.insert(value.id) }
+            }
+        }
+        guard matches.count == 1, let id = matches.first else { return nil }
+        return .init(id: id, kind: .movie, reason: "同年份续集编号差异")
+    }
+
     func recognize(_ input: CatalogRecognitionInput) async throws -> CatalogRecognitionResult? {
         if let value = recognized[input] { return value }
         if unmatched.contains(input) { return nil }
@@ -413,7 +433,7 @@ actor TMDBCatalogRecognizer {
                 if let value = try await choose(title, kind: .unknown, year: nil) { return value }
             }
         }
-        return nil
+        return try await numberedSequel(input)
     }
 }
 

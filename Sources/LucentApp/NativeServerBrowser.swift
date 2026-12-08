@@ -21,7 +21,11 @@ struct NativeEntryPage: View {
     let route: NativeEntryRoute
     var body: some View {
         switch route {
-        case .detail(let id): MediaDetailView(itemID: id)
+        case .detail(let id):
+            MediaDetailView(itemID: id)
+                #if os(tvOS)
+                .toolbar(.hidden, for: .tabBar)
+                #endif
         case .container(let catalog, let parent, let title):
             if let id = catalog.sourceID, let source = library.embySources.first(where: { $0.id == id }) {
                 EmbyBrowserView(source: source, parentID: parent, title: title, embedded: true)
@@ -70,7 +74,10 @@ struct NativeServerBrowser: View {
     @State private var selected: NativeEntryRoute?
     var body: some View {
         ScrollView {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: NativeLayout.gridMinimum, maximum: NativeLayout.gridMaximum), spacing: NativeLayout.gridSpacing)], alignment: .leading, spacing: 28) {
+            #if os(tvOS)
+            TVSecondaryPageHeader(title: LocalizedStringKey(title)) { refreshButton }
+            #endif
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: NativeLayout.gridMinimum, maximum: NativeLayout.gridMaximum), spacing: browserGridSpacing)], alignment: .leading, spacing: browserGridSpacing) {
                 ForEach(entries) { entry in
                     Group {
                         #if os(macOS)
@@ -79,21 +86,50 @@ struct NativeServerBrowser: View {
                         }
                         .buttonStyle(.plain)
                         #else
-                        Button { selected = entry.destination(in: library) } label: { NativeMediaCard(entry: entry) }
-                            .lucentContentButtonStyle()
+                        Button { selected = entry.destination(in: library) } label: {
+                            NativeMediaCard(entry: entry, captionSpacing: 30)
+                        }
+                        .buttonStyle(.borderless)
+                        .buttonBorderShape(.roundedRectangle)
                         #endif
                     }
                     .task { if entry.id == entries.suffix(6).first?.id { await load() } }
                 }
-            }.padding(NativeLayout.pageInset)
+            }
+            #if os(tvOS)
+            .padding(.horizontal, NativeLayout.pageInset)
+            .padding(.top, TVMorePageLayout.gridTopInset)
+            .padding(.bottom, 32)
+            #else
+            .padding(NativeLayout.pageInset)
+            #endif
             if busy { LucentLoadingView(title: "正在读取内容").padding(30) }
             if let error { LucentStateView(title: "读取失败", message: error, actionTitle: "重试") { Task { await load() } } }
             if !busy && error == nil && entries.isEmpty { LucentStateView(title: "暂无影片", symbol: "film") }
             if more && !busy && error == nil && !entries.isEmpty { Button("加载更多") { Task { await load() } }.buttonStyle(.bordered).padding(24) }
-        }.background(LucentUI.page).lucentPageTitle(title)
-            .toolbar { ToolbarItem(placement: .primaryAction) { Button("刷新", systemImage: "arrow.clockwise") { Task { await load(reset: true) } }.disabled(busy) } }
+        }
+        #if os(tvOS)
+        .scrollClipDisabled()
+        #else
+        .background(LucentUI.page)
+        #endif
+        .lucentCollectionChrome(title: title, televisionMorePage: true) {
+            refreshButton
+        }
             .task { if !loaded { await load(reset: true) } }
             .navigationDestination(item: $selected) { NativeEntryPage(route: $0).environmentObject(library) }
+    }
+    private var refreshButton: some View {
+        Button("刷新", systemImage: "arrow.clockwise") { Task { await load(reset: true) } }
+            .disabled(busy)
+    }
+
+    private var browserGridSpacing: CGFloat {
+        #if os(tvOS)
+        48
+        #else
+        NativeLayout.gridSpacing
+        #endif
     }
     private func load(reset: Bool = false) async {
         guard !busy, let id = catalog.sourceID else { return }

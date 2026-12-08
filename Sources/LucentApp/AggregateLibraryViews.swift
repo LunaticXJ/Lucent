@@ -13,6 +13,7 @@ struct AggregateLibraryOverview: View {
     #if os(tvOS)
     @State private var browsingStorage: LibraryStorage?
     @State private var storageBrowserShown = false
+    @State private var fileSourceBrowserShown = false
     @Namespace private var overviewCoordinates
     @State private var storageLabelLeading: CGFloat = 20
     @State private var renamingStorage: LibraryStorage?
@@ -21,7 +22,15 @@ struct AggregateLibraryOverview: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: overviewSectionSpacing) {
+            #if os(tvOS)
+            VStack(alignment: .leading, spacing: 12) {
+                Text(" ").font(.callout).accessibilityHidden(true)
+                dashboard
+                catalogStatus
+            }
+            #else
             dashboard
+            #endif
             #if os(tvOS)
             storageSection
             #endif
@@ -34,6 +43,14 @@ struct AggregateLibraryOverview: View {
                 StorageDirectoryBrowser(storageID: storage.id, root: .root)
                     .environmentObject(library)
                     .toolbar(.hidden, for: .tabBar)
+            }
+        }
+        .navigationDestination(isPresented: $fileSourceBrowserShown) {
+            if let source = browsing {
+                StorageDirectoryBrowser(storageID: source.storageID,
+                    root: .init(identifier: source.directoryID, name: source.name, path: source.path, isDirectory: true),
+                    allowsSelection: false)
+                    .environmentObject(library)
             }
         }
         #elseif os(iOS)
@@ -90,19 +107,17 @@ struct AggregateLibraryOverview: View {
             #endif
             if library.fileSources.isEmpty {
                 #if os(tvOS)
-                VStack(spacing: 12) {
-                    Image(systemName: "folder")
-                        .font(.system(size: 38, weight: .regular))
-                        .accessibilityHidden(true)
-                    Text("尚未导入")
-                        .font(.callout.weight(.medium))
-                }
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, minHeight: 140)
+                TVSourceEmptySection(title: "尚未导入")
                 #else
                 ContentUnavailableView("尚未导入文件源", systemImage: "folder")
                 #endif
             } else {
+                #if os(tvOS)
+                VStack(spacing: 16) {
+                    ForEach(library.fileSources) { sourceRow($0) }
+                }
+                .focusSection()
+                #else
                 VStack(spacing: 0) {
                     ForEach(library.fileSources) { source in
                         sourceRow(source)
@@ -113,7 +128,13 @@ struct AggregateLibraryOverview: View {
                 }
                 .background(LucentUI.panel,
                             in: RoundedRectangle(cornerRadius: 22))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 22)
+                        .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
+                        .allowsHitTesting(false)
+                }
                 .clipShape(RoundedRectangle(cornerRadius: 22))
+                #endif
             }
         }
     }
@@ -123,8 +144,7 @@ struct AggregateLibraryOverview: View {
         VStack(alignment: .leading, spacing: 12) {
             TVSourceSectionTitle(title: "存储")
             if library.libraryStorages.isEmpty {
-                Text("尚未添加").font(.callout).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 72)
+                TVSourceEmptySection(title: "尚未添加")
             } else {
                 VStack(spacing: 16) {
                     ForEach(library.libraryStorages) { storage in
@@ -173,6 +193,28 @@ struct AggregateLibraryOverview: View {
 
     #endif
 
+    #if os(tvOS)
+    private var catalogStatus: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let status = library.catalogProcessingStatus {
+                Label {
+                    Text(status.lucentLocalized)
+                        .fixedSize(horizontal: false, vertical: true)
+                } icon: {
+                    if library.enrichingMetadata {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: "info.circle")
+                    }
+                }
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, TVSourceCardLabel.inset)
+    }
+    #endif
+
     private var dashboard: some View {
         let items = library.localLibraryItems.filter { $0.missingSince == nil }
         let matched = library.localCatalogCards
@@ -186,7 +228,8 @@ struct AggregateLibraryOverview: View {
             Divider().frame(height: 56)
             televisionMetric("文件", value: items.count, symbol: "play.rectangle.on.rectangle")
             Divider().frame(height: 56)
-            televisionMetric("待匹配", value: items.filter { $0.metadata == nil }.count, symbol: "magnifyingglass")
+            televisionMetric("待匹配", value: items.filter { $0.metadata == nil }.count, symbol: "magnifyingglass",
+                             scanning: library.fileSources.contains { library.isScanningFileSource($0.id) })
         }
         .padding(.horizontal, TVSourceCardLabel.inset + storageLabelLeading)
         .padding(.vertical, 20)
@@ -223,14 +266,21 @@ struct AggregateLibraryOverview: View {
     }
 
     #if os(tvOS)
-    private func televisionMetric(_ title: LocalizedStringKey, value: Int, symbol: String) -> some View {
+    private func televisionMetric(_ title: LocalizedStringKey, value: Int, symbol: String, scanning: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(value.formatted(.number.locale(LocalizationPreferences.current.displayLocale)))
                 .font(.title2.weight(.semibold))
                 .monospacedDigit()
-            Label(title, systemImage: symbol)
-                .font(.callout.weight(.medium))
-                .foregroundStyle(.secondary)
+            HStack(spacing: 8) {
+                Label(title, systemImage: symbol)
+                if scanning {
+                    ProgressView()
+                        .controlSize(.small)
+                        .accessibilityLabel(Text("正在扫描文件源"))
+                }
+            }
+            .font(.callout.weight(.medium))
+            .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
@@ -243,36 +293,69 @@ struct AggregateLibraryOverview: View {
             Text(LocalizedStringKey(title)).font(.caption).foregroundStyle(.secondary)
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
+    private var fileSourceLabelSpacing: CGFloat {
+        #if os(tvOS)
+        16
+        #else
+        12
+        #endif
+    }
+
     private func sourceRow(_ source: LibraryFileSource) -> some View {
         let storage = library.libraryStorages.first { $0.id == source.storageID }
+        #if os(tvOS)
+        let included = library.isFileSourceIncluded(source.id)
+        let state: LocalizedStringKey = included ? "已启用" : "已禁用"
+        return Button {
+            library.setFileSourceIncluded(!included, id: source.id)
+        } label: {
+            HStack(spacing: 16) {
+                sourceRowLabel(source, storage: storage)
+                Text(state)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+            }
+            .padding(TVSourceCardLabel.inset)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.roundedRectangle)
+        .accessibilityLabel(Text(source.name))
+        .accessibilityValue(Text(state))
+        .contextMenu { sourceActions(source) }
+        #else
         return HStack(spacing: 12) {
-            #if os(tvOS)
-            sourceRowLabel(source, storage: storage)
-                .focusable()
-                .contextMenu { sourceActions(source) }
-            #else
             Button { browsing = source } label: {
                 sourceRowLabel(source, storage: storage)
             }.buttonStyle(.plain)
-            #endif
             Toggle("启用\(source.name)", isOn: Binding(get: { library.isFileSourceIncluded(source.id) },
                 set: { library.setFileSourceIncluded($0, id: source.id) })).labelsHidden()
         }
         .padding(16)
         .contentShape(Rectangle())
-        #if !os(tvOS)
         .contextMenu { sourceActions(source) }
         #endif
     }
 
     private func sourceRowLabel(_ source: LibraryFileSource, storage: LibraryStorage?) -> some View {
-        HStack(spacing: 12) {
+        HStack(spacing: fileSourceLabelSpacing) {
+            #if os(tvOS)
+            TVSourceCardLabel.icon("folder")
+                .accessibilityHidden(true)
+            #else
             Image(systemName: "folder").font(.title2).frame(width: 40)
+            #endif
             VStack(alignment: .leading, spacing: 5) {
                 Text(source.name).font(.subheadline.weight(.semibold)).lineLimit(1)
                 Text("\(storage?.name ?? "存储已移除") / \(source.path.isEmpty ? "根目录" : source.path)")
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 Text(status(source)).font(.caption2).foregroundStyle(source.needsConfirmation ? Color.orange : Color.secondary).lineLimit(1)
+                    #if os(tvOS)
+                    .opacity(source.enabled || source.needsConfirmation ? 1 : 0)
+                    .accessibilityHidden(!source.enabled && !source.needsConfirmation)
+                    #endif
             }
             Spacer(minLength: 0)
         }
@@ -280,10 +363,13 @@ struct AggregateLibraryOverview: View {
     }
 
     @ViewBuilder private func sourceActions(_ source: LibraryFileSource) -> some View {
-        #if !os(tvOS)
-        Button("浏览目录", systemImage: "folder") { browsing = source }
-        #endif
-        Button("重新扫描", systemImage: "arrow.clockwise") { library.scanFileScope(source.id) }
+        Button("浏览目录", systemImage: "folder") {
+            browsing = source
+            #if os(tvOS)
+            fileSourceBrowserShown = true
+            #endif
+        }
+        Button("重新扫描", systemImage: "arrow.clockwise") { library.scanFileScope(source.id, retryUnmatched: true) }
             .disabled(!source.enabled || source.needsConfirmation)
         if library.isScanningFileSource(source.id) {
             Button("停止扫描", systemImage: "stop") { library.stopFileScopeScan(source.id) }
@@ -514,15 +600,18 @@ struct StorageDirectoryBrowser: View {
         get { selection.selectionMode }
         nonmutating set { selection.selectionMode = newValue }
     }
-    init(storageID: UUID, root: StorageDirectory, allowsSelection: Bool = true) {
+    init(storageID: UUID, root: StorageDirectory, allowsSelection: Bool = true,
+         startsInSelectionMode: Bool = false) {
         self.storageID = storageID
         self.root = root
         self.ancestors = []
         self.allowsSelection = allowsSelection
-        _selection = StateObject(wrappedValue: StorageDirectorySelection())
+        let selection = StorageDirectorySelection()
+        selection.selectionMode = startsInSelectionMode
+        _selection = StateObject(wrappedValue: selection)
     }
     fileprivate init(storageID: UUID, root: StorageDirectory,
-                     selection: StorageDirectorySelection? = nil, ancestors: [StorageBreadcrumb] = []) {
+                     selection: StorageDirectorySelection?, ancestors: [StorageBreadcrumb]) {
         self.storageID = storageID
         self.root = root
         self.ancestors = ancestors
@@ -544,7 +633,7 @@ struct StorageDirectoryBrowser: View {
                 List {
                     // In-list selection toggle so choosing directories is always
                     // reachable, independent of the navigation-bar button.
-                    #if os(tvOS) || os(iOS)
+                    #if os(iOS)
                     if allowsSelection {
                         Section {
                             Button(selectionMode ? "取消选择" : "选择目录", systemImage: selectionMode ? "xmark" : "checkmark.circle") {
@@ -567,13 +656,30 @@ struct StorageDirectoryBrowser: View {
                         }
                     }
                 }.lucentDirectoryListStyle()
+                #if os(tvOS)
+                .scrollClipDisabled()
+                .padding(.horizontal, 24)
+                #endif
             }
         }
     }
 
     @ViewBuilder private var directoryPage: some View {
         #if os(tvOS)
-        TVSecondaryFormLayout(title: LocalizedStringKey(directoryTitle)) { directoryContent }
+        directoryContent
+            .modifier(TVSecondaryPageChrome(
+                title: LocalizedStringKey(directoryTitle),
+                actionTitle: allowsSelection ? (selectionMode ? "取消选择" : "选择目录") : nil,
+                actionSize: .regular, matchesSourceTab: true
+            ) {
+                selectionMode.toggle()
+                if !selectionMode { selected = [] }
+            })
+            .padding(.horizontal, NativeLayout.pageInset)
+            .onExitCommand {
+                if let parent = ancestors.last { parent.goBack() }
+                else { dismiss() }
+            }
         #else
         directoryContent
         #endif
@@ -613,7 +719,14 @@ struct StorageDirectoryBrowser: View {
                     }
                     Spacer()
                     Button("下一步") { showingReview = true }.buttonStyle(.borderedProminent).disabled(selected.isEmpty)
-                }.padding(16).background(LucentUI.panel, in: RoundedRectangle(cornerRadius: LucentUI.sectionRadius)).padding(12)
+                }
+                .padding(16)
+                #if os(tvOS)
+                .background(Color(white: 0.13), in: RoundedRectangle(cornerRadius: LucentUI.sectionRadius))
+                #else
+                .background(LucentUI.panel, in: RoundedRectangle(cornerRadius: LucentUI.sectionRadius))
+                #endif
+                .padding(12)
             }
         }
         #if !os(macOS)
@@ -691,14 +804,19 @@ struct StorageDirectoryBrowser: View {
             if !currentRow { Button("浏览目录", systemImage: "folder") { child = entry } }
         }
         #else
+        let selectionColumnWidth: CGFloat = LucentUI.controlSize == 72 ? 64 : 30
+        let rowHeight: CGFloat = LucentUI.controlSize == 72 ? 72 : 40
         HStack(spacing: 12) {
             if selectionMode {
                 Button { toggle(entry) } label: {
                     Image(systemName: covered ? "checkmark.circle.fill" : "circle").font(.title3)
                         .foregroundStyle(existing == nil ? Color.primary : Color.secondary)
-                        .frame(width: LucentUI.controlSize == 72 ? 64 : 30, height: LucentUI.controlSize == 72 ? 72 : 40)
-                }.lucentFormActionStyle().disabled(existing != nil)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }.buttonStyle(.plain).disabled(existing != nil)
                     .accessibilityLabel("选择\(entry.name)")
+                    .frame(width: selectionColumnWidth, height: rowHeight)
+            } else {
+                Color.clear.frame(width: selectionColumnWidth, height: rowHeight).accessibilityHidden(true)
             }
             Button {
                 if currentRow { if selectionMode { toggle(entry) } }
@@ -768,6 +886,26 @@ private struct DirectoryImportReview: View {
         } action: {
             importButton
         }
+        #elseif os(tvOS)
+        Form { fields }
+            .modifier(LucentSettingsPageStyle())
+            .scrollClipDisabled()
+            .padding(.horizontal, NativeLayout.pageInset + 24)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                TVSecondaryPageHeader(title: "导入文件源") {
+                    importButton
+                        .font(.callout)
+                        .controlSize(.regular)
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.capsule)
+                }
+            }
+            .ignoresSafeArea(edges: .top)
+            .background(TVAmbientBackground())
+            .navigationBarBackButtonHidden(true)
+            .toolbar(.hidden, for: .navigationBar)
+            .toolbar(.hidden, for: .tabBar)
+            .onExitCommand { if !importing { dismiss() } }
         #else
         Form { fields }
             .lucentPageTitle("导入文件源").lucentNavigationTitleStyle()
@@ -779,7 +917,13 @@ private struct DirectoryImportReview: View {
     }
 
     @ViewBuilder private var fields: some View {
-        #if !os(macOS)
+        #if os(tvOS)
+        Section {
+            EmptyView()
+        } header: {
+            Text("每个目录独立命名、扫描和管理。").foregroundStyle(.secondary)
+        }
+        #elseif !os(macOS)
         Section { Text("每个目录独立命名、扫描和管理。").foregroundStyle(.secondary) }
         #endif
         ForEach(directories) { directory in
@@ -788,6 +932,7 @@ private struct DirectoryImportReview: View {
                     get: { names[directory.identifier] ?? defaultName(directory) },
                     set: { names[directory.identifier] = $0 }
                 ))
+                .lucentStandaloneFormRow()
             } header: {
                 Text(directory.path.isEmpty ? "根目录" : directory.path)
                     #if os(macOS)

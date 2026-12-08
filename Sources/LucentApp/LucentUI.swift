@@ -378,17 +378,14 @@ struct LucentSettingsPicker<Selection: Hashable, Options: View>: View {
             Picker(title, selection: $selection, content: options)
                 .pickerStyle(.inline)
         } label: {
-            HStack {
-                Text(title)
-                Spacer()
-                value
-                Image(systemName: "chevron.up.chevron.down")
-                    .imageScale(.small)
-            }
-            .frame(maxWidth: .infinity, minHeight: LucentUI.controlSize, alignment: .leading)
-            .contentShape(Rectangle())
+            LucentSettingsRow(title: title, icon: nil, value: value)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
         }
         .menuStyle(.button)
+        .buttonBorderShape(.capsule)
+        .listRowInsets(EdgeInsets())
+        .listRowBackground(Color.clear)
         .tvFirstSetting(prefersInitialFocus)
         .accessibilityLabel(Text(title))
         .accessibilityValue(value)
@@ -436,17 +433,131 @@ extension View {
     }
 }
 
+struct ServerSourceCard: View {
+    enum Connection {
+        case unknown, checking, connected, unavailable
+
+        var label: LocalizedStringKey {
+            switch self {
+            case .unknown: "尚未检测"
+            case .checking: "正在连接"
+            case .connected: "已连接"
+            case .unavailable: "连接异常"
+            }
+        }
+
+        var color: Color {
+            switch self {
+            case .connected: .green
+            case .unavailable: .orange
+            case .unknown, .checking: .gray
+            }
+        }
+    }
+
+    #if os(tvOS)
+    private static let scale: CGFloat = 2.35
+    #else
+    private static let scale: CGFloat = 1
+    #endif
+
+    static var columns: [GridItem] {
+        [GridItem(.adaptive(minimum: 162 * scale, maximum: 188 * scale), spacing: 14 * scale)]
+    }
+    static var spacing: CGFloat { 14 * scale }
+
+    let name: String
+    let asset: String?
+    let accent: Color
+    let connection: Connection
+    let counts: (movies: Int, series: Int)?
+    let username: String?
+    let action: () -> Void
+
+    var body: some View {
+        let scale = Self.scale
+        let cornerRadius = 22 * scale
+        let shape = RoundedRectangle(cornerRadius: cornerRadius)
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 6 * scale) {
+                HStack(alignment: .top, spacing: 6 * scale) {
+                    Text(name).font(.system(size: 15 * scale, weight: .semibold)).lineLimit(1)
+                    Group {
+                        if connection == .checking {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Circle().fill(connection.color).frame(width: 6 * scale, height: 6 * scale)
+                        }
+                    }
+                    .padding(.top, 4 * scale)
+                    .accessibilityLabel(Text(connection.label))
+
+                    Spacer(minLength: 2 * scale)
+                    if let asset {
+                        Image(asset).resizable().scaledToFit().frame(width: 32 * scale, height: 32 * scale)
+                            .accessibilityHidden(true)
+                    }
+                }
+                Spacer(minLength: 6 * scale)
+                HStack(spacing: 10 * scale) {
+                    Label(counts.map { String($0.movies) } ?? "—", systemImage: "film")
+                        .accessibilityLabel(Text("电影"))
+                        .accessibilityValue(Text(counts.map { String($0.movies) } ?? "—"))
+                    Label(counts.map { String($0.series) } ?? "—", systemImage: "play.rectangle")
+                        .accessibilityLabel(Text("剧集"))
+                        .accessibilityValue(Text(counts.map { String($0.series) } ?? "—"))
+                }
+                Text(username.flatMap { $0.isEmpty ? nil : $0 } ?? "—")
+                    .lineLimit(1)
+            }
+            .font(.system(size: 11 * scale))
+            .padding(13 * scale)
+            .frame(maxWidth: .infinity, minHeight: 108 * scale, alignment: .leading)
+            .background {
+                LucentUI.panel
+                    .overlay {
+                        LinearGradient(colors: [.clear, accent.opacity(0.17)],
+                                       startPoint: .bottomLeading, endPoint: .topTrailing)
+                    }
+                    .clipShape(shape)
+            }
+            .contentShape(shape)
+            #if os(tvOS)
+            .contentShape(.hoverEffect, shape)
+            .hoverEffect(.highlight)
+            #endif
+        }
+        #if os(tvOS)
+        .buttonStyle(.borderless)
+        .buttonBorderShape(.roundedRectangle(radius: cornerRadius))
+        #else
+        .buttonStyle(.plain)
+        #endif
+        #if !os(macOS)
+        .contentShape(.contextMenuPreview, shape)
+        #endif
+        .accessibilityHint("打开此服务器首页")
+    }
+}
+
 struct LucentSettingsRow: View {
-    let title: String
-    let icon: String
+    let title: LocalizedStringKey
+    let icon: String?
+    var value: Text? = nil
     var body: some View {
         HStack(spacing: 14) {
-            Image(systemName: icon).font(.system(size: LucentUI.controlSize == 72 ? 28 : 17, weight: .medium))
-                .frame(width: LucentUI.controlSize == 72 ? 36 : 24, height: LucentUI.controlSize == 72 ? 36 : 24)
-                .accessibilityHidden(true)
-            Text(LocalizedStringKey(title)).font(.body)
+            if let icon {
+                Image(systemName: icon).font(.system(size: LucentUI.controlSize == 72 ? 28 : 17, weight: .medium))
+                .frame(width: LucentUI.controlSize == 72 ? 36 : 24, height: value == nil && LucentUI.controlSize == 72 ? 36 : 24)
+                    .accessibilityHidden(true)
+            }
+            Text(title).font(.body)
             Spacer(minLength: 6)
-        }.padding(.vertical, 4).contentShape(Rectangle())
+            if let value {
+                value.font(.body)
+                Image(systemName: "chevron.up.chevron.down").imageScale(.small)
+            }
+        }.padding(.vertical, value == nil ? 4 : 0).contentShape(Rectangle())
     }
 }
 
@@ -780,10 +891,11 @@ struct LucentSheetStyle: ViewModifier {
 
 /// Shared geometry for media-library and favorites poster cards.
 struct LucentCatalogPosterLayout<Artwork: View, Caption: View>: View {
+    var spacing: CGFloat = 9
     @ViewBuilder var artwork: () -> Artwork
     @ViewBuilder var caption: () -> Caption
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: spacing) {
             artwork()
             caption()
         }
@@ -819,6 +931,7 @@ extension View {
 /// Collection titles and actions are owned by the system navigation bar.
 private struct LucentCollectionChrome<Trailing: View>: ViewModifier {
     let title: String
+    let televisionMorePage: Bool
     let trailing: Trailing
     @ViewBuilder func body(content: Content) -> some View {
         #if os(iOS)
@@ -828,6 +941,17 @@ private struct LucentCollectionChrome<Trailing: View>: ViewModifier {
             .toolbar(.visible, for: .navigationBar)
             .toolbarRole(.navigationStack)
             .toolbar { ToolbarItem(placement: .topBarTrailing) { trailing } }
+        #elseif os(tvOS)
+        if televisionMorePage {
+            content
+                .ignoresSafeArea(edges: .top)
+                .background { TVAmbientBackground() }
+                .toolbar(.hidden, for: .navigationBar)
+                .toolbar(.hidden, for: .tabBar)
+        } else {
+            content.lucentPageTitle(title)
+                .toolbar { ToolbarItem(placement: .primaryAction) { trailing } }
+        }
         #else
         content.lucentPageTitle(title)
             .toolbar { ToolbarItem(placement: .primaryAction) { trailing } }
@@ -836,9 +960,9 @@ private struct LucentCollectionChrome<Trailing: View>: ViewModifier {
 }
 
 extension View {
-    func lucentCollectionChrome<Trailing: View>(title: String,
+    func lucentCollectionChrome<Trailing: View>(title: String, televisionMorePage: Bool = false,
         @ViewBuilder trailing: () -> Trailing) -> some View {
-        modifier(LucentCollectionChrome(title: title, trailing: trailing()))
+        modifier(LucentCollectionChrome(title: title, televisionMorePage: televisionMorePage, trailing: trailing()))
     }
 }
 
@@ -1062,6 +1186,7 @@ struct MacConnectionSheet<Fields: View, Action: View>: View {
             .padding(.vertical, 14)
         }
         .frame(width: 560, height: height)
+        .fixedSize(horizontal: true, vertical: false)
     }
 }
 #endif
@@ -1078,12 +1203,12 @@ struct EmptyAggregateHome: View {
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
             Text("首页暂无内容").font(.title3.weight(.semibold))
-            Text("配置媒体库或添加影视服务器，即可在首页浏览电影和剧集。")
+            Text("配置媒体库或连接影视服务器，即可在首页浏览电影和剧集。")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
             VStack(spacing: 12) {
                 Button("配置媒体库", action: configure).buttonStyle(.borderedProminent)
-                Button("添加影视服务器", action: addServer).buttonStyle(.bordered)
+                Button("连接影视服务器", action: addServer).buttonStyle(.bordered)
             }
         }
         .multilineTextAlignment(.center)
@@ -1179,3 +1304,18 @@ struct MacMediaDetailHero<Title: View, Actions: View>: View {
     }
 }
 #endif
+
+/// On Apple TV, the focused setting presents its explanation beside the form.
+struct TVSettingsFormFooter: View {
+    let text: LocalizedStringKey
+
+    init(_ text: LocalizedStringKey) { self.text = text }
+
+    var body: some View {
+        #if os(tvOS)
+        EmptyView()
+        #else
+        Text(text)
+        #endif
+    }
+}

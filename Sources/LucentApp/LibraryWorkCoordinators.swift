@@ -38,8 +38,13 @@ final class LibraryScanCoordinator {
 final class MetadataCoordinator {
     private(set) var task: Task<Void, Never>?
     var isRunning: Bool { task != nil }
-    func start(_ operation: @escaping @MainActor () async -> Void) {
+    func start(_ operation: @escaping @MainActor () async -> Void,
+               onFinish: @escaping @MainActor () -> Void = {}) {
         guard task == nil else { return }
-        task = Task { await operation(); task = nil }
+        task = Task {
+            await operation()
+            task = nil
+            onFinish()
+        }
     }
 }

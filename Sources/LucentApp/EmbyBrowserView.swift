@@ -157,8 +157,10 @@ private struct EmbyBrowserPageView: View {
             if isCatalogPage { catalogPage }
             else { genericPage }
         }
+        #if !os(tvOS)
         .background(EmbyBrowserPalette.page)
-        .lucentCollectionChrome(title: title) {
+        #endif
+        .lucentCollectionChrome(title: title, televisionMorePage: true) {
             if isCatalogPage && selectedDirectory == nil && selectedItemID == nil { sortMenu }
             else { EmptyView() }
         }
@@ -218,6 +220,8 @@ private struct EmbyBrowserPageView: View {
                 }
             }
         }
+        #elseif os(tvOS)
+        browserContent
         #else
         VStack(spacing: 0) {
             if facet == nil {
@@ -252,18 +256,39 @@ private struct EmbyBrowserPageView: View {
             ["Movie", "Episode", "Video", "MusicVideo"].contains(entry.type)
     }
 
+    private var browserRowSpacing: CGFloat {
+        #if os(tvOS)
+        48
+        #else
+        22
+        #endif
+    }
+
     private var browserContent: some View {
         GeometryReader { geometry in
             #if os(macOS)
             let columns = MacLibraryGrid.columns(landscape: isLibraryOverview)
+            #elseif os(tvOS)
+            let columns = Array(repeating: GridItem(.flexible(), spacing: 48),
+                                count: isLibraryOverview ? LucentUI.libraryOverviewColumnCount : LucentUI.libraryColumnCount)
             #else
             let columns = Array(repeating: GridItem(.flexible(), spacing: 12),
                                 count: isLibraryOverview ? LucentUI.libraryOverviewColumnCount : LucentUI.libraryColumnCount)
             #endif
             ScrollView {
+                #if os(tvOS)
+                TVSecondaryPageHeader(title: LocalizedStringKey(title)) {
+                    if isCatalogPage && selectedDirectory == nil && selectedItemID == nil { sortMenu }
+                }
+                if isCatalogPage && facet == nil {
+                    catalogPicker
+                        .padding(.horizontal, LucentUI.pageInset)
+                        .padding(.bottom, 12)
+                }
+                #endif
                 LazyVStack(spacing: 20) {
                     if entries.isEmpty && !loaded && errorMessage == nil {
-                        LazyVGrid(columns: columns, spacing: 22) {
+                        LazyVGrid(columns: columns, spacing: browserRowSpacing) {
                             ForEach(0..<9, id: \.self) { _ in
                                 VStack(alignment: .leading, spacing: 9) {
                                     LucentSkeleton(radius: LucentUI.cardRadius).aspectRatio(cardAspectRatio, contentMode: .fit)
@@ -273,7 +298,7 @@ private struct EmbyBrowserPageView: View {
                             }
                         }.accessibilityLabel("正在读取目录…")
                     } else {
-                        LazyVGrid(columns: columns, alignment: .leading, spacing: 22) {
+                        LazyVGrid(columns: columns, alignment: .leading, spacing: browserRowSpacing) {
                             ForEach(entries, id: \.id) { entry in
                                 Group {
                                     if showingCategories { categoryLink(entry) }
@@ -289,10 +314,17 @@ private struct EmbyBrowserPageView: View {
                 .padding(MacLibraryGrid.inset)
                 #else
                 .padding(.horizontal, LucentUI.pageInset)
+                #if os(tvOS)
+                .padding(.top, TVMorePageLayout.gridTopInset)
+                #else
                 .padding(.top, 8)
+                #endif
                 #endif
                 .padding(.bottom, 32)
             }
+            #if os(tvOS)
+            .scrollClipDisabled()
+            #endif
             .refreshable { await reload(force: true) }
         }
     }
@@ -302,11 +334,13 @@ private struct EmbyBrowserPageView: View {
             Button { selectedItemID = library.openEmbyItem(sourceID: source.id, remote: entry).id } label: {
                 SeriesPosterTile(source: source, entry: entry)
                     .contentShape(Rectangle())
-            }.lucentContentButtonStyle()
+            }
+            .embyBrowserCardButtonStyle()
         } else {
             Button { openDirectory(entry) } label: {
                 SeriesPosterTile(source: source, entry: entry, folder: true, stretchesImage: isLibraryOverview, aspectRatio: cardAspectRatio)
-            }.lucentContentButtonStyle()
+            }
+            .embyBrowserCardButtonStyle()
         }
     }
 
@@ -320,7 +354,7 @@ private struct EmbyBrowserPageView: View {
         } label: {
             SeriesPosterTile(source: source, entry: entry, folder: true,
                              folderSymbol: section == .genres ? "tag" : "building.2")
-        }.lucentContentButtonStyle()
+        }.embyBrowserCardButtonStyle()
     }
 
     private func openDirectory(_ entry: JellyfinItem) {
@@ -495,8 +529,16 @@ private struct SeriesPosterTile: View {
         library.cardMetadata[LibraryStore.cardKey(sourceID: source.id, itemID: entry.id)]
     }
 
+    private var posterCaptionSpacing: CGFloat {
+        #if os(tvOS)
+        30
+        #else
+        9
+        #endif
+    }
+
     var body: some View {
-        LucentCatalogPosterLayout {
+        LucentCatalogPosterLayout(spacing: posterCaptionSpacing) {
             GeometryReader { geometry in
                 ZStack {
                     LucentArtworkPlaceholder(symbol: folder ? folderSymbol : "film", showsSymbol: displayedArtwork == nil)
@@ -522,6 +564,9 @@ private struct SeriesPosterTile: View {
                 .clipShape(RoundedRectangle(cornerRadius: LucentUI.cardRadius))
             }
             .aspectRatio(aspectRatio, contentMode: .fit)
+            #if os(tvOS)
+            .hoverEffect(.highlight)
+            #endif
         } caption: {
             LucentCatalogCaption(title: metadata?.title ?? entry.name, yearText: folder ? nil : metadata?.year ?? entry.displayYearText)
         }
@@ -540,4 +585,14 @@ private struct SeriesPosterTile: View {
     }
 
 
+}
+
+private extension View {
+    @ViewBuilder func embyBrowserCardButtonStyle() -> some View {
+        #if os(tvOS)
+        buttonStyle(.borderless).buttonBorderShape(.roundedRectangle)
+        #else
+        lucentContentButtonStyle()
+        #endif
+    }
 }

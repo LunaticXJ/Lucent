@@ -17283,24 +17283,24 @@
         }
       }
     },
-    "添加影视服务器": {
+    "连接影视服务器": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "添加影视服务器"
+            "value": "连接影视服务器"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Add Media Server"
+            "value": "Connect Media Server"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "新增影視伺服器"
+            "value": "連接影視伺服器"
           }
         }
       }

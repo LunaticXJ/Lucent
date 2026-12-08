@@ -995,8 +995,8 @@ struct MobileHomeView: View {
         guard localLibrary || canRefreshServerShelves,
               !Task.isCancelled, let source, latest.indices.contains(index) else { return }
         let item = latest[index]
-        guard heroArtworks[item.id] == nil,
-              let token = try? KeychainPasswordStore.metadataToken(), !token.isEmpty else { return }
+        guard heroArtworks[item.id] == nil else { return }
+        let token = KeychainPasswordStore.metadataToken
         let context = homeContext
         let requestedLanguage = LocalizationPreferences.current.contentID
         let result = try? await TMDBService.detailArtwork(remote: (heroDetails[item.id] ?? item).legacyPresentation, metadata: nil,
@@ -1097,45 +1097,33 @@ struct MobileHomeView: View {
                                 if localLibrary { localCollection = LocalCatalogCollection(rawValue: view.id) }
                                 else { browserRoute = HomeBrowserRoute(source: source, parentID: view.id, title: view.name, collectionType: view.legacyPresentation.collectionType) }
                             } label: {
-                                ZStack(alignment: .bottomLeading) {
-                                    if !localLibrary {
-                                        EmbyArtwork(source: source, itemID: view.id,
-                                                    backdrop: false, width: 500, stretchesImage: true)
-                                            .frame(width: HomePalette.categoryWidth,
-                                                   height: HomePalette.categoryHeight)
-                                            .clipped()
-                                    } else if let first = shelves.first(where: { $0.id == view.id })?.items.first,
-                                              let item = HomeSnapshotCache.localItems[first.id] {
-                                        LocalCatalogArtwork(item: item, landscape: true, backdropOnly: true)
-                                            .frame(width: HomePalette.categoryWidth,
-                                                   height: HomePalette.categoryHeight)
-                                            .clipped()
-                                    } else {
-                                        LinearGradient(colors: [.init(red: 0.34, green: 0.51, blue: 0.52),
-                                                                .init(red: 0.18, green: 0.27, blue: 0.36)],
-                                                       startPoint: .topLeading, endPoint: .bottomTrailing)
-                                            .frame(width: HomePalette.categoryWidth,
-                                                   height: HomePalette.categoryHeight)
+                                VStack(alignment: .leading, spacing: 7) {
+                                    Group {
+                                        if !localLibrary {
+                                            EmbyArtwork(source: source, itemID: view.id,
+                                                        backdrop: false, width: 500, stretchesImage: true)
+                                                .frame(width: HomePalette.categoryWidth,
+                                                       height: HomePalette.categoryHeight)
+                                                .clipped()
+                                        } else if let first = shelves.first(where: { $0.id == view.id })?.items.first,
+                                                  let item = HomeSnapshotCache.localItems[first.id] {
+                                            LocalCatalogArtwork(item: item, landscape: true, backdropOnly: true)
+                                                .frame(width: HomePalette.categoryWidth,
+                                                       height: HomePalette.categoryHeight)
+                                                .clipped()
+                                        } else {
+                                            LinearGradient(colors: [.init(red: 0.34, green: 0.51, blue: 0.52),
+                                                                    .init(red: 0.18, green: 0.27, blue: 0.36)],
+                                                           startPoint: .topLeading, endPoint: .bottomTrailing)
+                                                .frame(width: HomePalette.categoryWidth,
+                                                       height: HomePalette.categoryHeight)
+                                        }
                                     }
-                                    LinearGradient(colors: [.clear, .black.opacity(0.82)],
-                                                   startPoint: .center, endPoint: .bottom)
-                                        .frame(width: HomePalette.categoryWidth,
-                                               height: HomePalette.categoryHeight)
-                                    Text(view.name)
-                                        .font(.system(size: HomePalette.isPad ? 16 : 13,
-                                                      weight: .semibold))
-                                        .foregroundStyle(.white)
-                                        .multilineTextAlignment(.leading)
-                                        .lineLimit(2)
-                                        .minimumScaleFactor(0.85)
-                                        .frame(width: HomePalette.categoryWidth - 24,
-                                               alignment: .leading)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                        .padding(12)
+                                    .frame(width: HomePalette.categoryWidth, height: HomePalette.categoryHeight)
+                                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                                    LucentPosterCaption(title: view.name, lines: 1)
                                 }
-                                .frame(width: HomePalette.categoryWidth,
-                                       height: HomePalette.categoryHeight)
-                                .clipShape(RoundedRectangle(cornerRadius: 16))
+                                .frame(width: HomePalette.categoryWidth, alignment: .leading)
                                 .modifier(HomeMatchedSource(key: key, namespace: detailTransition, sourceBackground: themeColor))
                             }
                             .buttonStyle(.plain)

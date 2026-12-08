@@ -53,7 +53,7 @@ struct MetadataMatchView: View {
         }
         .task {
             query = item.identity?.seriesName ?? item.title
-            token = (try? KeychainPasswordStore.metadataToken()) ?? ""
+            token = KeychainPasswordStore.metadataToken
         }
     }
 

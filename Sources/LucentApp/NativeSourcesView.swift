@@ -15,16 +15,70 @@ struct TVSourceSectionTitle: View {
             .accessibilityAddTraits(.isHeader)
     }
 }
+private struct TVSourceChoiceSheet<Choices: View>: View {
+    @Environment(\.dismiss) private var dismiss
+    let title: LocalizedStringKey
+    @ViewBuilder let choices: () -> Choices
+
+    var body: some View {
+        VStack(spacing: 24) {
+            Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+            ViewThatFits(in: .vertical) {
+                choiceRows.fixedSize(horizontal: false, vertical: true)
+                ScrollView {
+                    choiceRows
+                }
+                .scrollClipDisabled()
+                .scrollIndicators(.hidden)
+            }
+            .frame(maxHeight: 540)
+        }
+        .padding(28)
+        .frame(width: 500)
+        .onExitCommand { dismiss() }
+    }
+
+    private var choiceRows: some View {
+        VStack(spacing: 12) { choices() }
+            .frame(maxWidth: .infinity)
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.capsule)
+            .padding(8)
+    }
+}
+
+struct TVSourceEmptySection: View {
+    let title: LocalizedStringKey
+
+    var body: some View {
+        Text(title)
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity, minHeight: 140)
+            .background(LucentUI.panel, in: RoundedRectangle(cornerRadius: LucentUI.sectionRadius))
+            .overlay {
+                RoundedRectangle(cornerRadius: LucentUI.sectionRadius)
+                    .strokeBorder(.primary.opacity(0.24), lineWidth: 1)
+            }
+    }
+}
+
 struct TVSourceCardLabel: View {
     static let inset: CGFloat = 22
     let symbol: String
     let title: Text
     var detail: Text? = nil
     var status: Text? = nil
+    var showsChevron = true
+
+    static func icon(_ symbol: String) -> some View {
+        Image(systemName: symbol).font(.title3).frame(width: 44, height: 44)
+    }
 
     var body: some View {
         HStack(spacing: 20) {
-            Image(systemName: symbol).font(.title3).frame(width: 44, height: 44)
+            Self.icon(symbol)
             VStack(alignment: .leading, spacing: 6) {
                 title.font(.headline).lineLimit(1)
                 if let detail {
@@ -33,7 +87,7 @@ struct TVSourceCardLabel: View {
             }
             Spacer(minLength: 8)
             if let status { status.font(.callout.weight(.medium)) }
-            Image(systemName: "chevron.right").font(.caption)
+            if showsChevron { Image(systemName: "chevron.right").font(.caption) }
         }
         .padding(Self.inset)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -80,6 +134,9 @@ struct NativeSourcesView: View {
     @AppStorage("lucent.library.displayName") private var libraryDisplayName = ""
     #if os(macOS)
     @State private var libraryStorageManager = false
+    @State private var importStorageChooser = false
+    @State private var importStorage: LibraryStorage?
+    @State private var importStorageBrowser = false
     @State private var desktopTab: DesktopTab = .library
 
     private enum DesktopTab {
@@ -97,6 +154,7 @@ struct NativeSourcesView: View {
                         guard let storage = library.libraryStorages.first(where: { $0.id == id }) else { return }
                         if storage.kind == .cloud { editCloud(id) } else { selectedStorage = storage }
                     }, embedded: true)
+                    .environmentObject(library)
             } else {
                 let servers = NativeCatalog.all(in: library).filter { $0.id != "library" }
                 if servers.isEmpty {
@@ -105,8 +163,7 @@ struct NativeSourcesView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     ScrollView {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 168, maximum: 188), spacing: 14)],
-                                  alignment: .leading, spacing: 14) {
+                        LazyVGrid(columns: ServerSourceCard.columns, alignment: .leading, spacing: ServerSourceCard.spacing) {
                             ForEach(servers) { server in serverEntry(server) }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -148,7 +205,7 @@ struct NativeSourcesView: View {
                                 }
                             }
                         } label: {
-                            Label("添加影视服务器", systemImage: "plus").labelStyle(.iconOnly)
+                            Label("连接影视服务器", systemImage: "plus").labelStyle(.iconOnly)
                         }
                     }
                 } else {
@@ -160,7 +217,8 @@ struct NativeSourcesView: View {
                             }
                             Section {
                                 Button("导入文件源", systemImage: "folder.badge.plus") {
-                                    libraryStorageManager = true
+                                    importStorage = nil
+                                    importStorageChooser = true
                                 }
                                 .labelStyle(.titleAndIcon)
                             }
@@ -182,6 +240,11 @@ struct NativeSourcesView: View {
     }
     #endif
     #if os(tvOS)
+    @State private var choosingImportStorage = false
+    @State private var televisionImportStorage: LibraryStorage?
+    @State private var televisionPendingStorageAction: StorageAction?
+    @State private var televisionPendingServerKind: NativeServerKind?
+    @State private var televisionPendingImportStorage: LibraryStorage?
     @State private var choosingServerKind = false
     #endif
     @State private var editor: NativeServerEdit?
@@ -197,6 +260,7 @@ struct NativeSourcesView: View {
     let addDLNA: () -> Void
     let addFolder: () -> Void
     let editCloud: (UUID) -> Void
+    let openServerHome: (String) -> Void
     #if os(tvOS)
     private var sourceOverview: some View {
         VStack(alignment: .leading, spacing: 24) {
@@ -230,6 +294,43 @@ struct NativeSourcesView: View {
         }
         #endif
         #if os(macOS)
+        .sheet(isPresented: $importStorageChooser, onDismiss: {
+            if importStorage != nil { importStorageBrowser = true }
+        }) {
+            NavigationStack {
+                Group {
+                    if library.libraryStorages.isEmpty {
+                        ContentUnavailableView("尚未添加存储", systemImage: "externaldrive")
+                    } else {
+                        List(library.libraryStorages) { storage in
+                            Button {
+                                importStorage = storage
+                                importStorageChooser = false
+                            } label: {
+                                Label {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(storage.name)
+                                        if !storage.subtitle.isEmpty {
+                                            Text(storage.subtitle).font(.caption).foregroundStyle(.secondary)
+                                        }
+                                    }
+                                } icon: { Image(systemName: storage.icon) }
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .navigationTitle("选择存储")
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { importStorageChooser = false } } }
+            }
+            .frame(idealWidth: 600, idealHeight: 500)
+        }
+        .navigationDestination(isPresented: $importStorageBrowser) {
+            if let storage = importStorage {
+                StorageDirectoryBrowser(storageID: storage.id, root: .root, startsInSelectionMode: true)
+                    .environmentObject(library)
+            }
+        }
         .sheet(isPresented: $chooseServer, onDismiss: {
             if let kind = pendingServerKind {
                 pendingServerKind = nil
@@ -237,7 +338,7 @@ struct NativeSourcesView: View {
             }
         }) {
             VStack(alignment: .leading, spacing: 12) {
-                Text("添加影视服务器").font(.headline)
+                Text("连接影视服务器").font(.headline)
                 ForEach(NativeServerKind.allCases) { kind in
                     Button {
                         pendingServerKind = kind
@@ -276,7 +377,7 @@ struct NativeSourcesView: View {
         }) {
             Group {
                 #if os(tvOS)
-                TVSecondaryFormLayout(title: "存储") { storageManagerContent }
+                TVSecondaryFormLayout(title: "存储", showsCancel: false) { storageManagerContent }
                 #else
                 NavigationStack { storageManagerContent }
                 #endif
@@ -298,13 +399,7 @@ struct NativeSourcesView: View {
             }.frame(idealWidth: 600, idealHeight: 500)
         }
         #endif
-        #if os(tvOS)
-        .navigationDestination(isPresented: Binding(
-            get: { selectedStorage != nil }, set: { if !$0 { selectedStorage = nil } }
-        )) {
-            if let storage = selectedStorage { storageEditor(storage, embedded: true) }
-        }
-        #else
+        #if !os(tvOS)
         .sheet(item: $selectedStorage) { storage in
             storageEditor(storage)
                 .frame(idealWidth: 650, idealHeight: 760)
@@ -315,6 +410,9 @@ struct NativeSourcesView: View {
         }
 
     }
+
+    #if os(macOS)
+    #endif
     @ViewBuilder private func storageEditor(_ storage: LibraryStorage, embedded: Bool = false) -> some View {
         if storage.kind == .smb || storage.kind == .webDAV {
             StorageConnectionEditor(kind: storage.kind == .smb ? .smb : .webDAV,
@@ -328,46 +426,69 @@ struct NativeSourcesView: View {
         #if os(macOS)
         Button("本地文件夹", systemImage: "folder") { select(.local) }
         #endif
-        Button("SMB", systemImage: "externaldrive") { select(.smb) }
-        Button("WebDAV", systemImage: "network") { select(.webDAV) }
-        Button("网盘", systemImage: "cloud") { select(.cloud) }
-        Button("DLNA", systemImage: "dot.radiowaves.left.and.right") { select(.dlna) }
+        Button { select(.smb) } label: {
+            Label("SMB", systemImage: "externaldrive")
+                #if os(tvOS)
+                .frame(maxWidth: .infinity)
+                #endif
+        }
+        Button { select(.webDAV) } label: {
+            Label("WebDAV", systemImage: "network")
+                #if os(tvOS)
+                .frame(maxWidth: .infinity)
+                #endif
+        }
+        Button { select(.cloud) } label: {
+            Label("网盘", systemImage: "cloud")
+                #if os(tvOS)
+                .frame(maxWidth: .infinity)
+                #endif
+        }
+        Button { select(.dlna) } label: {
+            Label("DLNA", systemImage: "dot.radiowaves.left.and.right")
+                #if os(tvOS)
+                .frame(maxWidth: .infinity)
+                #endif
+        }
     }
 
     #if os(tvOS)
     private var serverGrid: some View {
         let servers = NativeCatalog.all(in: library).filter { $0.id != "library" }
-        return VStack(alignment: .leading, spacing: 20) {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 460, maximum: 560), spacing: 36)], spacing: 32) {
-                ForEach(servers) { server in serverEntry(server) }
-            }
+        return Group {
             if servers.isEmpty {
-                LucentStateView(title: "尚未连接影视服务器", symbol: "server.rack")
+                TVSourceEmptySection(title: "尚未连接影视服务器")
+            } else {
+                LazyVGrid(columns: ServerSourceCard.columns, alignment: .leading, spacing: ServerSourceCard.spacing) {
+                    ForEach(servers) { server in serverEntry(server) }
+                }
             }
         }
     }
     #endif
 
     private func serverEntry(_ server: NativeCatalog) -> some View {
-        Button {
-            guard let id = server.sourceID else { return }
-            editor = .init(id: UUID(), kind: serverKind(server), existing: id)
-        } label: {
-            #if os(tvOS)
-            televisionServerCard(server)
-            #else
-            desktopServerCard(server)
-            #endif
+        let id = server.sourceID
+        let count = id.flatMap { counts[$0] }
+        let connection: ServerSourceCard.Connection
+        if id.map({ checking.contains($0) }) == true { connection = .checking }
+        else if id.flatMap({ connectionErrors[$0] }) != nil { connection = .unavailable }
+        else { connection = count == nil ? .unknown : .connected }
+
+        return ServerSourceCard(
+            name: server.name, asset: server.asset,
+            accent: server.id.hasPrefix("emby:") ? .green : server.id.hasPrefix("jellyfin:") ? .purple : .orange,
+            connection: connection, counts: count, username: username(server)
+        ) {
+            openServerHome(server.id)
         }
-        #if os(tvOS)
-        .buttonStyle(.bordered)
-        .buttonBorderShape(.roundedRectangle)
-        #else
-        .buttonStyle(.plain)
-        #endif
-        .task(id: "\(server.id)|\(countsRevision)") { await loadCounts(server) }
+        .task(id: "\(server.id)|\(countsRevision)") {
+            await loadCounts(server)
+            if let id, !Task.isCancelled { await library.resolveServerUsername(id: id) }
+        }
         .contextMenu {
-            Button("刷新连接与数量", systemImage: "arrow.clockwise") { Task { await loadCounts(server) } }
+            Button("刷新连接与统计", systemImage: "arrow.clockwise") { Task { await loadCounts(server) } }
+                .disabled(connection == .checking)
             Button("编辑", systemImage: "pencil") {
                 if let id = server.sourceID { editor = .init(id: UUID(), kind: serverKind(server), existing: id) }
             }
@@ -375,90 +496,29 @@ struct NativeSourcesView: View {
         }
     }
 
-    #if os(macOS)
-    private func desktopServerCard(_ server: NativeCatalog) -> some View {
-        let count = server.sourceID.flatMap { counts[$0] }
-        let error = server.sourceID.flatMap { connectionErrors[$0] }
-        let accent: Color = server.id.hasPrefix("emby:") ? .green :
-            server.id.hasPrefix("jellyfin:") ? .purple : .orange
-        let shape = RoundedRectangle(cornerRadius: 22)
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .top, spacing: 6) {
-                Text(server.name).font(.headline).lineLimit(1)
-                if count != nil || error != nil {
-                    Circle().fill(count != nil ? Color.green : Color.orange)
-                        .frame(width: 6, height: 6)
-                        .padding(.top, 4)
-                        .accessibilityLabel(count != nil ? "已连接" : "连接异常")
-                }
-                Spacer(minLength: 2)
-                if let asset = server.asset {
-                    Image(asset).resizable().scaledToFit().frame(width: 32, height: 32)
-                }
-            }
-            Spacer(minLength: 6)
-            if let count {
-                HStack(spacing: 10) {
-                    Label("\(count.movies)", systemImage: "film")
-                    Label("\(count.series)", systemImage: "play.rectangle")
-                }
-                .font(.caption).foregroundStyle(.secondary)
-            }
-            Text(error ?? address(server))
-                .font(.caption).foregroundStyle(.secondary)
-                .lineLimit(1).truncationMode(.middle)
-        }
-        .padding(13)
-        .frame(maxWidth: .infinity, minHeight: 108, alignment: .leading)
-        .background {
-            shape.fill(LucentUI.panel)
-                .overlay {
-                    shape.fill(LinearGradient(colors: [.clear, accent.opacity(0.17)],
-                                              startPoint: .bottomLeading, endPoint: .topTrailing))
-                }
-        }
-        .contentShape(shape)
-        .help(error ?? address(server))
-    }
-    #endif
-
     #if os(tvOS)
-    private func televisionServerCard(_ server: NativeCatalog) -> some View {
-        HStack(spacing: 20) {
-            if let asset = server.asset {
-                Image(asset).resizable().scaledToFit().frame(width: 44, height: 44)
-            }
-            VStack(alignment: .leading, spacing: 6) {
-                Text(server.name).font(.headline).lineLimit(1)
-                if let id = server.sourceID, let count = counts[id] {
-                    Text("电影 \(count.movies) · 剧集 \(count.series)")
-                        .font(.caption)
-                }
-                Text(address(server))
-                    .font(.caption2)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-            Spacer(minLength: 8)
-            Image(systemName: "chevron.right").font(.caption)
-        }
-        .padding(22)
-        .frame(maxWidth: .infinity, minHeight: 130, alignment: .leading)
-        .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 28))
-    }
-
     private var televisionAddSource: some View {
         televisionSourceActions {
             Button("配置媒体库", systemImage: "rectangle.stack.badge.plus") {
                 configuringLibrary = true
             }
-            Button("添加影音服务器", systemImage: "plus") {
+            Button("连接影视服务器", systemImage: "plus") {
                 choosingServerKind = true
             }
-            .confirmationDialog("添加影音服务器", isPresented: $choosingServerKind, titleVisibility: .visible) {
-                ForEach(NativeServerKind.allCases) { value in
-                    Button { editor = .init(id: UUID(), kind: value) } label: {
-                        Label(value.title, image: value.asset)
+            .sheet(isPresented: $choosingServerKind, onDismiss: {
+                if let kind = televisionPendingServerKind {
+                    televisionPendingServerKind = nil
+                    editor = .init(id: UUID(), kind: kind)
+                }
+            }) {
+                TVSourceChoiceSheet(title: "连接影视服务器") {
+                    ForEach(NativeServerKind.allCases) { kind in
+                        Button {
+                            televisionPendingServerKind = kind
+                            choosingServerKind = false
+                        } label: {
+                            Text(LocalizedStringKey(kind.title)).frame(maxWidth: .infinity)
+                        }
                     }
                 }
             }
@@ -477,14 +537,15 @@ struct NativeSourcesView: View {
     private var televisionLibraryCard: some View {
         let movies = library.localCatalogCards.filter { $0.identity?.seriesName == nil }.count
         let series = library.localCatalogCards.count - movies
-        let isConfigured = library.localLibraryItems.contains { $0.missingSince == nil }
+        let isConfigured = library.aggregateLibraryConfigured
 
         return Button { configuringLibrary = true } label: {
             TVSourceCardLabel(
                 symbol: "square.stack.3d.up.fill",
                 title: Text(libraryDisplayName.isEmpty ? "我的媒体库" : libraryDisplayName),
                 detail: Text("电影 \(movies) · 剧集 \(series)"),
-                status: Text(isConfigured ? "已配置" : "未配置")
+                status: Text(isConfigured ? "已配置" : "未配置"),
+                showsChevron: false
             )
         }
         .buttonStyle(.bordered)
@@ -492,23 +553,75 @@ struct NativeSourcesView: View {
     }
 
     private var televisionLibraryConfiguration: some View {
-        TVSecondaryFormLayout(title: "配置聚合媒体库") {
-            VStack(spacing: 24) {
-                televisionSourceActions {
-                    Button("添加存储", systemImage: "externaldrive.badge.plus") { addingStorage = true }
-                        .confirmationDialog("添加存储", isPresented: $addingStorage, titleVisibility: .visible) {
-                            storageChoices(select: dispatchStorage)
-                        }
-                    Button("导入文件源", systemImage: "folder.badge.plus") { storageManager = true }
-                }
-                ScrollView {
-                    AggregateLibraryOverview(manageStorage: { storageManager = true }, importSource: { storageManager = true },
+        ScrollView {
+            VStack(spacing: 0) {
+                TVSecondaryPageHeader(title: "配置聚合媒体库", horizontalInset: 0) { EmptyView() }
+                VStack(spacing: 24) {
+                    televisionSourceActions {
+                        Button("添加存储", systemImage: "externaldrive.badge.plus") { addingStorage = true }
+                            .sheet(isPresented: $addingStorage, onDismiss: {
+                                if let action = televisionPendingStorageAction {
+                                    televisionPendingStorageAction = nil
+                                    dispatchStorage(action)
+                                }
+                            }) {
+                                TVSourceChoiceSheet(title: "添加存储") {
+                                    storageChoices { action in
+                                        televisionPendingStorageAction = action
+                                        addingStorage = false
+                                    }
+                                    .labelStyle(.titleOnly)
+                                }
+                            }
+                        Button("导入文件源", systemImage: "folder.badge.plus") { choosingImportStorage = true }
+                            .sheet(isPresented: $choosingImportStorage, onDismiss: {
+                                televisionImportStorage = televisionPendingImportStorage
+                                televisionPendingImportStorage = nil
+                            }) {
+                                TVSourceChoiceSheet(title: "选择存储") {
+                                    if library.libraryStorages.isEmpty { Text("尚未添加存储").foregroundStyle(.secondary) }
+                                    ForEach(library.libraryStorages) { storage in
+                                        Button {
+                                            televisionPendingImportStorage = storage
+                                            choosingImportStorage = false
+                                        } label: {
+                                            Text(storage.name).frame(maxWidth: .infinity)
+                                        }
+                                    }
+                                }
+                            }
+                    }
+                    AggregateLibraryOverview(manageStorage: { storageManager = true }, importSource: { choosingImportStorage = true },
                                              editStorage: { storage in
                         if storage.kind == .cloud { editCloud(storage.id) }
                         else { selectedStorage = storage }
                     })
+                    .padding(.horizontal, 24)
                     .padding(.bottom, 24)
                 }
+            }
+        }
+        .scrollClipDisabled()
+        .ignoresSafeArea(edges: .top)
+        .background(TVAmbientBackground())
+        .navigationBarBackButtonHidden(true)
+        .toolbar(.hidden, for: .navigationBar)
+        .toolbar(.hidden, for: .tabBar)
+        .frame(maxWidth: LucentUI.sourceContentWidth)
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, NativeLayout.pageInset)
+        .navigationDestination(isPresented: Binding(
+            get: { selectedStorage != nil }, set: { if !$0 { selectedStorage = nil } }
+        )) {
+            if let storage = selectedStorage { storageEditor(storage, embedded: true) }
+        }
+        .navigationDestination(isPresented: Binding(
+            get: { televisionImportStorage != nil },
+            set: { if !$0 { televisionImportStorage = nil } }
+        )) {
+            if let storage = televisionImportStorage {
+                StorageDirectoryBrowser(storageID: storage.id, root: .root, startsInSelectionMode: true)
+                    .environmentObject(library)
             }
         }
     }
@@ -544,9 +657,11 @@ struct NativeSourcesView: View {
                 counts[id] = try await JellyfinClient.mediaCounts(source: source, token: token)
             } else if let source = library.plexSources.first(where: { $0.id == id }), let token = try KeychainPasswordStore.plexToken(for: id) {
                 counts[id] = try await PlexClient.mediaCounts(source: source, token: token)
+            } else {
+                throw URLError(.userAuthenticationRequired)
             }
         } catch {
-            if !Task.isCancelled { counts[id] = nil; connectionErrors[id] = error.localizedDescription }
+            if !Task.isCancelled { connectionErrors[id] = error.localizedDescription }
         }
     }
     private func serverKind(_ value: NativeCatalog) -> NativeServerKind {
@@ -554,11 +669,10 @@ struct NativeSourcesView: View {
         if value.id.hasPrefix("jellyfin:") { return .jellyfin }
         return library.embySources.first { $0.id == value.sourceID }.flatMap { NativeServerKind(rawValue: $0.kind.rawValue) } ?? .emby
     }
-    private func address(_ value: NativeCatalog) -> String {
-        if let source = library.embySources.first(where: { $0.id == value.sourceID }) { return source.baseAddress + (source.username.map { " · \($0)" } ?? "") }
-        if let source = library.jellyfinSources.first(where: { $0.id == value.sourceID }) { return source.baseAddress + (source.username.map { " · \($0)" } ?? "") }
-        if let source = library.plexSources.first(where: { $0.id == value.sourceID }) { return source.baseAddress + (source.username.map { " · \($0)" } ?? "") }
-        return ""
+    private func username(_ value: NativeCatalog) -> String? {
+        if let source = library.embySources.first(where: { $0.id == value.sourceID }) { return source.username }
+        if let source = library.jellyfinSources.first(where: { $0.id == value.sourceID }) { return source.username }
+        return library.plexSources.first(where: { $0.id == value.sourceID })?.username
     }
     private func remove(_ value: NativeCatalog) {
         guard let id = value.sourceID else { return }
@@ -601,7 +715,7 @@ struct NativeServerEditor: View {
 
     @ViewBuilder var body: some View {
         #if os(tvOS)
-        TVSecondaryFormLayout(title: existingID == nil ? "添加影音服务器" : "编辑影音服务器",
+        TVSecondaryFormLayout(title: existingID == nil ? "连接影视服务器" : "编辑影音服务器",
                               illustrationAsset: kind.asset, cancel: { dismiss() }) { televisionForm }
         #else
         form
@@ -632,6 +746,7 @@ struct NativeServerEditor: View {
                 LucentFormField("服务器地址") {
                     TextField("必填（127.0.0.1 / sample.com）", text: $draft.host)
                 }
+                LucentFormField("路径") { TextField("选填（/path）", text: $draft.path) }
                 LucentFormField("端口号") {
                     TextField(defaultPort, text: $draft.port)
                 }
@@ -662,7 +777,6 @@ struct NativeServerEditor: View {
                             .privacySensitive()
                     }
                 }
-                LucentFormField("路径") { TextField("选填（/path）", text: $draft.path) }
                 if let error { Text(error).foregroundStyle(.red) }
                 if busy { ProgressView("正在连接") }
                 LabeledContent {
@@ -676,6 +790,9 @@ struct NativeServerEditor: View {
             .padding(.top, 12)
             .padding(.bottom, 30)
         }
+        // Give the native focus effect space outside the scroll view's content bounds.
+        .scrollClipDisabled()
+        .padding(.horizontal, 24)
         .lucentTextInput()
         .autocorrectionDisabled()
         .onChange(of: draft.host) { _, _ in draft.absorbPastedAddress() }

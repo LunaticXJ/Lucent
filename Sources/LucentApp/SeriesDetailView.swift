@@ -40,6 +40,7 @@ struct SeriesArtwork: View {
     var maximumWidth: Int = 600
     var fallbackToBackdrop = false
     var targetPixelSize: CGSize? = nil
+    var fitPortraitArtwork = false
     @State private var serverLoading = true
     private var decodeLimit: Int { targetPixelSize == nil ? 1600 : 4096 }
     var onImage: ((LucentPlatformImage) -> Void)? = nil
@@ -48,16 +49,21 @@ struct SeriesArtwork: View {
     @State private var image: LucentPlatformImage?
     @State private var localImage: LucentPlatformImage?
 
+    private func heroImage(_ image: LucentPlatformImage) -> some View {
+        Image(lucentImage: image).resizable()
+            .aspectRatio(contentMode: fitPortraitArtwork && image.size.width < image.size.height ? .fit : .fill)
+    }
+
     var body: some View {
         Group {
             if let preferredImage {
-                Image(lucentImage: preferredImage).resizable().scaledToFill()
+                heroImage(preferredImage)
             } else if preferredURL != nil && !preferredFailed {
                 DetailSkeletonBlock(cornerRadius: 0)
             } else if let image {
-                Image(lucentImage: image).resizable().scaledToFill()
+                heroImage(image)
             } else if let localImage {
-                Image(lucentImage: localImage).resizable().scaledToFill()
+                heroImage(localImage)
             } else {
                 DetailSkeletonBlock(cornerRadius: 0)
             }
@@ -167,9 +173,12 @@ struct DetailTitleArtwork: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var image: LucentPlatformImage?
     @State private var serverImage: LucentPlatformImage?
+    private var cachedLogo: LucentPlatformImage? {
+        url.flatMap { ArtworkImageDecoder.cachedImage(key: "tmdb|\($0.absoluteString)", maximumPixelSize: 1000) }
+    }
     var body: some View {
         Group {
-            if let image = image ?? serverImage {
+            if let image = cachedLogo ?? image ?? serverImage {
                 Image(lucentImage: image).resizable().scaledToFit()
                     .frame(maxWidth: maximumWidth, maxHeight: maximumHeight)
                     .accessibilityLabel(title)
@@ -184,8 +193,8 @@ struct DetailTitleArtwork: View {
         }
         .shadow(color: .black.opacity(0.6), radius: 8)
         .task(id: url) {
-            image = url.flatMap { ArtworkImageDecoder.cachedImage(key: "tmdb|\($0.absoluteString)", maximumPixelSize: 1000) }
-            guard let url else { return }
+            image = cachedLogo
+            guard image == nil, let url else { return }
             var request = URLRequest(url: url)
             request.timeoutInterval = 10
             let loaded = await Self.load(request, key: "tmdb|\(url.absoluteString)")
@@ -229,25 +238,22 @@ struct SeriesDetailView: View {
     var onBack: (() -> Void)? = nil
 
     @Environment(\.colorScheme) private var colorScheme
-    #if os(tvOS)
-    @Environment(\.accessibilityReduceMotion) private var reducePosterMotion
-    @State private var posterColors: (dark: Color, light: Color)?
-    private var detailBackground: Color {
-        guard let posterColors else { return LucentUI.page }
-        return colorScheme == .dark ? posterColors.dark : posterColors.light
-    }
-    #elseif os(macOS)
+    #if os(tvOS) || os(macOS)
     @State private var backgroundArtwork: LucentPlatformImage?
-    #else
+    #endif
+    #if os(tvOS)
+    @Environment(\.tvHomeArtworkSeed) private var homeArtworkSeed
+    private var featuredArtwork: TVHomeArtworkSeed? {
+        homeArtworkSeed?.localizationID == contentLocalizationID ? homeArtworkSeed : nil
+    }
+    @State private var posterScrollOffset: CGFloat = 0
+    #elseif !os(macOS)
     @State private var posterLightColor = Color(red: 0.98, green: 0.95, blue: 0.96)
     private var detailBackground: Color { colorScheme == .dark ? Color(red: 0.25, green: 0.19, blue: 0.22) : posterLightColor }
     #endif
 
     private func updatePosterColors(_ image: LucentPlatformImage) {
-        #if os(tvOS)
-        let colors = DetailPosterPalette.colors(from: image, darkFallback: .black)
-        withAnimation(reducePosterMotion ? nil : .easeInOut(duration: 0.55)) { posterColors = colors }
-        #elseif os(macOS)
+        #if os(tvOS) || os(macOS)
         backgroundArtwork = image
         #else
         posterLightColor = DetailPosterPalette.lightColor(from: image)
@@ -262,13 +268,13 @@ struct SeriesDetailView: View {
     }
     @State private var page: ServerEpisodeClient.SeriesPage?
     @State private var season = 1
-    @State private var episodePage = 0
+    private var episodePage: Int? {
+        seasonEpisodes.firstIndex { $0.id == activeEpisode?.id }.map { $0 / episodeRangeSize }
+    }
     #if os(iOS) || os(macOS)
     @State private var visibleEpisodeID: String?
-    @State private var browsingEpisodes = false
     #endif
     #if os(tvOS)
-    @FocusState private var focusedEpisodePage: Int?
     @FocusState private var focusedEpisodeID: String?
     @State private var episodeJump: EpisodeJump?
 
@@ -373,7 +379,6 @@ struct SeriesDetailView: View {
     private func revealActiveEpisode() {
         guard let episode = activeEpisode else { return }
         if let number = episode.parentIndexNumber { season = number }
-        if let index = seasonEpisodes.firstIndex(where: { $0.id == episode.id }) { episodePage = index / 10 }
     }
     private var activeSource: JellyfinItem.MediaSource? { activeEpisode?.mediaSources?.first }
     private var activeStreams: [JellyfinItem.MediaSource.Stream] { activeSource?.mediaStreams ?? [] }
@@ -493,7 +498,22 @@ struct SeriesDetailView: View {
             #if os(tvOS)
             .contentMargins(.horizontal, 0, for: .scrollContent)
             #endif
-            #if os(macOS)
+            #if os(tvOS)
+            .onScrollGeometryChange(for: CGFloat.self) { geometry in
+                max(0, geometry.contentOffset.y + geometry.contentInsets.top)
+            } action: { _, offset in
+                posterScrollOffset = offset
+            }
+            .background {
+                let artworkHeight = max(550, geometry.size.height * detailHeroFraction)
+                TVPinnedDetailArtwork(image: featuredArtwork?.backdrop ?? backgroundArtwork,
+                                      scrollOffset: posterScrollOffset, foregroundFadeHeight: artworkHeight) {
+                    if featuredArtwork?.backdrop == nil {
+                        heroArtwork(width: geometry.size.width, height: artworkHeight, pull: 0)
+                    }
+                }
+            }
+            #elseif os(macOS)
             .background { MacDetailArtworkBackground(image: backgroundArtwork) }
             #else
             .background(detailBackground)
@@ -570,6 +590,13 @@ struct SeriesDetailView: View {
             localEpisodesByID = indexed
         }
         .task(id: "\(item.id)|\(item.metadata?.providerID ?? 0)|\(contentLocalizationID)") {
+            #if os(tvOS)
+            if let cached = featuredArtwork?.artwork {
+                artwork = cached
+                artworkResolved = true
+                return
+            }
+            #endif
             artwork = nil
             artworkResolved = false
             artworkRetriedID = nil
@@ -579,6 +606,9 @@ struct SeriesDetailView: View {
             }
         }
         .onChange(of: page?.series.id) { _, _ in
+            #if os(tvOS)
+            guard featuredArtwork?.artwork == nil else { return }
+            #endif
             guard artwork?.posterURL == nil, let series = page?.series,
                   artworkResolved || needsParentSeriesArtwork else { return }
             Task { await loadArtwork(remote: series) }
@@ -649,57 +679,74 @@ struct SeriesDetailView: View {
         #endif
     }
 
-    private func hero(height: CGFloat, width: CGFloat, pull: CGFloat) -> some View {
-        #if os(macOS)
+    private func heroArtwork(width: CGFloat, height: CGFloat, pull: CGFloat) -> some View {
+        #if os(tvOS)
+        let preferredPoster: URL? = nil
+        #elseif os(macOS)
         let preferredPoster: URL? = remoteID == nil && item.metadata?.backdropPath == nil ? artwork?.posterURL : nil
         #else
         let preferredPoster = artwork?.posterURL
         #endif
-        return ZStack(alignment: .bottom) {
-            ZStack {
-                Group {
-                    if artworkResolved || seriesArtworkID != nil {
-                        SeriesArtwork(baseAddress: server?.base, token: server?.token,
-                                      itemID: seriesArtworkID, backdrop: preferredPoster == nil,
-                                      fallback: needsParentSeriesArtwork ? nil : item.metadata?.backdropPath.flatMap { URL(string: "https://image.tmdb.org/t/p/original\($0)") },
-                                      preferredURL: preferredPoster,
-                                      maximumWidth: min(4096, Int((max(width, (height - pull) * 16 / 9) * posterDisplayScale).rounded(.up))), fallbackToBackdrop: true,
-                                      targetPixelSize: CGSize(width: (width * posterDisplayScale).rounded(), height: ((height - pull) * posterDisplayScale).rounded()),
-                                      onImage: updatePosterColors)
-                    } else { DetailSkeletonBlock(cornerRadius: 0) }
-                }
-                .frame(width: width, height: height)
-                .scaleEffect(1 + min(pull / max(height - pull, 1), 0.4), anchor: .top)
-                .clipped()
-                #if os(iOS)
-                .visualEffect { effect, geometry in
-                    effect.offset(y: max(0, -geometry.frame(in: .scrollView(axis: .vertical)).minY))
-                }
-                #endif
-                LinearGradient(colors: [.black.opacity(0.25), .clear],
-                               startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.30))
-            }
+        let catalogBackdrop = needsParentSeriesArtwork ? nil : item.metadata?.backdropPath.flatMap { URL(string: "https://image.tmdb.org/t/p/original\($0)") }
+        #if os(tvOS)
+        let fallbackArtwork = catalogBackdrop ?? artwork?.backdropURL ?? artwork?.posterURL
+        let fitPortraitArtwork = true
+        #else
+        let fallbackArtwork = catalogBackdrop
+        let fitPortraitArtwork = false
+        #endif
+        return ZStack {
+            detailArtworkView(preferredPoster: preferredPoster, fallbackArtwork: fallbackArtwork,
+                              width: width, height: height, pull: pull, fitPortraitArtwork: fitPortraitArtwork)
             .frame(width: width, height: height)
-            #if os(tvOS)
-            .overlay {
-                LinearGradient(stops: [
-                    .init(color: .clear, location: 0.45),
-                    .init(color: .black.opacity(0.24), location: 0.70),
-                    .init(color: .black.opacity(0.65), location: 1)
-                ], startPoint: .top, endPoint: .bottom)
+            .scaleEffect(1 + min(pull / max(height - pull, 1), 0.4), anchor: .top)
+            .clipped()
+            #if os(iOS)
+            .visualEffect { effect, geometry in
+                effect.offset(y: max(0, -geometry.frame(in: .scrollView(axis: .vertical)).minY))
             }
-            .mask { TVDetailArtworkFade() }
-            #elseif os(macOS)
-            .pinnedHeroArtworkWithShortFade()
-            #else
-            .mask { HeroArtworkFade() }
+            #endif
+            #if !os(tvOS)
+            LinearGradient(colors: [.black.opacity(0.25), .clear],
+                           startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.30))
+            #endif
+        }
+        .frame(width: width, height: height)
+        #if os(tvOS)
+        .mask { TVDetailArtworkFade(scrollOffset: posterScrollOffset, artworkHeight: height) }
+        #elseif os(macOS)
+        .pinnedHeroArtworkWithShortFade(fadeFraction: 0.30)
+        #else
+        .mask { HeroArtworkFade() }
+        #endif
+    }
+
+    @ViewBuilder private func detailArtworkView(preferredPoster: URL?, fallbackArtwork: URL?,
+                                                width: CGFloat, height: CGFloat, pull: CGFloat,
+                                                fitPortraitArtwork: Bool) -> some View {
+        if artworkResolved || seriesArtworkID != nil {
+            SeriesArtwork(baseAddress: server?.base, token: server?.token,
+                          itemID: seriesArtworkID, backdrop: preferredPoster == nil,
+                          fallback: fallbackArtwork,
+                          preferredURL: preferredPoster,
+                          maximumWidth: min(4096, Int((max(width, (height - pull) * 16 / 9) * posterDisplayScale).rounded(.up))), fallbackToBackdrop: true,
+                          targetPixelSize: CGSize(width: (width * posterDisplayScale).rounded(), height: ((height - pull) * posterDisplayScale).rounded()),
+                          fitPortraitArtwork: fitPortraitArtwork, onImage: updatePosterColors)
+        } else { DetailSkeletonBlock(cornerRadius: 0) }
+    }
+
+    private func hero(height: CGFloat, width: CGFloat, pull: CGFloat) -> some View {
+        ZStack(alignment: .bottom) {
+            #if !os(tvOS)
+            heroArtwork(width: width, height: height, pull: pull)
             #endif
             #if os(tvOS)
             let summary = page?.series.overview ?? item.metadata?.summary ?? item.serverSummary ?? ""
             let heroLoading = loading
+            let titleArtwork = artwork ?? featuredArtwork?.artwork
             TVDetailHero(summary: summary, information: details, metadata: televisionMetadata, rating: page?.series.communityRating ?? item.metadata?.rating,
-                         isLoading: heroLoading, isTitleLoading: !artworkResolved || heroLoading) {
-                DetailTitleArtwork(url: artwork?.logoURL, title: artwork?.localizedTitle ?? seriesName,
+                         isLoading: heroLoading, isTitleLoading: !artworkResolved && featuredArtwork?.artwork == nil) {
+                DetailTitleArtwork(url: titleArtwork?.logoURL, title: titleArtwork?.localizedTitle ?? seriesName,
                                    maximumWidth: 480, maximumHeight: 160, foreground: .white)
             } actions: {
                 VStack(alignment: .leading, spacing: 20) {
@@ -723,7 +770,6 @@ struct SeriesDetailView: View {
                         }
                         .lucentNativeGlassButton(expands: true)
                         .font(.caption)
-                        .frame(minHeight: 30)
                         .frame(width: 480)
                         .lucentDetailFocusRow()
                     }
@@ -819,7 +865,7 @@ struct SeriesDetailView: View {
             .padding(.horizontal, 28).padding(.bottom, 0).frame(maxWidth: LucentUI.detailHeroContentWidth)
             #endif
         }
-        .frame(width: width, height: height)
+        .frame(width: width, height: height, alignment: .bottom)
         .clipped()
     }
 
@@ -880,7 +926,7 @@ struct SeriesDetailView: View {
                     Menu {
                         Picker("季", selection: Binding(
                             get: { season },
-                            set: { season = $0; episodePage = 0 }
+                            set: { season = $0 }
                         )) {
                             ForEach(seasons, id: \.self) { number in
                                 Text(MediaIdentity.seasonTitle(number)).tag(number)
@@ -979,10 +1025,7 @@ struct SeriesDetailView: View {
                                 proxy.scrollTo(firstID, anchor: .leading)
                             }
                         }
-                        .onChange(of: focusedEpisodeID) { _, id in
-                            guard let id, let index = seasonEpisodes.firstIndex(where: { $0.id == id }) else { return }
-                            episodePage = index / 10
-                        }
+
                 }
                 #elseif os(macOS)
                 if seasonEpisodes.count > episodeRangeSize {
@@ -996,6 +1039,7 @@ struct SeriesDetailView: View {
                                     Text("\(start + 1)–\(min(start + episodeRangeSize, seasonEpisodes.count))")
                                         .font(.caption.weight(episodePage == section ? .semibold : .regular))
                                         .macDetailMaterialCapsule()
+                                        .background(episodePage == section ? Color.gray.opacity(0.35) : .clear, in: Capsule())
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityAddTraits(episodePage == section ? .isSelected : [])
@@ -1015,40 +1059,36 @@ struct SeriesDetailView: View {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 8) {
                                 ForEach(0..<Int(ceil(Double(seasonEpisodes.count) / 10)), id: \.self) { index in
-                                    Button("\(index * 10 + 1)–\(min((index + 1) * 10, seasonEpisodes.count))") {
+                                    Button {
                                         #if os(tvOS)
-                                        jumpToEpisodePage(index, movesFocus: true)
+                                        jumpToEpisodePage(index)
                                         #elseif os(iOS)
                                         let target = seasonEpisodes[index * 10].id
-                                        episodePage = index
+                                        selectedEpisodeID = target
                                         withAnimation { visibleEpisodeID = target }
+                                        #endif
+                                    } label: {
+                                        let title = "\(index * 10 + 1)–\(min((index + 1) * 10, seasonEpisodes.count))"
+                                        #if os(tvOS)
+                                        TelevisionEpisodeRangeTitle(title: title, selected: episodePage == index)
                                         #else
-                                        episodePage = index
+                                        Text(title)
+                                            .font(.caption.weight(episodePage == index ? .semibold : .regular))
                                         #endif
                                     }
-                                    .font(.caption.weight(episodePage == index ? .semibold : .regular))
                                     .lucentNativeGlassButton()
-                                    .frame(minHeight: 30)
-                                    .clipShape(Capsule())
-                                    #if os(tvOS)
-                                    .focused($focusedEpisodePage, equals: index)
-                                    #endif
+                                    .tint(episodePage == index ? .gray : nil)
                                     .id(index)
                                     .accessibilityAddTraits(episodePage == index ? .isSelected : [])
                                 }
                             }
                         }
-                        #if os(tvOS)
-                        .onChange(of: focusedEpisodePage) { _, page in
-                            if let page { jumpToEpisodePage(page, movesFocus: false) }
-                        }
-                        #endif
                         .lucentGlassScrollSurface()
                         .font(.caption)
                         .lucentDetailFocusRow()
                         #if os(iOS) || os(tvOS)
                         .onChange(of: episodePage) { _, page in
-                            proxy.scrollTo(page, anchor: .center)
+                            if let page { proxy.scrollTo(page, anchor: .center) }
                         }
                         #endif
                     }
@@ -1071,16 +1111,6 @@ struct SeriesDetailView: View {
         }
         #if os(iOS) || os(macOS)
         .scrollPosition(id: $visibleEpisodeID, anchor: .leading)
-        .onScrollPhaseChange { oldPhase, phase in
-            if phase == .interacting { browsingEpisodes = true }
-            if phase == .idle {
-                if browsingEpisodes && oldPhase != .animating { updateMobileEpisodePage() }
-                browsingEpisodes = false
-            }
-        }
-        .onChange(of: visibleEpisodeID) { _, _ in
-            if browsingEpisodes { updateMobileEpisodePage() }
-        }
         .onChange(of: season) { _, _ in
             if !seasonEpisodes.contains(where: { $0.id == visibleEpisodeID }) {
                 visibleEpisodeID = seasonEpisodes.first?.id
@@ -1093,18 +1123,10 @@ struct SeriesDetailView: View {
         #endif
     }
 
-    #if os(iOS) || os(macOS)
-    private func updateMobileEpisodePage() {
-        guard let visibleEpisodeID,
-              let index = seasonEpisodes.firstIndex(where: { $0.id == visibleEpisodeID }) else { return }
-        episodePage = index / episodeRangeSize
-    }
-    #endif
-
     #if os(macOS)
     private func scrollToEpisode(at index: Int) {
         guard seasonEpisodes.indices.contains(index) else { return }
-        episodePage = index / episodeRangeSize
+        selectedEpisodeID = seasonEpisodes[index].id
         withAnimation(.easeInOut(duration: 0.25)) {
             visibleEpisodeID = seasonEpisodes[index].id
         }
@@ -1115,16 +1137,16 @@ struct SeriesDetailView: View {
     private func jumpToSeasonEdge(last: Bool) {
         let episodes = seasonEpisodes
         guard let episode = last ? episodes.last : episodes.first else { return }
-        episodePage = last ? (episodes.count - 1) / 10 : 0
+        selectedEpisodeID = episode.id
         episodeJump = EpisodeJump(id: episode.id, movesFocus: true)
     }
 
-    private func jumpToEpisodePage(_ page: Int, movesFocus: Bool) {
+    private func jumpToEpisodePage(_ page: Int) {
         let episodes = seasonEpisodes
         let index = page * 10
         guard episodes.indices.contains(index) else { return }
-        episodePage = page
-        episodeJump = EpisodeJump(id: episodes[index].id, movesFocus: movesFocus)
+        selectedEpisodeID = episodes[index].id
+        episodeJump = EpisodeJump(id: episodes[index].id, movesFocus: true)
     }
     #endif
 
@@ -1568,7 +1590,6 @@ struct SeriesDetailView: View {
             #if os(iOS) || os(macOS)
             if let index = seasonEpisodes.firstIndex(where: { $0.id == activeEpisode?.id }) {
                 visibleEpisodeID = seasonEpisodes[index].id
-                episodePage = index / episodeRangeSize
             }
             #endif
             return
@@ -1585,7 +1606,6 @@ struct SeriesDetailView: View {
             if let loaded { library.mergeServerCards([loaded.series], sourceID: server.sourceID, requestedAt: requestedAt) }
             if let currentSeason = activeEpisode?.parentIndexNumber { season = currentSeason }
             let currentIndex = seasonEpisodes.firstIndex { $0.id == activeEpisode?.id } ?? 0
-            episodePage = currentIndex / episodeRangeSize
             #if os(tvOS)
             if currentIndex > 0, let currentID = activeEpisode?.id {
                 episodeJump = EpisodeJump(id: currentID, movesFocus: false)
@@ -1600,10 +1620,7 @@ struct SeriesDetailView: View {
 
     private func loadArtwork(remote: JellyfinItem?) async {
         guard !needsParentSeriesArtwork || remote != nil else { return }
-        guard let token = try? KeychainPasswordStore.metadataToken(), !token.isEmpty else {
-            artworkResolved = true
-            return
-        }
+        let token = KeychainPasswordStore.metadataToken
         let remoteArtworkID = TMDBService.artworkID(remote: remote, metadata: nil)
         if let remoteArtworkID {
             guard remoteArtworkID != artworkRetriedID else { return }
@@ -1614,7 +1631,7 @@ struct SeriesDetailView: View {
             language: TMDBService.deviceLanguage, token: token,
             displayWidthPixels: LucentDisplay.maximumArtworkPixels)
         guard !Task.isCancelled else { return }
-        if let result, result.posterURL != nil || artwork == nil { artwork = result }
+        if let result, result.posterURL != nil || result.backdropURL != nil || artwork == nil { artwork = result }
         artworkResolved = true
     }
 }
@@ -1695,6 +1712,7 @@ struct DetailMediaMetadataPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: mediaInfoSectionSpacing) {
+            #if !os(tvOS)
             if !links.isEmpty {
                 VStack(alignment: .leading, spacing: LucentUI.detailTitleSpacing(14)) {
                     Text("链接").lucentDetailSectionHeading(foreground)
@@ -1726,6 +1744,7 @@ struct DetailMediaMetadataPanel: View {
                     .lucentDetailFocusRow()
                 }
             }
+            #endif
             VStack(alignment: .leading, spacing: LucentUI.detailTitleSpacing(14)) {
                 Text("媒体信息").lucentDetailSectionHeading(foreground)
                 if streams.isEmpty {
@@ -1874,3 +1893,17 @@ struct DetailMediaMetadataPanel: View {
         }
     }
 }
+
+#if os(tvOS)
+private struct TelevisionEpisodeRangeTitle: View {
+    let title: String
+    let selected: Bool
+    @Environment(\.isFocused) private var focused
+
+    var body: some View {
+        Text(title)
+            .font(.caption.weight(selected ? .semibold : .regular))
+            .foregroundStyle(selected && !focused ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+    }
+}
+#endif

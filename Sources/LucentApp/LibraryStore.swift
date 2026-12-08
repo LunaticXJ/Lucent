@@ -87,6 +87,7 @@ final class LibraryStore: ObservableObject {
         get { scanCoordinator.pending }
         set { scanCoordinator.pending = newValue }
     }
+    private var scopeScansRetryingMetadata: Set<UUID> = []
     @Published private(set) var catalogStructureRevision = UUID()
     @Published private(set) var items: [MediaItem] = []
     @Published private(set) var folders: [FolderSource] = []
@@ -149,7 +150,9 @@ final class LibraryStore: ObservableObject {
     private var catalogMetadataCache: [String: MediaMetadata] = [:]
     private let metadataCoordinator = MetadataCoordinator()
     private var metadataEnrichmentFailed = false
+    private var metadataEnrichmentRequested = false
     private var metadataRetryRequested = false
+    private var scopedMetadataRetryIDs: Set<UUID> = []
     private var syncTask: Task<Void, Never>?
     private var traktTask: Task<Void, Never>?
     private var cloudRefreshTasks: [UUID: Task<String, Error>] = [:]
@@ -294,6 +297,8 @@ final class LibraryStore: ObservableObject {
         fileSources = snapshot.fileSources ?? []
         storageFileIdentities = snapshot.storageFileIdentities ?? [:]
         pendingScopeScans = snapshot.pendingScopeScanIDs ?? []
+        scopeScansRetryingMetadata = (snapshot.pendingScopeMetadataRetryIDs ?? []).intersection(pendingScopeScans)
+        scopedMetadataRetryIDs = snapshot.pendingMetadataRetryItemIDs ?? []
         folders = snapshot.folders
         smbSources = snapshot.smbSources ?? []
         webDAVSources = snapshot.webDAVSources ?? []
@@ -314,7 +319,10 @@ final class LibraryStore: ObservableObject {
         if let index = profiles.firstIndex(where: { $0.id == activeProfileID }) {
             for item in items { profiles[index].playbackStates[item.id] = ProfilePlaybackState(item: item) }
         }
-        return LibrarySnapshot(fileSources: fileSources, storageFileIdentities: storageFileIdentities, pendingScopeScanIDs: Array(Set(pendingScopeScans + scopeScanTasks.filter { !$0.value.isCancelled }.map(\.key))), items: items, folders: folders, smbSources: smbSources,
+        return LibrarySnapshot(fileSources: fileSources, storageFileIdentities: storageFileIdentities, pendingScopeScanIDs: Array(Set(pendingScopeScans + scopeScanTasks.filter { !$0.value.isCancelled }.map(\.key))),
+                        pendingScopeMetadataRetryIDs: scopeScansRetryingMetadata.isEmpty ? nil : scopeScansRetryingMetadata,
+                        pendingMetadataRetryItemIDs: scopedMetadataRetryIDs.isEmpty ? nil : scopedMetadataRetryIDs,
+                        items: items, folders: folders, smbSources: smbSources,
                         webDAVSources: webDAVSources, jellyfinSources: jellyfinSources,
                         embySources: embySources,
                         plexSources: plexSources, cloudSources: cloudSources, dlnaSources: dlnaSources,
@@ -1458,22 +1466,22 @@ final class LibraryStore: ObservableObject {
     }
 
     func resolveServerUsername(id: UUID) async {
-        if let index = embySources.firstIndex(where: { $0.id == id }), embySources[index].username == nil,
+        if let source = embySources.first(where: { $0.id == id && $0.username == nil }),
            let token = try? KeychainPasswordStore.embyToken(for: id), !token.isEmpty,
-           let username = try? await EmbyClient.validateUser(baseAddress: embySources[index].baseAddress,
-                                                              token: token, userID: embySources[index].userID) {
+           let username = try? await EmbyClient.validateUser(baseAddress: source.baseAddress, token: token, userID: source.userID),
+           !Task.isCancelled, let index = embySources.firstIndex(of: source) {
             embySources[index].username = username
             save()
-        } else if let index = jellyfinSources.firstIndex(where: { $0.id == id }),
-                  jellyfinSources[index].username == nil,
+        } else if let source = jellyfinSources.first(where: { $0.id == id && $0.username == nil }),
                   let token = try? KeychainPasswordStore.jellyfinToken(for: id), !token.isEmpty,
-                  let user = try? await JellyfinClient.currentUser(baseAddress: jellyfinSources[index].baseAddress,
-                                                                    token: token) {
+                  let user = try? await JellyfinClient.currentUser(baseAddress: source.baseAddress, token: token),
+                  !Task.isCancelled, let index = jellyfinSources.firstIndex(of: source) {
             jellyfinSources[index].username = user.name
             save()
-        } else if let index = plexSources.firstIndex(where: { $0.id == id }), plexSources[index].username == nil,
+        } else if let source = plexSources.first(where: { $0.id == id && $0.username == nil }),
                   let token = try? KeychainPasswordStore.plexToken(for: id), !token.isEmpty,
-                  let username = try? await PlexClient.accountName(token: token) {
+                  let username = try? await PlexClient.accountName(token: token),
+                  !Task.isCancelled, let index = plexSources.firstIndex(of: source) {
             plexSources[index].username = username
             save()
         }
@@ -2175,8 +2183,8 @@ final class LibraryStore: ObservableObject {
 
     /// Refresh translations by stable TMDB identity; never rematch or clear user data.
     func refreshLocalizedMetadata() async {
-        guard isDefaultProfile, !enrichingMetadata,
-              let token = try? KeychainPasswordStore.metadataToken(), !token.isEmpty else { return }
+        guard isDefaultProfile, !enrichingMetadata else { return }
+        let token = KeychainPasswordStore.metadataToken
         let languageID = LocalizationPreferences.current.contentID
         let groups = Dictionary(grouping: localLibraryItems.filter {
             $0.missingSince == nil && $0.metadata != nil && ($0.metadata?.localizationKey != languageID || ($0.needsCatalogEpisode && $0.catalogEpisode?.localizationKey != languageID))
@@ -2212,26 +2220,27 @@ final class LibraryStore: ObservableObject {
         scheduleCatalogArtwork()
     }
 
-    func enrichMissingMetadata(showResult: Bool = true) async {
+    func enrichMissingMetadata(showResult: Bool = true, prioritizing priorityIDs: Set<UUID> = []) async {
         guard isDefaultProfile, !enrichingMetadata else { return }
         scheduleTechnicalProbes()
-        let token: String
-        do { token = try KeychainPasswordStore.metadataToken() ?? "" }
-        catch { catalogProcessingStatus = "无法读取 TMDB 令牌"; return }
-        guard !token.isEmpty else { catalogProcessingStatus = mediaProbeEnabled ? "请在设置中配置 TMDB 令牌，媒体探测仍会继续" : "请在设置中配置 TMDB 令牌"; return }
+        let token = KeychainPasswordStore.metadataToken
         enrichingMetadata = true
         metadataEnrichmentFailed = false
         defer { enrichingMetadata = false }
         var matched = 0
         let localizationID = LocalizationPreferences.current.contentID
         let recognizer = TMDBCatalogRecognizer(token: token)
-        for item in Array(pendingCatalogItems.prefix(30)) {
+        let pending = pendingCatalogItems
+        let ordered = priorityIDs.isEmpty ? pending : pending.filter { priorityIDs.contains($0.id) }
+            + pending.filter { !priorityIDs.contains($0.id) }
+        let batch = ordered.prefix(30)
+        for (offset, item) in batch.enumerated() {
             guard !Task.isCancelled, localLibraryItems.contains(where: { $0.id == item.id }),
                   let initial = items.firstIndex(where: { $0.id == item.id }),
                   (items[initial].metadataRetryAfter ?? .distantPast) <= Date() else { continue }
             let input = CatalogRecognitionInput(item: item)
             let query = input.names.first ?? item.title
-            catalogProcessingStatus = "正在获取影片资料：\(query)"
+            catalogProcessingStatus = "正在匹配影片资料（\(offset + 1)/\(batch.count)）：\(query)"
             items[initial].metadataAttemptedAt = Date()
             do {
                 let metadata: MediaMetadata
@@ -2315,7 +2324,7 @@ final class LibraryStore: ObservableObject {
             let titles = Set(unmatched.map { $0.identity?.seriesName ?? $0.title }).count
             catalogProcessingStatus = "本轮已结束，\(titles) 部影片/节目（\(unmatched.count) 个文件）仍未匹配；请检查名称或手动匹配，也可立即重试。"
         } else if incomplete > 0 {
-            catalogProcessingStatus = "影片已匹配，\(incomplete) 个文件的详细资料未获取成功，可重试补全。"
+            catalogProcessingStatus = nil
         } else {
             catalogProcessingStatus = "影片资料获取完成，全部文件已匹配"
         }
@@ -2343,29 +2352,66 @@ final class LibraryStore: ObservableObject {
     }
 
     private func scheduleMetadataEnrichment() {
-        guard isDefaultProfile else { return }
+        guard isDefaultProfile else {
+            catalogProcessingStatus = "请切换到主用户以自动匹配影片资料"
+            return
+        }
         scheduleTechnicalProbes()
         scheduleCatalogArtwork()
-        guard !metadataCoordinator.isRunning else { return }
-        guard let token = try? KeychainPasswordStore.metadataToken(), !token.isEmpty else {
-            catalogProcessingStatus = mediaProbeEnabled ? "请在设置中配置 TMDB 令牌，媒体探测仍会继续" : "请在设置中配置 TMDB 令牌"; return
+        guard !metadataCoordinator.isRunning else {
+            // A scan can finish while the current metadata drain is exiting.
+            // Keep the request so it is drained immediately after that pass.
+            metadataEnrichmentRequested = true
+            return
         }
+        metadataEnrichmentRequested = false
         metadataCoordinator.start { [self] in
+            var priorityIDs = Set<UUID>()
             while !Task.isCancelled {
                 if enrichingMetadata { try? await Task.sleep(for: .milliseconds(500)); continue }
                 if metadataRetryRequested {
                     metadataRetryRequested = false
                     resetLocalLibraryProcessingRetries()
                 }
+                if !scopedMetadataRetryIDs.isEmpty {
+                    let retryIDs = scopedMetadataRetryIDs
+                    scopedMetadataRetryIDs.removeAll()
+                    let activeRetryIDs = retryIDs.intersection(localLibraryItems.lazy.filter {
+                        $0.missingSince == nil && $0.metadata == nil
+                    }.map(\.id))
+                    for index in items.indices where activeRetryIDs.contains(items[index].id) {
+                        items[index].metadataRetryAfter = nil
+                    }
+                    priorityIDs.formUnion(activeRetryIDs)
+                    save()
+                }
                 let count = pendingCatalogItems.count
-                guard count > 0 else { updateCatalogCompletionStatus(); break }
-                await enrichMissingMetadata(showResult: false)
+                guard count > 0 else {
+                    if metadataEnrichmentRequested {
+                        metadataEnrichmentRequested = false
+                        continue
+                    }
+                    updateCatalogCompletionStatus()
+                    break
+                }
+                await enrichMissingMetadata(showResult: false, prioritizing: priorityIDs)
+                if !priorityIDs.isEmpty { priorityIDs.formIntersection(pendingCatalogItems.map(\.id)) }
                 // A retry requested during a suspended network request must run after that
                 // batch, so the previous result cannot overwrite the reset cooldowns.
-                if metadataRetryRequested { continue }
-                if metadataEnrichmentFailed || pendingCatalogItems.count >= count { break }
+                if metadataRetryRequested || !scopedMetadataRetryIDs.isEmpty { continue }
+                if metadataEnrichmentFailed || pendingCatalogItems.count >= count {
+                    if metadataEnrichmentRequested {
+                        metadataEnrichmentRequested = false
+                        continue
+                    }
+                    break
+                }
                 try? await Task.sleep(for: .milliseconds(400))
             }
+        } onFinish: { [weak self] in
+            guard let self, self.metadataEnrichmentRequested else { return }
+            self.metadataEnrichmentRequested = false
+            self.scheduleMetadataEnrichment()
         }
     }
 
@@ -3362,13 +3408,17 @@ extension LibraryStore {
 
     private func cancelScopeScan(_ id: UUID) {
         scanCoordinator.cancel(id)
+        scopeScansRetryingMetadata.remove(id)
         scopeScanStates[id] = "已停止"
     }
 
-    func scanFileScope(_ id: UUID) {
-        guard fileSources.contains(where: { $0.id == id && $0.enabled && !$0.needsConfirmation }),
-              !pendingScopeScans.contains(id) else { return }
-        if let task = scopeScanTasks[id], !task.isCancelled { return }
+    func scanFileScope(_ id: UUID, retryUnmatched: Bool = false) {
+        guard fileSources.contains(where: { $0.id == id && $0.enabled && !$0.needsConfirmation }) else { return }
+        let addedRetry = retryUnmatched && scopeScansRetryingMetadata.insert(id).inserted
+        if pendingScopeScans.contains(id) || scopeScanTasks[id].map({ !$0.isCancelled }) == true {
+            if addedRetry { save() }
+            return
+        }
         pendingScopeScans.append(id)
         scopeScanStates[id] = "等待扫描"
         save()
@@ -3417,11 +3467,15 @@ extension LibraryStore {
                 fileSources[index].itemIDs = foundIDs.union(previousIDs)
                 fileSources[index].lastScannedAt = Date()
                 scopeScanStates[id] = "扫描完成"
+                if scopeScansRetryingMetadata.remove(id) != nil {
+                    scopedMetadataRetryIDs.formUnion(foundIDs)
+                }
                 save()
                 scheduleMetadataEnrichment()
             } catch is CancellationError {
                 if fileSources.contains(where: { $0.id == id }) { scopeScanStates[id] = "已停止" }
             } catch {
+                if !Task.isCancelled { scopeScansRetryingMetadata.remove(id) }
                 if fileSources.contains(where: { $0.id == id }) { scopeScanStates[id] = "失败：\(error.localizedDescription)" }
             }
         }
@@ -3439,9 +3493,6 @@ extension LibraryStore {
         guard mediaProbeEnabled != enabled else { return }
         mediaProbeEnabled = enabled
         UserDefaults.standard.set(enabled, forKey: "lucent.library.mediaProbeEnabled")
-        if catalogProcessingStatus?.hasPrefix("请在设置中配置 TMDB 令牌") == true {
-            catalogProcessingStatus = enabled ? "请在设置中配置 TMDB 令牌，媒体探测仍会继续" : "请在设置中配置 TMDB 令牌"
-        }
         if !enabled {
             // LocalLibraryProbe forwards task cancellation to FFmpeg's ProbeCancellation.
             technicalProbeTask?.cancel()
@@ -3572,5 +3623,17 @@ extension LibraryStore {
     }
 
     var localCatalogCards: [MediaItem] { LocalCatalogIndex(files: localLibraryItems).cards }
+
+    var aggregateLibraryConfigured: Bool { localLibraryItems.contains(where: LocalCatalogIndex.includes) }
+
+    func resolvedHomeCatalogID(_ selection: String) -> String {
+        if selection == "library" { return selection }
+
+        let serverIDs = embySources.map { "emby:\($0.id)" }
+            + jellyfinSources.map { "jellyfin:\($0.id)" }
+            + plexSources.map { "plex:\($0.id)" }
+        if selection == "auto" { return serverIDs.first ?? "library" }
+        return serverIDs.contains(selection) ? selection : "library"
+    }
 
 }

@@ -9,6 +9,12 @@ base = (root/'scripts/verify-local-catalog.py').read_text()
 context = {'__file__': str(root/'scripts/verify-local-catalog.py')}
 exec(base.split("source += r'''")[0], context)
 source = context['source'] + r'''
+@MainActor final class LocalMediaCache {
+ static let shared = LocalMediaCache()
+ func imageData(key: String, fetch: @MainActor () async throws -> Data) async throws -> Data {
+  try await fetch()
+ }
+}
 enum FixtureSession {
  static let shared: URLSession = {
   let config = URLSessionConfiguration.ephemeral
@@ -99,6 +105,20 @@ func recognizer(_ search: @escaping TMDBCatalogRecognizer.Search,
   let names = CatalogRecognitionInput.searchNames("我們的歌 Our Song")
   precondition(names == ["我們的歌","我们的歌","Our Song"], "\(names)")
   precondition(TMDBCatalogRecognizer.nameKey("A: B—C！") == "ABC")
+  // TMDB may include a sequel number that is absent from a Chinese release name.
+  let whiteSnake = recognizer { _,kind,_ in
+   kind == .tv ? [] : [candidate(1207123,"白蛇3：浮生",2024),candidate(573699,"白蛇：缘起",2019)]
+  }
+  let sequel = try await whiteSnake.recognize(.init(names:["白蛇：浮生"],year:2024))
+  precondition(sequel?.id == 1207123 && sequel?.kind == .movie)
+  let wrongYear = try await whiteSnake.recognize(.init(names:["白蛇：浮生"],year:2023))
+  let wrongNumber = try await whiteSnake.recognize(.init(names:["白蛇2：浮生"],year:2024))
+  precondition(wrongYear == nil && wrongNumber == nil)
+  let ambiguousSequels = recognizer { _,kind,_ in
+   kind == .tv ? [] : [candidate(44,"白蛇3：浮生",2024),candidate(45,"白蛇4：浮生",2024)]
+  }
+  let ambiguousSequel = try await ambiguousSequels.recognize(.init(names:["白蛇：浮生"],year:2024))
+  precondition(ambiguousSequel == nil)
   // 5. Current-season year is distinct from the series premiere year.
   let seasons = recognizer({ title,kind,_ in [candidate(6,title,2016,tv:kind == .tv)] },details:{ id,_ in detail(id,"Show",seasons:[2:2024]) })
   let seasonsResult = try await seasons.recognize(.init(names:["Show"],year:2024,kind:.tv,season:2))

@@ -8,6 +8,7 @@ struct MobileLocalLibraryHomeView: View {
     @Binding var detailPresented: Bool
     @Binding var collectionPresented: Bool
     let manageSources: () -> Void
+    @AppStorage("lucent.library.displayName") private var libraryDisplayName = ""
     @AppStorage("lucent.library.home.continue") private var showContinue = true
     @AppStorage("lucent.library.home.movies") private var showMovies = true
     @AppStorage("lucent.library.home.series") private var showSeries = true
@@ -81,7 +82,8 @@ struct MobileLocalLibraryHomeView: View {
 
     private var header: some View {
         HStack(alignment: .center) {
-            Text("聚合媒体库").font(.system(size: 32, weight: .bold))
+            Text(libraryDisplayName.isEmpty ? "我的媒体库" : libraryDisplayName)
+                .font(.system(size: 32, weight: .bold))
             Spacer()
             Menu {
                 Menu("首页栏目", systemImage: "rectangle.3.group") {

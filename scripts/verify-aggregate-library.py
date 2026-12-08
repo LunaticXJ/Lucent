@@ -34,7 +34,17 @@ final class ImportStore {
  var scanned: [UUID] = []
  func snapshot() -> ImportSnapshot { .init(scopes: fileSources) }
  func scanFileScope(_ id: UUID) { scanned.append(id) }
-""" + method('scopeOverlap') + '\n' + method('importDirectories') + "\n}\n"
+""" + method('overlappingScopes') + '\n' + method('scopeOverlap') + '\n' + method('importDirectories') + "\n}\n"
+scan_queue = """
+final class ScopeScanQueue {
+ var fileSources: [LibraryFileSource] = []
+ var scopeScansRetryingMetadata: Set<UUID> = []
+ var pendingScopeScans: [UUID] = []
+ var scopeScanTasks: [UUID: Task<Void, Never>] = [:]
+ var scopeScanStates: [UUID: String] = [:]
+ func save() {}
+ func pumpScopeScans() {}
+""" + method('scanFileScope') + "\n}\n"
 stubs = r'''
 import Foundation
 struct CloudSource { let provider: CloudProvider }
@@ -135,6 +145,16 @@ final class Fixture: URLProtocol {
    fatalError("Failed transaction was accepted")
   } catch LibraryScopeError.unavailable { }
   precondition(importStore.fileSources == before && importStore.scanned.count == 2)
+  let scanQueue = ScopeScanQueue()
+  var disabled = before[1]
+  disabled.enabled = false
+  scanQueue.fileSources = [before[0], disabled]
+  scanQueue.scanFileScope(before[0].id)
+  precondition(scanQueue.scopeScansRetryingMetadata.isEmpty)
+  scanQueue.scanFileScope(before[0].id, retryUnmatched: true)
+  scanQueue.scanFileScope(disabled.id, retryUnmatched: true)
+  precondition(scanQueue.pendingScopeScans == [before[0].id])
+  precondition(scanQueue.scopeScansRetryingMetadata == [before[0].id])
   URLProtocol.registerClass(Fixture.self)
   let one = try await ChineseCloudClient.contents(provider: .pan115, token: "fixture", directoryID: "folder-115")
   precondition(one.count == 2 && one[0].identifier == "directory-id" && one[0].isDirectory && one[1].identifier == "download-pickcode")
@@ -152,6 +172,6 @@ final class Fixture: URLProtocol {
 with tempfile.TemporaryDirectory(prefix='lucent-aggregate-') as tmp:
     folder = pathlib.Path(tmp)
     source = folder / 'Check.swift'
-    source.write_text(models + '\n' + chinese + '\n' + cloud + '\n' + imports + '\n' + stubs)
+    source.write_text(models + '\n' + chinese + '\n' + cloud + '\n' + imports + '\n' + scan_queue + '\n' + stubs)
     subprocess.run(['swiftc', '-swift-version', '5', '-parse-as-library', '-module-cache-path', str(folder / 'ModuleCache'), str(source), '-o', str(folder / 'check')], check=True)
     subprocess.run([str(folder / 'check')], check=True)

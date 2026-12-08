@@ -187,11 +187,10 @@ struct MediaDetailView: View {
             }
             .task(id: item?.metadata?.providerID) {
                 extras = nil
-                guard let item, let id = item.metadata?.providerID,
-                      let token = try? KeychainPasswordStore.metadataToken(), !token.isEmpty else { return }
+                guard let item, let id = item.metadata?.providerID else { return }
                 extras = try? await TMDBService.extras(id: id,
                                                        television: item.identity?.seriesName != nil,
-                                                       token: token)
+                                                       token: KeychainPasswordStore.metadataToken)
             }
             #if !os(tvOS)
             .fileImporter(isPresented: $showSubtitleImporter, allowedContentTypes: [.item]) { result in

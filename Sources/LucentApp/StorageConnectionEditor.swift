@@ -163,7 +163,8 @@ struct StorageConnectionEditor: View {
                 }
                 LucentFormField("服务器地址") { TextField("必填（127.0.0.1 / sample.com）",text:$host).lucentURLInput() }
                 if kind == .webDAV {
-                    LucentFormField("端口号") { TextField(https ? "443" : "80",text:$port).lucentTimeInput() }
+                        LucentFormField("路径") { TextField("选填（默认 /）",text:$path) }
+                LucentFormField("端口号") { TextField(https ? "443" : "80",text:$port).lucentTimeInput() }
                 }
                 LucentFormField("用户名") { TextField("选填，留空以访客身份登录",text:$username).textContentType(.username) }
                 LucentFormField("密码") {
@@ -173,9 +174,7 @@ struct StorageConnectionEditor: View {
                     LucentPasswordInput(text: $password, visible: $showPassword, placeholder: "选填").privacySensitive()
                     #endif
                 }
-                if kind == .webDAV {
-                    LucentFormField("路径") { TextField("选填（默认 /）",text:$path) }
-                } else {
+                if kind == .smb {
                     LucentFormField("域名") { TextField("选填",text:$domain) }
                     LucentFormField("共享名称") { TextField("必填，也可从下方选择",text:$share) }
                     shareDiscovery
@@ -193,9 +192,16 @@ struct StorageConnectionEditor: View {
             #if !os(tvOS)
             .padding(.horizontal, 20)
             #endif
+            #if os(tvOS)
+            .font(.callout)
+            #endif
             .padding(.top, 24)
             .padding(.bottom, 32)
         }
+        #if os(tvOS)
+        .scrollClipDisabled()
+        .padding(.horizontal, 24)
+        #endif
         .background(LucentUI.page)
         #endif
     }
@@ -203,7 +209,13 @@ struct StorageConnectionEditor: View {
     private var shareDiscovery: some View {
         VStack(alignment:.leading,spacing:9) {
             HStack {
-                Text("可用的共享").font(.system(size:15,weight:.semibold)).foregroundStyle(.secondary)
+                Text("可用的共享")
+                    #if os(tvOS)
+                    .font(.callout.weight(.semibold))
+                    #else
+                    .font(.system(size: 15, weight: .semibold))
+                    #endif
+                    .foregroundStyle(.secondary)
                 Spacer()
                 Button { findShares() } label: {
                     if checking { ProgressView().controlSize(.small) } else { Text("查找") }

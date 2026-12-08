@@ -207,7 +207,7 @@ private struct MacHomeHeroCard: View {
             }
             guard !resolved else { return }
             guard !Task.isCancelled else { return }
-            guard let token = try? KeychainPasswordStore.metadataToken(), !token.isEmpty else { resolved = true; return }
+            let token = KeychainPasswordStore.metadataToken
             let result = try? await TMDBService.detailArtwork(remote: detail ?? entry.remote, metadata: entry.local?.metadata,
                 title: entry.title, television: entry.remote?.type == "Series" || entry.plex?.type == "show" || entry.local?.identity?.seriesName != nil,
                 language: TMDBService.deviceLanguage, token: token, displayWidthPixels: LucentDisplay.maximumArtworkPixels)

@@ -78,6 +78,16 @@ extension View {
         self
         #endif
     }
+    @ViewBuilder func lucentStandaloneFormRow() -> some View {
+        #if os(tvOS)
+        self
+            .listRowInsets(EdgeInsets())
+            .listRowBackground(Color.clear)
+        #else
+        self
+        #endif
+    }
+
     @ViewBuilder func lucentTextInput() -> some View {
         #if os(macOS)
         self
@@ -122,27 +132,6 @@ struct HomeMatchedSource: ViewModifier {
     func body(content: Content) -> some View { content }
 }
 
-struct NativePlaybackInputSettings: View {
-    @AppStorage("lucent.player.seekInterval") private var interval = 10.0
-    var body: some View {
-        Form {
-            Section("播放控制") {
-                LucentSettingsPicker("快进 / 快退间隔", selection: $interval, value: Text("\(Int(interval)) 秒"), prefersInitialFocus: true) {
-                    ForEach([5.0, 10, 15, 30], id: \.self) { Text("\(Int($0)) 秒").tag($0) }
-                }
-                #if os(macOS)
-                LabeledContent("播放 / 暂停", value: "空格")
-                LabeledContent("快退 / 快进", value: "← / →")
-                LabeledContent("关闭面板 / 返回", value: "Esc")
-                #else
-                LabeledContent("播放 / 暂停", value: "遥控器播放键")
-                LabeledContent("选择控件", value: "方向键与确认键")
-                LabeledContent("返回", value: "遥控器返回键")
-                #endif
-            }
-        }.modifier(LucentSettingsPageStyle()).navigationTitle("播放控制")
-    }
-}
 #endif
 
 @MainActor enum LucentDisplay {

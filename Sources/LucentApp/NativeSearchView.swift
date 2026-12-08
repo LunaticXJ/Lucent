@@ -99,13 +99,7 @@ struct NativeSearchView: View {
         self.model = model
         recommendationModel = model.recommendationModel
     }
-    private var visible: [NativeShelf] {
-        #if os(macOS)
-        model.results
-        #else
-        model.results.filter { model.scope == 0 ? $0.id == "library" : $0.id != "library" }
-        #endif
-    }
+    private var visible: [NativeShelf] { model.results }
 
     private var hasResults: Bool { model.results.contains { !$0.entries.isEmpty } }
     var body: some View {
@@ -120,45 +114,34 @@ struct NativeSearchView: View {
                     .frame(maxWidth: .infinity)
                     .focusSection()
                 #endif
-                #if os(macOS)
                 searchHistory
-                #endif
                 if model.busy { LucentLoadingView(title: "正在搜索") }
                 if !model.submitted.isEmpty && hasResults {
-                    #if os(tvOS)
-                    Picker("搜索范围", selection: $model.scope) {
-                        Text("聚合媒体库").tag(0)
-                        Text("影视服务器").tag(1)
-                    }.pickerStyle(.segmented)
-                    #endif
                     ForEach(visible) { shelf in
-                        NavigationLink { NativeShelfGrid(shelf: shelf) } label: {
-                            HStack {
-                                LucentSourceLabel(title: shelf.title, asset: shelf.entries.first?.catalog.asset)
-                                    .font(.title2.bold())
-                                Spacer()
-                                Text("\(shelf.entries.count)")
-                                Image(systemName: "chevron.right")
+                        VStack(alignment: .leading, spacing: 16) {
+                            NavigationLink { NativeShelfGrid(shelf: shelf) } label: {
+                                NativeHomeView.TelevisionHomeSectionLabel(
+                                    title: shelf.title, count: shelf.entries.count)
                             }
+                            .buttonStyle(.plain)
+                            .focusEffectDisabled()
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .focusSection()
+                            NativeSearchShelf(entries: shelf.entries)
                         }
-                        NativeSearchShelf(entries: shelf.entries)
                     }
                 }
                 ForEach(model.errors, id: \.self) { Text($0).font(.callout).foregroundStyle(.secondary) }
                 if !model.busy && visible.isEmpty {
                     if !model.submitted.isEmpty { Text("未找到匹配的电影或剧集").foregroundStyle(.secondary) }
-                    #if os(tvOS)
-                    searchHistory
-                    #endif
                     let entries = recommendations
                     if !entries.isEmpty {
-                        HStack {
-                            Text("推荐观看").font(.title2.bold())
-                            Spacer()
-                            Button("换一批") { model.recommendationBatch += 1 }
-                                .disabled(recommendationCount <= 10)
+                        #if os(tvOS)
+                        TelevisionSearchRecommendations(entries: entries,
+                                                        canShuffle: recommendationCount > 10) {
+                            model.recommendationBatch += 1
                         }
-                        NativeSearchShelf(entries: entries)
+                        #endif
                     } else if recommendationModel.loading {
                         LucentLoadingView(title: "正在读取内容")
                     } else if model.submitted.isEmpty {
@@ -268,10 +251,14 @@ struct NativeSearchView: View {
     @ViewBuilder private var searchHistory: some View {
         if !model.history.isEmpty {
             HStack {
-                Text("历史搜索").font(.title2.bold())
+                Text("历史搜索").font(LucentUI.detailSectionTitleFont)
                 Spacer()
                 Button("清空") { model.history = [] }
             }
+            #if os(tvOS)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .focusSection()
+            #endif
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 150))]) {
                 ForEach(model.history, id: \.self) { value in
                     Button(value) {
@@ -280,11 +267,20 @@ struct NativeSearchView: View {
                     }.buttonStyle(.bordered)
                 }
             }
+            #if os(tvOS)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .focusSection()
+            #endif
         }
     }
 
     private var searchField: some View {
-        TextField("搜索电影或剧集", text: $model.query).submitLabel(.search).onSubmit(search)
+        TextField("搜索电影或剧集", text: $model.query)
+            #if os(tvOS)
+            .font(.system(size: 29))
+            #endif
+            .submitLabel(.search)
+            .onSubmit(search)
     }
 
     private var recommendationEntries: [NativeMediaEntry] {
@@ -350,11 +346,52 @@ private enum NativeSearchRequest: Sendable {
     }
 }
 
+#if os(tvOS)
+private struct TelevisionSearchRecommendations: View {
+    @EnvironmentObject private var library: LibraryStore
+    @State private var selected: NativeEntryRoute?
+    let entries: [NativeMediaEntry]
+    let canShuffle: Bool
+    let shuffle: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                Text("推荐观看")
+                    .font(LucentUI.detailSectionTitleFont)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
+                Button("换一批", action: shuffle)
+                    .disabled(!canShuffle)
+            }
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .focusSection()
+            TelevisionHomeCardRow(entries: entries) { entry in
+                NativeMediaCard(entry: entry, showsProgress: false, captionSpacing: 30)
+                    .frame(width: NativeLayout.posterWidth)
+            } onSelect: { entry in
+                selected = entry.destination(in: library)
+            }
+        }
+        .navigationDestination(item: $selected) { NativeEntryPage(route: $0).environmentObject(library) }
+    }
+}
+#endif
+
 private struct NativeSearchShelf: View {
     @EnvironmentObject private var library: LibraryStore
     let entries: [NativeMediaEntry]
     @State private var selected: NativeEntryRoute?
     var body: some View {
+        #if os(tvOS)
+        TelevisionHomeCardRow(entries: entries) { entry in
+            NativeMediaCard(entry: entry, showsProgress: false, captionSpacing: 30)
+                .frame(width: NativeLayout.posterWidth)
+        } onSelect: { entry in
+            selected = entry.destination(in: library)
+        }
+        .navigationDestination(item: $selected) { NativeEntryPage(route: $0).environmentObject(library) }
+        #else
         ScrollView(.horizontal) {
             LazyHStack(alignment: .top, spacing: 22) {
                 ForEach(entries) { entry in
@@ -373,6 +410,7 @@ private struct NativeSearchShelf: View {
             .padding(20)
             #endif
         }.scrollIndicators(.hidden).focusSection().navigationDestination(item: $selected) { NativeEntryPage(route: $0).environmentObject(library) }
+        #endif
     }
 }
 #endif

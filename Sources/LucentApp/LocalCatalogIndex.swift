@@ -4,8 +4,12 @@ import Foundation
 struct LocalCatalogIndex: Sendable {
     let groups: [String: [MediaItem]]
     let cards: [MediaItem]
+    static func includes(_ item: MediaItem) -> Bool {
+        item.missingSince == nil && item.metadata != nil
+    }
+
     init(files: [MediaItem]) {
-        groups = Dictionary(grouping: files.filter { $0.missingSince == nil && $0.metadata != nil }, by: \.catalogGroupID)
+        groups = Dictionary(grouping: files.filter(Self.includes), by: \.catalogGroupID)
         cards = groups.values.compactMap { group in
             group.min {
                 if $0.isInProgress != $1.isInProgress { return $0.isInProgress }

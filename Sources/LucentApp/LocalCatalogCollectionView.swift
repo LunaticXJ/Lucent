@@ -222,12 +222,54 @@ struct LocalCatalogCollectionView: View {
         .accessibilityLabel("排序与筛选")
     }
 
+    private var gridInset: CGFloat {
+        #if os(tvOS)
+        NativeLayout.pageInset
+        #else
+        20
+        #endif
+    }
+
+    private var gridTopInset: CGFloat {
+        #if os(tvOS)
+        TVMorePageLayout.gridTopInset
+        #else
+        18
+        #endif
+    }
+
+    private var gridRowSpacing: CGFloat {
+        #if os(tvOS)
+        48
+        #else
+        22
+        #endif
+    }
+
+    private var gridCaptionSpacing: CGFloat {
+        #if os(tvOS)
+        30
+        #else
+        7
+        #endif
+    }
+
     var body: some View {
         GeometryReader { geometry in
             ScrollView {
+                #if os(tvOS)
+                TVSecondaryPageHeader(title: LocalizedStringKey(collection.title)) {
+                    if selectedCollection == nil && selectedItemID == nil { filterMenu }
+                }
+                #endif
                 #if os(macOS)
                 let overviewColumns = MacLibraryGrid.columns(landscape: true)
                 let columns = MacLibraryGrid.columns(landscape: collection == .continueWatching)
+                #elseif os(tvOS)
+                let overviewColumns = Array(repeating: GridItem(.flexible(), spacing: 48, alignment: .top), count: LucentUI.libraryOverviewColumnCount)
+                let columns = collection == .continueWatching
+                    ? overviewColumns
+                    : Array(repeating: GridItem(.flexible(), spacing: 48, alignment: .top), count: LucentUI.libraryColumnCount)
                 #else
                 let overviewColumns = Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: LucentUI.libraryOverviewColumnCount)
                 let columns = Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: LucentUI.libraryColumnCount)
@@ -235,27 +277,36 @@ struct LocalCatalogCollectionView: View {
                 if collection == .mediaLibraries {
                     let files = library.localLibraryItems.filter { $0.missingSince == nil }
                     let cards = LocalCatalogIndex(files: files).cards
-                    LazyVGrid(columns: overviewColumns, alignment: .leading, spacing: 22) {
+                    LazyVGrid(columns: overviewColumns, alignment: .leading, spacing: gridRowSpacing) {
                         ForEach(LocalCatalogCollection.homeCategories.filter {
                             !$0.items(cards: cards, files: files).isEmpty
                         }) { category in
                             let values = category.items(cards: cards, files: files)
                             Button { withAnimation { selectedCollection = category } } label: {
-                                VStack(alignment: .leading, spacing: 7) {
+                                VStack(alignment: .leading, spacing: gridCaptionSpacing) {
                                     Group {
                                         if let first = values.first { LocalCatalogArtwork(item: first, landscape: true, backdropOnly: true) }
                                         else { LucentArtworkPlaceholder(symbol: category.icon) }
                                     }
                                     .aspectRatio(16.0 / 9.0, contentMode: .fit)
                                     .clipShape(RoundedRectangle(cornerRadius: LucentUI.cardRadius))
-                                    LucentPosterCaption(title: category.title, subtitle: " ", lines: 1)
+                                    #if os(tvOS)
+                                    .hoverEffect(.highlight)
+                                    #endif
+                                    LucentPosterCaption(title: category.title, lines: 1)
                                 }
-                            }.buttonStyle(.plain)
+                            }
+                            #if os(tvOS)
+                            .buttonStyle(.borderless)
+                            .buttonBorderShape(.roundedRectangle)
+                            #else
+                            .buttonStyle(.plain)
+                            #endif
                         }
-                    }.padding(.horizontal, 20).padding(.top, 18).padding(.bottom, 32)
+                    }.padding(.horizontal, gridInset).padding(.top, gridTopInset).padding(.bottom, 32)
                 } else {
                 LazyVGrid(columns: columns,
-                          alignment: .leading, spacing: 22) {
+                          alignment: .leading, spacing: gridRowSpacing) {
                     ForEach(displayed) { item in
                         Group {
                             #if os(macOS)
@@ -264,6 +315,17 @@ struct LocalCatalogCollectionView: View {
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            #elseif os(tvOS)
+                            Button { selectedItemID = item.id } label: {
+                                let continuing = collection == .continueWatching
+                                NativeMediaCard(
+                                    entry: NativeMediaEntry(catalog: NativeCatalog(id: "library", name: collection.title, asset: nil),
+                                                           remote: nil, plex: nil, local: item),
+                                    landscape: continuing, showsProgress: continuing,
+                                    isContinuing: continuing, captionSpacing: gridCaptionSpacing, homeCard: true)
+                            }
+                            .buttonStyle(.borderless)
+                            .buttonBorderShape(.roundedRectangle)
                             #else
                             Button {
                                 transitionKey = collection == .continueWatching ? nil : "grid:\(item.id)"; selectedItemID = item.id
@@ -278,15 +340,20 @@ struct LocalCatalogCollectionView: View {
                             Button("匹配资料", systemImage: "text.magnifyingglass") { matchingItem = item }
                         }
                     }
-                }.padding(.horizontal, 20).padding(.top, 18).padding(.bottom, 32)
+                }.padding(.horizontal, gridInset).padding(.top, gridTopInset).padding(.bottom, 32)
                 if displayed.isEmpty {
                     LucentStateView(title: "暂无影片", symbol: collection.icon, message: "可以调整筛选条件，或在片源页面添加内容。")
                         .padding(.top, 80)
                 }
                 }
-            }.background(LucentUI.page)
+            }
+            #if os(tvOS)
+            .scrollClipDisabled()
+            #else
+            .background(LucentUI.page)
+            #endif
         }
-        .lucentCollectionChrome(title: collection.title) { if selectedCollection == nil && selectedItemID == nil { filterMenu } }
+        .lucentCollectionChrome(title: collection.title, televisionMorePage: true) { if selectedCollection == nil && selectedItemID == nil { filterMenu } }
         .navigationDestination(item: $selectedCollection) { destination in
             Group {
                 LocalCatalogCollectionView(collection: destination, detailPresented: $detailPresented,

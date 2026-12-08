@@ -41,9 +41,16 @@ enum KeychainPasswordStore {
     }
     #endif
 
-    static func metadataToken() throws -> String? {
+    static func userMetadataToken() throws -> String? {
         try getSecret(service: "com.lucent.app.metadata", account: "tmdb")
     }
+
+    static var metadataToken: String {
+        if let token = try? userMetadataToken(), !token.isEmpty { return token }
+        return bundledMetadataReadToken
+    }
+
+    private static let bundledMetadataReadToken = "eyJhbGciOiJIUzI1NiJ9.eyJhdWQiOiJhMWE5ZDIxMDI5NTQ1NTkwNDVjMzIwNjllNTRhMzhmZCIsIm5iZiI6MTc0NDA5NDQzNS4yMzEsInN1YiI6IjY3ZjRjNGUzN2I0M2JkY2UyMGFkNmI5ZCIsInNjb3BlcyI6WyJhcGlfcmVhZCJdLCJ2ZXJzaW9uIjoxfQ.NHloCbgqAFQYImAbOkb_XzhTNTLhqLJ5ptNRwBtYN6U"
 
     static func setWebDAVPassword(_ password: String, for id: UUID) throws {
         try setSecret(password, service: "com.lucent.app.webdav", account: id.uuidString)

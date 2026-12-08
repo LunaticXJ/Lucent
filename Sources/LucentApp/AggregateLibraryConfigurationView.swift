@@ -82,7 +82,7 @@ struct AggregateLibraryConfigurationView: View {
                         }
                     }
                 }
-                desktopSection("文件源") {
+                desktopSection("文件源", outlined: true) {
                     if library.fileSources.isEmpty {
                         MacSourceEmptyRow("尚未导入文件源")
                     } else {
@@ -99,7 +99,7 @@ struct AggregateLibraryConfigurationView: View {
         .background(LucentUI.page)
     }
 
-    private func desktopSection<Rows: View>(_ title: LocalizedStringKey,
+    private func desktopSection<Rows: View>(_ title: LocalizedStringKey, outlined: Bool = false,
                                              @ViewBuilder rows: () -> Rows) -> some View {
         VStack(alignment: .leading, spacing: MacSourceLayout.sectionSpacing) {
             Text(title).font(.headline).accessibilityAddTraits(.isHeader)
@@ -108,6 +108,13 @@ struct AggregateLibraryConfigurationView: View {
                 .padding(.vertical, 4)
                 .frame(maxWidth: .infinity)
                 .background(LucentUI.panel, in: RoundedRectangle(cornerRadius: LucentUI.sectionRadius))
+                .overlay {
+                    if outlined {
+                        RoundedRectangle(cornerRadius: LucentUI.sectionRadius)
+                            .strokeBorder(Color.primary.opacity(0.24), lineWidth: 1)
+                            .allowsHitTesting(false)
+                    }
+                }
         }
     }
     #endif
@@ -275,6 +282,20 @@ struct AggregateLibraryConfigurationView: View {
                 #endif
             }
             if libraryConfigScanning { ProgressView("正在扫描文件源").font(.footnote) }
+            if let status = library.catalogProcessingStatus {
+                HStack(alignment: .top, spacing: 8) {
+                    if library.enrichingMetadata {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: status.contains("完成") ? "checkmark.circle" : "info.circle")
+                            .foregroundStyle(.secondary)
+                    }
+                    Text(status)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -358,7 +379,7 @@ struct AggregateLibraryConfigurationView: View {
         .contentShape(Rectangle())
         .contextMenu {
             Button("浏览目录", systemImage: "folder") { browsingConfigSource = source; showConfigSourceBrowser = true }
-            Button("重新扫描", systemImage: "arrow.clockwise") { library.scanFileScope(source.id) }
+            Button("重新扫描", systemImage: "arrow.clockwise") { library.scanFileScope(source.id, retryUnmatched: true) }
                 .disabled(!source.enabled || source.needsConfirmation)
             if library.isScanningFileSource(source.id) {
                 Button("停止扫描", systemImage: "stop") { library.stopFileScopeScan(source.id) }

@@ -49,6 +49,7 @@ enum TMDBService {
         var posterURL: URL?
         var logoURL: URL?
         var localizedTitle: String? = nil
+        var backdropURL: URL? = nil
     }
     private struct ArtworkImage: Decodable {
         let file_path: String
@@ -61,6 +62,7 @@ enum TMDBService {
     private struct Images: Decodable {
         let posters: [ArtworkImage]
         let logos: [ArtworkImage]
+        let backdrops: [ArtworkImage]?
     }
     private struct ArtworkResponse: Decodable {
         let title: String?
@@ -163,12 +165,15 @@ enum TMDBService {
             logo = best(nativeLogos) ?? best(usableLogos.filter { $0.iso_639_1 == "en" })
                 ?? best(usableLogos.filter { $0.iso_639_1 == nil })
         }
+        let backdrops = (images.backdrops ?? []).filter { $0.width > $0.height }
+        let backdrop = best(backdrops.filter { $0.iso_639_1 == nil }) ?? best(backdrops)
         let posterSize = displayWidthPixels <= 780 ? "w780" : "original"
         let logoSize = displayWidthPixels <= 780 ? "w500" : "w780"
         let localizedTitle = (television ? details.name : details.title)?.trimmingCharacters(in: .whitespacesAndNewlines)
         return DetailArtwork(posterURL: url(poster, size: posterSize),
                              logoURL: url(logo, size: logoSize),
-                             localizedTitle: localizedTitle?.isEmpty == false ? localizedTitle : nil)
+                             localizedTitle: localizedTitle?.isEmpty == false ? localizedTitle : nil,
+                             backdropURL: url(backdrop, size: displayWidthPixels <= 780 ? "w780" : "original"))
     }
     private struct CatalogResponse: Decodable {
         struct Genre: Decodable { let id: Int?; let name: String }

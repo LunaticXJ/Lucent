@@ -70,6 +70,7 @@ struct LibraryView: View {
 
     private enum SortOrder { case newest, title }
     private enum MediaFilter { case all, unwatched, favorites }
+    @AppStorage("lucent.home.selectedCatalog") private var selectedHomeCatalog = "auto"
     #if os(iOS)
     private enum MobileTab: Hashable { case home, sources, settings, search }
     @State private var mobileTab: MobileTab = .home
@@ -79,7 +80,6 @@ struct LibraryView: View {
     @State private var embyServerKind: ServerKind = .emby
     @State private var serverDraft = ServerAddressDraft()
     @State private var serverSaving = false
-    @AppStorage("lucent.home.selectedCatalog") private var selectedHomeCatalog = "auto"
     @AppStorage("lucent.library.displayName") private var libraryDisplayName = ""
     @State private var showLibraryConfig = false
     @State private var showLibraryStorageManager = false
@@ -364,9 +364,8 @@ struct LibraryView: View {
                 nativePage = .home
                 let catalogs = NativeCatalog.all(in: library)
                 let selection = UserDefaults.standard.string(forKey: "lucent.home.selectedCatalog") ?? "auto"
-                let catalog = catalogs.first { $0.id == selection }
-                    ?? (selection == "auto" && library.localLibraryItems.isEmpty ? catalogs.first { $0.id != "library" } : nil)
-                    ?? catalogs[0]
+                let catalogID = library.resolvedHomeCatalogID(selection)
+                let catalog = catalogs.first { $0.id == catalogID } ?? catalogs[0]
                 if catalog.id == "library" { library.refreshFolders() }
                 else { Task { await nativeHomeModel.load(catalog: catalog, library: library, force: true) } }
             }))
@@ -402,23 +401,7 @@ struct LibraryView: View {
 
     #if os(iOS)
     private var effectiveHomeCatalog: String {
-        if selectedHomeCatalog == "auto" {
-            if library.localLibraryItems.isEmpty {
-                if let source = library.embySources.first { return "emby:\(source.id.uuidString)" }
-                if let source = library.jellyfinSources.first { return "jellyfin:\(source.id.uuidString)" }
-                if let source = library.plexSources.first { return "plex:\(source.id.uuidString)" }
-            }
-            return "library"
-        }
-        if selectedHomeCatalog == "library" { return "library" }
-        let parts = selectedHomeCatalog.split(separator: ":", maxSplits: 1).map(String.init)
-        guard parts.count == 2, let id = UUID(uuidString: parts[1]) else { return "library" }
-        switch parts[0] {
-        case "emby" where library.embySources.contains(where: { $0.id == id }): return selectedHomeCatalog
-        case "jellyfin" where library.jellyfinSources.contains(where: { $0.id == id }): return selectedHomeCatalog
-        case "plex" where library.plexSources.contains(where: { $0.id == id }): return selectedHomeCatalog
-        default: return "library"
-        }
+        library.resolvedHomeCatalogID(selectedHomeCatalog)
     }
 
     private var homeCatalogTitle: String {
@@ -562,7 +545,7 @@ struct LibraryView: View {
     }
 
     private var isAggregateHomeEmpty: Bool {
-        library.fileSources.isEmpty || library.localLibraryItems.allSatisfy { $0.missingSince != nil }
+        !library.aggregateLibraryConfigured
     }
 
     private var mobileHomeTab: some View {
@@ -746,11 +729,6 @@ struct LibraryView: View {
     private var librarySeriesCount: Int {
         library.localCatalogCards.filter { $0.identity?.seriesName != nil }.count
     }
-    /// Same criterion as the home screen: the aggregate library counts as
-    /// configured once it actually holds playable local items.
-    private var libraryIsConfigured: Bool {
-        !library.localLibraryItems.filter { $0.missingSince == nil }.isEmpty
-    }
     private var libraryBadgeIcon: some View {
         RoundedRectangle(cornerRadius: 12)
             .fill(LinearGradient(colors: [Color(red: 0.36, green: 0.56, blue: 1.00),
@@ -766,7 +744,8 @@ struct LibraryView: View {
     }
 
     private var libraryBannerCard: some View {
-        Button { showLibraryConfig = true } label: {
+        let libraryIsConfigured = library.aggregateLibraryConfigured
+        return Button { showLibraryConfig = true } label: {
             HStack(spacing: 14) {
                 libraryBadgeIcon
                 VStack(alignment: .leading, spacing: 5) {
@@ -779,7 +758,6 @@ struct LibraryView: View {
                 Text(libraryIsConfigured ? "已配置" : "未配置")
                     .font(libraryIsConfigured ? nil : .caption)
                     .foregroundStyle(libraryIsConfigured ? AnyShapeStyle(Color.green) : AnyShapeStyle(.secondary))
-                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
             }
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -854,7 +832,7 @@ struct LibraryView: View {
                     }
             }
             .background(LucentUI.page)
-            .navigationTitle(LocalizedStringKey(scope == .servers ? "添加影视服务器" : scope == .storage ? "添加存储" : scope == .all ? "添加" : "配置媒体库")).navigationBarTitleDisplayMode(.inline)
+            .navigationTitle(LocalizedStringKey(scope == .servers ? "连接影视服务器" : scope == .storage ? "添加存储" : scope == .all ? "添加" : "配置媒体库")).navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { sourceChooserScope = nil } } }
         }
     }
@@ -951,10 +929,9 @@ struct LibraryView: View {
 
     private var serverGrid: some View {
         VStack(alignment: .leading, spacing: 18) {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 155, maximum: 280), spacing: 12)], spacing: 12) {
+            LazyVGrid(columns: ServerSourceCard.columns, alignment: .leading, spacing: ServerSourceCard.spacing) {
                 ForEach(library.embySources) { source in
-                    serverCard(id: source.id, name: source.name, address: source.baseAddress, kind: "emby",
-                               username: source.username ?? source.userID,
+                    serverCard(id: source.id, name: source.name, kind: "emby", username: source.username,
                                counts: serverMediaCounts[source.id], brandAsset: source.kind.assetName) {
                         selectedHomeCatalog = "emby:\(source.id.uuidString)"; mobileTab = .home
                     }
@@ -980,8 +957,7 @@ struct LibraryView: View {
                     }
                 }
                 ForEach(library.jellyfinSources) { source in
-                    serverCard(id: source.id, name: source.name, address: source.baseAddress, kind: "jellyfin",
-                               username: source.username ?? source.userID,
+                    serverCard(id: source.id, name: source.name, kind: "jellyfin", username: source.username,
                                counts: serverMediaCounts[source.id]) {
                         selectedHomeCatalog = "jellyfin:\(source.id.uuidString)"; mobileTab = .home
                     }
@@ -1005,8 +981,7 @@ struct LibraryView: View {
                     }
                 }
                 ForEach(library.plexSources) { source in
-                    serverCard(id: source.id, name: source.name, address: source.baseAddress, kind: "plex",
-                               username: source.username ?? "Plex 账户",
+                    serverCard(id: source.id, name: source.name, kind: "plex", username: source.username,
                                counts: serverMediaCounts[source.id]) {
                         selectedHomeCatalog = "plex:\(source.id.uuidString)"; mobileTab = .home
                     }
@@ -1043,49 +1018,17 @@ struct LibraryView: View {
         }
     }
 
-    private func serverCard(id: UUID, name: String, address: String, kind: String, username: String,
+    private func serverCard(id: UUID, name: String, kind: String, username: String?,
                             counts: (movies: Int, series: Int)?, brandAsset: String? = nil,
                             action: @escaping () -> Void) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 22)
-        let asset = brandAsset ?? (kind == "emby" ? "EmbyBrand" : kind == "jellyfin" ? "JellyfinBrand" : "PlexBrand")
-        return Button(action: action) {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(alignment: .top, spacing: 4) {
-                    Text(name)
-                        .font(.system(size: 15, weight: .semibold))
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-                    Spacer(minLength: 0)
-                    Image(asset)
-                        .resizable().scaledToFit().frame(width: 34, height: 34)
-                }
-                Text("电影 \(counts.map { String($0.movies) } ?? "—") · 剧集 \(counts.map { String($0.series) } ?? "—")")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .padding(.top, 5)
-                Spacer(minLength: 12)
-                HStack(spacing: 5) {
-                    if checkingServers.contains(id) { ProgressView().controlSize(.mini) }
-                    else { Circle().fill(serverChecks[id].map { $0.connected ? Color.green : Color.orange } ?? Color.gray).frame(width: 5, height: 5) }
-                    Text(checkingServers.contains(id) ? "正在连接" : serverChecks[id].map { $0.connected ? "连接正常" : "暂不可用 · 长按重试" } ?? "尚未检测")
-                    Spacer(minLength: 0)
-                    if selectedHomeCatalog == "\(kind):\(id.uuidString)" { Image(systemName: "checkmark.circle.fill") }
-                }.font(.system(size: 11)).foregroundStyle(.secondary)
-                .padding(.bottom, 7)
-                Text("\(URL(string: address)?.host ?? address) · \(username)")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            .foregroundStyle(.primary)
-            .padding(15)
-            .frame(maxWidth: .infinity, minHeight: 154, alignment: .leading)
-            .background(LucentUI.panel, in: shape)
-            .contentShape(.interaction, shape)
-        }
-        .buttonStyle(.plain)
-        .contentShape(.contextMenuPreview, shape)
-        .accessibilityHint("打开此服务器首页，长按可编辑、刷新或移除")
+        let connection: ServerSourceCard.Connection
+        if checkingServers.contains(id) { connection = .checking }
+        else if let check = serverChecks[id] { connection = check.connected ? .connected : .unavailable }
+        else { connection = .unknown }
+        let asset = brandAsset ?? (kind == "jellyfin" ? "JellyfinBrand" : "PlexBrand")
+        return ServerSourceCard(name: name, asset: asset,
+                                accent: kind == "emby" ? .green : kind == "jellyfin" ? .purple : .orange,
+                                connection: connection, counts: counts, username: username, action: action)
     }
 
     @MainActor
@@ -1396,7 +1339,7 @@ struct LibraryView: View {
     private var serverNameSheet: some View {
         NavigationStack {
             Form {
-                TextField("服务器名称", text: $serverNameDraft)
+                TextField("名称", text: $serverNameDraft, prompt: Text("服务器名称").foregroundStyle(.secondary))
             }
             .navigationTitle("编辑服务器名称")
             .toolbar {
@@ -1430,6 +1373,9 @@ struct LibraryView: View {
                               cloudClientID = source.oauthClientID ?? ""
                               cloudRefreshToken = ""
                               editingCloud = source
+                          }, openServerHome: { catalogID in
+                              selectedHomeCatalog = catalogID
+                              nativePage = .home
                           })
             .environmentObject(library)
     }
@@ -1513,12 +1459,17 @@ struct LibraryView: View {
         sourcesMacContent
             #if os(tvOS)
             .toolbar(.hidden, for: .navigationBar)
-            .navigationDestination(isPresented: $showCloud) { cloudSheet }
-            .navigationDestination(isPresented: $showDLNA) { dlnaSheet }
-            .navigationDestination(isPresented: Binding(
-                get: { editingCloud != nil }, set: { if !$0 { editingCloud = nil } }
-            )) {
-                if let source = editingCloud { cloudTokenSheet(source) }
+            .fullScreenCover(isPresented: $showCloud) {
+                NavigationStack { cloudSheet }
+                    .onExitCommand { if !addingCloud { showCloud = false } }
+            }
+            .fullScreenCover(isPresented: $showDLNA) {
+                NavigationStack { dlnaSheet }
+                    .onExitCommand { showDLNA = false }
+            }
+            .fullScreenCover(item: $editingCloud) { source in
+                NavigationStack { cloudTokenSheet(source) }
+                    .onExitCommand { editingCloud = nil }
             }
             #else
             .navigationTitle(sourcePageTitle)
@@ -1615,9 +1566,11 @@ struct LibraryView: View {
             .sheet(isPresented: $showPlex) { plexSheet }
             #endif
             #if !os(tvOS)
-            .sheet(isPresented: $showCloud) { cloudSheet }
             .sheet(isPresented: $showDLNA) { dlnaSheet }
+            #if !os(macOS)
+            .sheet(isPresented: $showCloud) { cloudSheet }
             .sheet(item: $editingCloud) { source in cloudTokenSheet(source) }
+            #endif
             #endif
             .sheet(isPresented: $showAddCollection) { collectionSheet }
             .sheet(isPresented: $showAddSmartPlaylist) { smartPlaylistSheet }
@@ -1925,9 +1878,11 @@ struct LibraryView: View {
         TVSecondaryFormLayout(title: title, storageSymbol: storageSymbol, cancel: cancel, cancelDisabled: cancelDisabled) {
             Form {
                 fields()
-                Section { action() }
+                Section { action().lucentStandaloneFormRow() }
             }
             .modifier(LucentSettingsPageStyle())
+            .scrollClipDisabled()
+            .padding(.horizontal, 24)
         }
         #elseif os(macOS)
         MacConnectionSheet(title: title, cancelTitle: cancelTitle, cancelDisabled: cancelDisabled,
@@ -1957,7 +1912,8 @@ struct LibraryView: View {
 
     private var dlnaSheet: some View {
         sourceConnectionPage("添加 DLNA 存储", storageSymbol: "tv", cancelTitle: "关闭", cancelDisabled: false, cancel: { showDLNA = false }) {
-            TextField("http://设备地址:端口/description.xml", text: $dlnaAddress)
+            TextField("地址", text: $dlnaAddress, prompt: Text("http://设备地址:端口/description.xml").foregroundStyle(.secondary))
+                .lucentStandaloneFormRow()
             Button(discoveringDLNA ? "正在查找设备…" : "查找局域网设备") {
                 discoveringDLNA = true
                 Task {
@@ -2037,17 +1993,22 @@ struct LibraryView: View {
                 }
             }
             .disabled(addingCloud)
-            TextField("名称（选填）", text: $cloudName)
+            TextField("名称", text: $cloudName, prompt: Text("名称（选填）").foregroundStyle(.secondary))
+                .lucentStandaloneFormRow()
             Text("连接网盘后，从存储中选择目录并导入文件源，再扫描加入聚合媒体库。")
                 .font(.caption).foregroundStyle(.secondary)
             }
             SecureField("OAuth 访问令牌", text: $cloudToken)
+                .lucentStandaloneFormRow()
             TextField(cloudProvider == .pan123 ? "123 开放平台 clientID" : "OAuth 应用 ID（可选）",
                       text: $cloudClientID)
+                .lucentStandaloneFormRow()
             SecureField(cloudProvider == .pan123 ? "123 开放平台 clientSecret" : "刷新令牌（可选）",
                         text: $cloudRefreshToken)
+                .lucentStandaloneFormRow()
             if cloudProvider == .baiduPan {
                 SecureField("百度开放平台 SecretKey", text: $cloudClientSecret)
+                    .lucentStandaloneFormRow()
                 Button("获取百度授权码") {
                     addingCloud = true
                     Task {
@@ -2135,6 +2096,7 @@ struct LibraryView: View {
                         .font(.caption.monospaced())
                     Link("打开 Dropbox 授权页", destination: authorization.url)
                     TextField("授权页显示的授权码", text: $dropboxAuthorizationCode)
+                        .lucentStandaloneFormRow()
                     Button("换取刷新令牌") {
                         addingCloud = true
                         Task {
@@ -2195,18 +2157,24 @@ struct LibraryView: View {
         .onChange(of: cloudProvider) { _, _ in clearCloudAuthorizationDraft() }
         .interactiveDismissDisabled(addingCloud)
         #endif
+        #if !os(macOS)
         .frame(minWidth: 350, minHeight: 250)
+        #endif
     }
 
     private func cloudTokenSheet(_ source: CloudSource) -> some View {
         sourceConnectionPage("更新 \(source.name) 凭据", storageSymbol: "cloud", cancelTitle: "取消", cancelDisabled: false, cancel: { editingCloud = nil }) {
             SecureField("新访问令牌", text: $cloudToken)
+                .lucentStandaloneFormRow()
             TextField(source.provider == .pan123 ? "123 开放平台 clientID" : "OAuth 应用 ID",
                       text: $cloudClientID)
+                .lucentStandaloneFormRow()
             SecureField(source.provider == .pan123 ? "123 开放平台 clientSecret" : "刷新令牌",
                         text: $cloudRefreshToken)
+                .lucentStandaloneFormRow()
             if source.provider == .baiduPan {
                 SecureField("百度开放平台 SecretKey", text: $cloudClientSecret)
+                    .lucentStandaloneFormRow()
             }
             if addingCloud { ProgressView() }
         } action: {
@@ -2555,7 +2523,7 @@ struct LibraryView: View {
         #else
         NavigationStack {
             Form {
-                Section("连接地址") { TextField("https://server.example/videos/", text: $webDAVAddress) }
+                Section("连接地址") { TextField("地址", text: $webDAVAddress, prompt: Text("https://server.example/videos/").foregroundStyle(.secondary)) }
                 Section("登录账户") {
                     TextField("用户名（访客可留空）", text: $webDAVUsername)
                     SecureField("密码（访客可留空）", text: $webDAVPassword)
@@ -2753,7 +2721,7 @@ struct LibraryView: View {
     private var jellyfinSheet: some View {
         NavigationStack {
             Form {
-                TextField("https://server.example:8096/", text: $jellyfinAddress)
+                TextField("地址", text: $jellyfinAddress, prompt: Text("https://server.example:8096/").foregroundStyle(.secondary))
                 Toggle("使用访问令牌", isOn: $jellyfinUsesToken)
                 if jellyfinUsesToken {
                     SecureField("访问令牌", text: $jellyfinToken)
@@ -2801,7 +2769,7 @@ struct LibraryView: View {
     private var embySheet: some View {
         NavigationStack {
             Form {
-                TextField("https://server.example:8096/", text: $embyAddress)
+                TextField("地址", text: $embyAddress, prompt: Text("https://server.example:8096/").foregroundStyle(.secondary))
                 Toggle("使用访问令牌", isOn: $embyUsesToken)
                 if embyUsesToken {
                     SecureField("访问令牌", text: $embyToken)
@@ -2852,7 +2820,7 @@ struct LibraryView: View {
     private var plexSheet: some View {
         NavigationStack {
             Form {
-                TextField("https://server.example:32400/", text: $plexAddress)
+                TextField("地址", text: $plexAddress, prompt: Text("https://server.example:32400/").foregroundStyle(.secondary))
                 Button(requestingPlexPIN ? "正在请求授权码" : "使用 Plex 账户授权") {
                     requestPlexAuthorization()
                 }
@@ -3067,7 +3035,7 @@ struct LibraryView: View {
     private var addAddressSheet: some View {
         NavigationStack {
             Form {
-                TextField("https://example.com/video.mp4", text: $address)
+                TextField("地址", text: $address, prompt: Text("https://example.com/video.mp4").foregroundStyle(.secondary))
                     .textContentType(.URL)
                     .accessibilityLabel("视频地址")
                 Text("支持 HTTPS、局域网 HTTP/FTP/NFS 及 SFTP/FTPS 直链；FTP/FTPS/SFTP/NFS 由 MPV 播放，需填写已知文件地址且不在 URL 中包含密码。")

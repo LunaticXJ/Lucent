@@ -38,6 +38,7 @@ struct CacheSettingsView: View {
                             Text(value == 0 ? "关闭" : "\(value) GB").tag(value)
                         }
                     }
+                    .tvSettingHelp("容量上限", "设置播放缓存可占用的最大空间。")
                     .onChange(of: videoLimitGB) { _, value in
                         Task {
                             busy = true
@@ -57,6 +58,7 @@ struct CacheSettingsView: View {
                             refresh()
                         }
                     }
+                    .tvSettingHelp("清除播放缓存", "删除播放缓存，已下载的影片会保留。")
                     .disabled(busy)
                 }
                 Section("图片缓存") {
@@ -69,11 +71,11 @@ struct CacheSettingsView: View {
                             refresh()
                         }
                     }
+                    .tvSettingHelp("清除图片缓存", "清除缓存的海报和背景图。")
                     .disabled(busy)
                 }
                 Section {
-                    Text("清理缓存不影响已下载影片和已保存的媒体资料。")
-                        .font(.footnote).foregroundStyle(.secondary)
+                    TVSettingsFormFooter("清理缓存不影响已下载影片和已保存的媒体资料。")
                 }
             }
             .modifier(LucentSettingsPageStyle())

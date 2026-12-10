@@ -251,7 +251,11 @@ struct NativeSearchView: View {
     @ViewBuilder private var searchHistory: some View {
         if !model.history.isEmpty {
             HStack {
+                #if os(tvOS)
+                TVSourceSectionTitle(title: "历史搜索")
+                #else
                 Text("历史搜索").font(LucentUI.detailSectionTitleFont)
+                #endif
                 Spacer()
                 Button("清空") { model.history = [] }
             }
@@ -357,9 +361,7 @@ private struct TelevisionSearchRecommendations: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
-                Text("推荐观看")
-                    .font(LucentUI.detailSectionTitleFont)
-                    .accessibilityAddTraits(.isHeader)
+                TVSourceSectionTitle(title: "推荐观看")
                 Spacer(minLength: 0)
                 Button("换一批", action: shuffle)
                     .disabled(!canShuffle)

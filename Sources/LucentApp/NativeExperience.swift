@@ -23,7 +23,6 @@ extension EnvironmentValues {
 
 private extension EnvironmentValues {
     @Entry var focusTelevisionHomeTab: () -> Void = {}
-    @Entry var televisionCatalogChoicesOpen = false
     @Entry var televisionTopActionsOffsetChanged: (CGFloat) -> Void = { _ in }
 }
 #endif
@@ -87,10 +86,6 @@ struct NativeAppShell<Home: View, Sources: View, Search: View, Settings: View>: 
     @AppStorage("lucent.home.selectedCatalog") private var selectedCatalog = "auto"
     @State private var showFavorites = false
     @AppStorage("lucent.library.displayName") private var libraryDisplayName = ""
-    @State private var showCatalogChoices = false
-    private enum TelevisionAction: Hashable { case library, favorites }
-    @FocusState private var focusedAction: TelevisionAction?
-    @FocusState private var focusedCatalogRow: String?
     @State private var actionFocusFrame = CGRect.zero
     @State private var televisionTopActionsOffset: CGFloat = 0
     @State private var tabFocus = TelevisionTabFocus()
@@ -138,7 +133,6 @@ struct NativeAppShell<Home: View, Sources: View, Search: View, Settings: View>: 
             NavigationStack {
                 home()
                     .environment(\.focusTelevisionHomeTab, returnFocusFromHero)
-                    .environment(\.televisionCatalogChoicesOpen, showCatalogChoices)
                     .environment(\.televisionTopActionsOffsetChanged) { televisionTopActionsOffset = $0 }
                     .overlay(alignment: .topLeading) {
                         GeometryReader { geometry in
@@ -154,12 +148,6 @@ struct NativeAppShell<Home: View, Sources: View, Search: View, Settings: View>: 
                                     .frame(maxHeight: .infinity, alignment: .topLeading)
                                     .ignoresSafeArea(edges: .top)
                         }
-                        .onReceive(NotificationCenter.default.publisher(for: UIFocusSystem.didUpdateNotification)) {
-                            updateHomeNavigationFocus($0)
-                        }
-                        .onReceive(NotificationCenter.default.publisher(for: UIFocusSystem.movementDidFailNotification)) {
-                            bridgeTopNavigationFocus($0)
-                        }
                     }
             }.tabItem { Label("首页", systemImage: "house") }.tag(NativeAppPage.home)
             sources().tabItem { Label("片源", systemImage: "externaldrive") }.tag(NativeAppPage.sources)
@@ -171,12 +159,19 @@ struct NativeAppShell<Home: View, Sources: View, Search: View, Settings: View>: 
                 .environment(\.tvSettingsPageWidth, geometry.size.width)
             }.tabItem { Label("设置", systemImage: "gearshape") }.tag(NativeAppPage.settings)
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIFocusSystem.didUpdateNotification)) {
+            updateHomeNavigationFocus($0)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIFocusSystem.movementDidFailNotification)) {
+            bridgeTopNavigationFocus($0)
+        }
+        .onChange(of: page) { _, _ in refreshHomeTabFocus() }
         .background(TVAmbientBackground())
         .fullScreenCover(isPresented: $showFavorites) {
             NavigationStack {
                 LucentFavoritesView()
                     .onExitCommand { showFavorites = false }
-                    .modifier(TVSecondaryPageChrome(title: "收藏"))
+                    .modifier(TVSecondaryPageChrome(title: "收藏", matchesSourceTab: true))
             }
             .background { TVAmbientBackground() }
         }
@@ -186,32 +181,43 @@ struct NativeAppShell<Home: View, Sources: View, Search: View, Settings: View>: 
     #if os(tvOS)
     private final class TelevisionTabFocus {
         weak var homeItem: (any UIFocusItem)?
+        weak var catalogButton: UIButton?
+        weak var favoritesButton: TVHomeFavoritesButton.FocusButton?
     }
 
     private func isNativeHomeTabCandidate(_ item: any UIFocusItem) -> Bool {
-        guard !actionFocusFrame.isEmpty else { return false }
-        if let view = item as? UIView, let window = view.window {
-            var ancestor: UIView? = view
-            while let current = ancestor {
-                if current is UITabBar { return true }
-                ancestor = current.superview
-            }
-            let frame = view.convert(view.bounds, to: window)
-            return frame.midX >= actionFocusFrame.maxX
-                && frame.midY >= actionFocusFrame.minY
-                && frame.midY <= actionFocusFrame.maxY
+        guard let view = item as? UIView, let window = homeWindow, view.window === window else { return false }
+        // 系统标签栏内的焦点项始终算候选，不依赖动作区 frame 是否已更新。
+        var ancestor: UIView? = view
+        while let current = ancestor {
+            if current is UITabBar { return true }
+            ancestor = current.superview
         }
-        return false
+        guard !actionFocusFrame.isEmpty else { return false }
+        let frame = view.convert(view.bounds, to: window)
+        return frame.midX >= actionFocusFrame.maxX
+            && frame.midY >= actionFocusFrame.minY
+            && frame.midY <= actionFocusFrame.maxY
     }
 
     private func updateHomeNavigationFocus(_ notification: Notification) {
-        guard page == .home, !showFavorites,
-              let context = notification.userInfo?[UIFocusSystem.focusUpdateContextUserInfoKey] as? UIFocusUpdateContext else { return }
-        if let item = context.nextFocusedItem, isNativeHomeTabCandidate(item) {
-            tabFocus.homeItem = item
-        } else if context.focusHeading.contains(.up), isHomeHero(context.previouslyFocusedItem) {
+        guard let context = notification.userInfo?[UIFocusSystem.focusUpdateContextUserInfoKey] as? UIFocusUpdateContext else { return }
+        updateHomeTabFocus(context.nextFocusedItem)
+        if page == .home, !showFavorites, context.focusHeading.contains(.up),
+           isHomeHero(context.previouslyFocusedItem) {
             returnFocusFromHero()
         }
+    }
+
+    private func refreshHomeTabFocus() {
+        let focusedItem = homeWindow.flatMap { UIFocusSystem(for: $0)?.focusedItem }
+        updateHomeTabFocus(focusedItem)
+    }
+
+    private func updateHomeTabFocus(_ item: (any UIFocusItem)?) {
+        let homeTab = page == .home && !showFavorites && item.map(isNativeHomeTabCandidate) == true
+        tabFocus.favoritesButton?.tabEntryGuide.isEnabled = homeTab
+        if homeTab { tabFocus.homeItem = item }
     }
 
     private func isHomeHero(_ item: (any UIFocusItem)?) -> Bool {
@@ -272,161 +278,192 @@ struct NativeAppShell<Home: View, Sources: View, Search: View, Settings: View>: 
             returnFocusFromHero()
             return
         }
-        if showCatalogChoices {
-            if context.focusHeading.contains(.right) { moveCatalogFocusToFavorites() }
+        guard let window = homeWindow,
+              let item = context.previouslyFocusedItem ?? UIFocusSystem(for: window)?.focusedItem else { return }
+        if context.focusHeading.contains(.left), isNativeHomeTabCandidate(item) {
+            tabFocus.homeItem = item
+            Task { @MainActor in
+                guard page == .home, !showFavorites,
+                      let current = UIFocusSystem(for: window)?.focusedItem, current === item else { return }
+                focusHomeAction(tabFocus.favoritesButton)
+            }
             return
         }
-        if context.focusHeading.contains(.left) {
-            if focusedAction == .favorites {
-                focusedAction = .library
-            } else if focusedAction == nil,
-                      let item = context.previouslyFocusedItem, isNativeHomeTabCandidate(item) {
-                tabFocus.homeItem = item
-                focusedAction = .favorites
-            }
-        } else if context.focusHeading.contains(.right) {
-            if focusedAction == .library { focusedAction = .favorites }
-            else if focusedAction == .favorites { focusHomeTab() }
+
+        if context.focusHeading.contains(.right), item === tabFocus.catalogButton {
+            focusHomeAction(tabFocus.favoritesButton)
+            return
         }
+        guard item === tabFocus.favoritesButton else { return }
+        if context.focusHeading.contains(.left) {
+            focusHomeAction(tabFocus.catalogButton)
+        } else if context.focusHeading.contains(.right) {
+            focusHomeTab()
+        }
+    }
+
+    private func focusHomeAction(_ button: UIButton?) {
+        guard let button, let system = UIFocusSystem(for: button) else { return }
+        system.requestFocusUpdate(to: button)
+        system.updateFocusIfNeeded()
+    }
+
+    private var televisionCatalogs: [NativeCatalog] {
+        let aggregateName = libraryDisplayName.isEmpty ? "我的媒体库" : libraryDisplayName
+        return NativeCatalog.all(in: library).map { catalog in
+            catalog.id == "library" ? NativeCatalog(id: catalog.id, name: aggregateName, asset: nil) : catalog
+        }
+    }
+
+    private var televisionCurrentCatalog: NativeCatalog {
+        let catalogs = televisionCatalogs
+        let catalogID = library.resolvedHomeCatalogID(selectedCatalog)
+        return catalogs.first { $0.id == catalogID } ?? catalogs[0]
     }
 
     private var televisionActions: some View {
-        let aggregateName = libraryDisplayName.isEmpty ? "我的媒体库" : libraryDisplayName
-        let catalogs = NativeCatalog.all(in: library).map { catalog in
-            catalog.id == "library" ? NativeCatalog(id: catalog.id, name: aggregateName, asset: nil) : catalog
-        }
-        let catalogID = library.resolvedHomeCatalogID(selectedCatalog)
-        let current = catalogs.first { $0.id == catalogID } ?? catalogs[0]
-
+        let current = televisionCurrentCatalog
         return HStack(spacing: 16) {
-            Button {
-                showCatalogChoices = true
-            } label: {
-                Group {
-                    if let asset = current.asset {
-                        Image(asset).resizable().scaledToFit()
-                    } else {
-                        Image(systemName: "rectangle.stack")
-                    }
-                }
-                .frame(width: 32, height: 32)
-                .accessibilityLabel("首页片源：\(current.name)")
-            }
-            .lucentNativeGlassButton(circle: true)
-            .focused($focusedAction, equals: .library)
-            .overlay(alignment: .topLeading) {
-                if showCatalogChoices {
-                    GeometryReader { anchor in
-                        catalogChoices(catalogs, current: current)
-                            .offset(y: anchor.size.height + 12)
-                    }
-                }
-            }
-            .zIndex(1)
+            TVHomeCatalogMenuButton(catalogs: televisionCatalogs, current: current,
+                                    onSelect: { selectedCatalog = $0 }, onRefresh: { refreshCatalog(current) },
+                                    onCreate: { tabFocus.catalogButton = $0 })
+                .frame(width: LucentUI.controlSize, height: LucentUI.controlSize)
 
-            Button { showFavorites = true } label: {
-                Label("收藏", systemImage: "heart")
-                    .labelStyle(.iconOnly)
-                    .frame(width: 32, height: 32)
-            }
-            .lucentNativeGlassButton(circle: true)
-            .focused($focusedAction, equals: .favorites)
+            TVHomeFavoritesButton(open: { showFavorites = true },
+                                  onAttach: { button in
+                tabFocus.favoritesButton = button
+                refreshHomeTabFocus()
+            })
+                .frame(width: LucentUI.controlSize, height: LucentUI.controlSize)
         }
         .padding(.leading, NativeLayout.pageInset)
-    }
-    private func catalogChoices(_ catalogs: [NativeCatalog], current: NativeCatalog) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 6) {
-                ForEach(catalogs) { catalog in
-                    Button {
-                        selectedCatalog = catalog.id
-                        page = .home
-                        dismissCatalogChoices()
-                    } label: {
-                        HStack(spacing: 14) {
-                            Group {
-                                if let asset = catalog.asset {
-                                    Image(asset).resizable().scaledToFit()
-                                } else {
-                                    Image(systemName: "rectangle.stack")
-                                }
-                            }
-                            .frame(width: 28, height: 28)
-                            Text(catalog.name)
-                            Spacer(minLength: 8)
-                            if current.id == catalog.id { Image(systemName: "checkmark") }
-                        }
-                        .modifier(TelevisionCatalogRowAppearance(focused: focusedCatalogRow == catalog.id))
-                    }
-                    .focused($focusedCatalogRow, equals: catalog.id)
-                    .accessibilityAddTraits(current.id == catalog.id ? .isSelected : [])
-                }
-                if current.id != "library" {
-                    Divider()
-                    Button {
-                        refreshCatalog(current)
-                        dismissCatalogChoices()
-                    } label: {
-                        Label("刷新首页", systemImage: "arrow.clockwise")
-                            .modifier(TelevisionCatalogRowAppearance(focused: focusedCatalogRow == "refresh"))
-                    }
-                    .focused($focusedCatalogRow, equals: "refresh")
-                }
-            }
-            .buttonStyle(TelevisionActionButtonStyle())
-            .focusEffectDisabled()
-            .padding(16)
-        }
-        .frame(width: 420, height: min(CGFloat(catalogs.count) * 68 + (current.id == "library" ? 32 : 110), 448))
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 28))
-        .focusSection()
-        .onExitCommand { dismissCatalogChoices() }
-        .onMoveCommand { direction in
-            if direction == .right { moveCatalogFocusToFavorites() }
-        }
-        .onChange(of: focusedCatalogRow) { old, new in
-            if old != nil, new == nil, showCatalogChoices { showCatalogChoices = false }
-        }
-        .task { focusedCatalogRow = current.id }
-    }
-
-    private func moveCatalogFocusToFavorites() {
-        showCatalogChoices = false
-        focusedAction = .favorites
-    }
-
-    private func dismissCatalogChoices() {
-        showCatalogChoices = false
-        focusedAction = .library
-    }
-
-    private struct TelevisionActionButtonStyle: ButtonStyle {
-        func makeBody(configuration: Configuration) -> some View {
-            configuration.label
-        }
-    }
-
-    private struct TelevisionCatalogRowAppearance: ViewModifier {
-        let focused: Bool
-
-        func body(content: Content) -> some View {
-            content
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 14)
-                .frame(minHeight: 60)
-                .background {
-                    if focused {
-                        RoundedRectangle(cornerRadius: 14).fill(.primary.opacity(0.16))
-                    }
-                }
-                .contentShape(RoundedRectangle(cornerRadius: 14))
-        }
     }
 
     #endif
 }
 
 #if os(tvOS)
+private func tvHomeActionConfiguration(symbol: String) -> UIButton.Configuration {
+    var configuration: UIButton.Configuration
+    if #available(tvOS 26, *) {
+        configuration = .glass()
+    } else {
+        configuration = .filled()
+    }
+    configuration.cornerStyle = .capsule
+    configuration.contentInsets = .zero
+    configuration.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 30))
+    return configuration
+}
+
+private struct TVHomeFavoritesButton: UIViewRepresentable {
+    let open: () -> Void
+    let onAttach: (FocusButton) -> Void
+
+    final class FocusButton: UIButton {
+        let tabEntryGuide = UIFocusGuide()
+        var onAttach: ((FocusButton) -> Void)?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            tabEntryGuide.owningView?.removeLayoutGuide(tabEntryGuide)
+            tabEntryGuide.isEnabled = false
+            tabEntryGuide.preferredFocusEnvironments = []
+            guard let window else { return }
+            tabEntryGuide.preferredFocusEnvironments = [self]
+            window.addLayoutGuide(tabEntryGuide)
+            NSLayoutConstraint.activate([
+                tabEntryGuide.leadingAnchor.constraint(equalTo: trailingAnchor),
+                tabEntryGuide.widthAnchor.constraint(equalToConstant: 32),
+                tabEntryGuide.topAnchor.constraint(equalTo: topAnchor),
+                tabEntryGuide.bottomAnchor.constraint(equalTo: bottomAnchor)
+            ])
+            onAttach?(self)
+        }
+    }
+
+    final class Coordinator {
+        var open: (() -> Void)?
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> FocusButton {
+        let button = FocusButton(configuration: tvHomeActionConfiguration(symbol: "heart"),
+                              primaryAction: UIAction { [weak coordinator = context.coordinator] _ in
+            coordinator?.open?()
+        })
+        button.accessibilityLabel = "收藏".lucentLocalized
+        button.onAttach = onAttach
+        return button
+    }
+
+    func updateUIView(_ button: FocusButton, context: Context) {
+        context.coordinator.open = open
+        button.onAttach = onAttach
+    }
+}
+
+private struct TVHomeCatalogMenuButton: UIViewRepresentable {
+    let catalogs: [NativeCatalog]
+    let current: NativeCatalog
+    let onSelect: (String) -> Void
+    let onRefresh: () -> Void
+    let onCreate: (UIButton) -> Void
+
+    final class Coordinator {
+        var catalogs: [NativeCatalog] = []
+        var current: NativeCatalog?
+        var select: ((String) -> Void)?
+        var refresh: (() -> Void)?
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> UIButton {
+        let button = UIButton(type: .system)
+        button.showsMenuAsPrimaryAction = true
+        onCreate(button)
+        return button
+    }
+
+    func updateUIView(_ button: UIButton, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.select = onSelect
+        coordinator.refresh = onRefresh
+        // Scrolling updates this view. Keep the same native menu installed
+        // throughout presentation and dismissal unless its contents change.
+        guard coordinator.catalogs != catalogs || coordinator.current != current else { return }
+        coordinator.catalogs = catalogs
+        coordinator.current = current
+
+        var configuration = tvHomeActionConfiguration(symbol: "rectangle.stack")
+        if let image = current.asset.flatMap({ UIImage(named: $0) })?
+            .preparingThumbnail(of: CGSize(width: 42, height: 42)) {
+            configuration.image = image.withRenderingMode(.alwaysOriginal)
+        }
+        button.configuration = configuration
+        button.accessibilityLabel = "\("首页片源".lucentLocalized)：\(current.name)"
+
+        var rows: [UIMenuElement] = catalogs.map { catalog in
+            UIAction(title: catalog.name,
+                     image: catalog.asset.flatMap { UIImage(named: $0) } ?? UIImage(systemName: "rectangle.stack"),
+                     identifier: UIAction.Identifier(catalog.id),
+                     state: catalog.id == current.id ? .on : .off) { [weak coordinator] _ in
+                coordinator?.select?(catalog.id)
+            }
+        }
+        if current.id != "library" {
+            let refresh = UIAction(title: "刷新首页".lucentLocalized,
+                                   image: UIImage(systemName: "arrow.clockwise")) { [weak coordinator] _ in
+                coordinator?.refresh?()
+            }
+            rows.append(UIMenu(options: .displayInline, children: [refresh]))
+        }
+        button.menu = UIMenu(children: rows)
+    }
+}
+
 struct TVAmbientBackground: View {
     var body: some View {
         LinearGradient(colors: [
@@ -815,7 +852,9 @@ struct TVSecondaryPageHeader<Trailing: View>: View {
             if showsTitle {
                 Text(title)
                     .font(.title2.bold())
-                    .frame(maxWidth: .infinity)
+                    // 标题恒定贴底：不随右侧按钮（···菜单/操作按钮）的高度抬升，
+                    // 保证有尾部按钮的页面与无按钮页面的标题基线一致。
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                     .accessibilityAddTraits(.isHeader)
             } else {
                 Color.clear.frame(height: 0).accessibilityHidden(true)
@@ -939,6 +978,29 @@ struct NativeMediaEntry: Identifiable, Sendable {
         }
         return nil
     }
+
+    var continuingItem: MediaCard? {
+        if let remote { return MediaCard(server: remote) }
+        if let local { return MediaCard(local: local, asSeries: false) }
+        return nil
+    }
+
+    @MainActor func cachedYear(in library: LibraryStore) -> String? {
+        guard let sourceID = catalog.sourceID, let itemID = remote?.id else { return nil }
+        return library.cardMetadata[LibraryStore.cardKey(sourceID: sourceID, itemID: itemID)]?.year
+    }
+
+    @MainActor func continuingArtwork(in library: LibraryStore) -> (request: URLRequest?, cacheKey: String, fitsImage: Bool) {
+        let embyMovie = isMovie && catalog.id.hasPrefix("emby:")
+        if embyMovie, let remote, let id = catalog.sourceID,
+           let source = library.embySources.first(where: { $0.id == id }),
+           let token = try? KeychainPasswordStore.embyToken(for: id),
+           let request = EmbyClient.landscapeMovieRequest(source: source, token: token, item: remote),
+           let path = request.url?.path {
+            return (request, "native|\(self.id)|\(path)", false)
+        }
+        return (artwork(in: library, landscape: true), "native|\(id)|true", embyMovie)
+    }
 }
 
 struct NativeMediaCard: View {
@@ -950,35 +1012,13 @@ struct NativeMediaCard: View {
     var captionSpacing: CGFloat = 9
     var homeCard = false
 
-    private var continuingItem: MediaCard? {
-        if let remote = entry.remote { return MediaCard(server: remote) }
-        if let local = entry.local { return MediaCard(local: local, asSeries: false) }
-        return nil
-    }
-
-    private var cachedYear: String? {
-        guard let sourceID = entry.catalog.sourceID, let itemID = entry.remote?.id else { return nil }
-        return library.cardMetadata[LibraryStore.cardKey(sourceID: sourceID, itemID: itemID)]?.year
-    }
-
-    private var embyContinuingMovie: Bool {
-        landscape && isContinuing && entry.isMovie && entry.catalog.id.hasPrefix("emby:")
-    }
-
-    private var landscapeMovieArtwork: URLRequest? {
-        guard embyContinuingMovie, let item = entry.remote, let id = entry.catalog.sourceID,
-              let source = library.embySources.first(where: { $0.id == id }),
-              let token = try? KeychainPasswordStore.embyToken(for: id) else { return nil }
-        return EmbyClient.landscapeMovieRequest(source: source, token: token, item: item)
-    }
-
     var body: some View {
-        let wideArtwork = landscapeMovieArtwork
-        let artworkKey = wideArtwork?.url.map { "native|\(entry.id)|\($0.path)" } ?? "native|\(entry.id)|\(landscape)"
+        let artwork = landscape && isContinuing
+            ? entry.continuingArtwork(in: library)
+            : (request: entry.artwork(in: library, landscape: landscape), cacheKey: "native|\(entry.id)|\(landscape)", fitsImage: false)
         VStack(alignment: .leading, spacing: captionSpacing) {
-            LucentRemoteArtwork(request: wideArtwork ?? entry.artwork(in: library, landscape: landscape),
-                                cacheKey: artworkKey, maximumPixels: landscape ? 1280 : 750,
-                                fitsImage: embyContinuingMovie && wideArtwork == nil)
+            LucentRemoteArtwork(request: artwork.request, cacheKey: artwork.cacheKey,
+                                maximumPixels: landscape ? 1280 : 750, fitsImage: artwork.fitsImage)
                 .aspectRatio(landscape ? 16.0 / 9 : 2.0 / 3, contentMode: .fit)
                 .frame(width: isContinuing && !homeCard ? NativeLayout.landscapeWidth : nil,
                        height: isContinuing && !homeCard ? NativeLayout.landscapeWidth * 9 / 16 : nil)
@@ -994,8 +1034,8 @@ struct NativeMediaCard: View {
                 #if os(tvOS)
                 .hoverEffect(.highlight)
                 #endif
-            if isContinuing, let item = continuingItem {
-                HomeContinuingCaption(item: item, cachedYear: cachedYear)
+            if isContinuing, let item = entry.continuingItem {
+                HomeContinuingCaption(item: item, cachedYear: entry.cachedYear(in: library))
             } else {
                 LucentPosterCaption(title: entry.title, subtitle: showsProgress && landscape && !entry.isMovie ? nil : entry.yearText, lines: 1)
             }
@@ -1286,6 +1326,11 @@ extension NativeHomeModel {
                 guard !Task.isCancelled, library.activeProfile?.id == profileID else { return }
                 if let poster = await topShelfPoster(for: entry, directory: directory, profileID: profileID, library: library) {
                     posters.append(poster)
+                } else if let cached = previous?.posters.first(where: {
+                    $0.id == entry.id && !$0.filename.hasPrefix("captioned-") && !$0.filename.hasPrefix("wide-compact-")
+                }),
+                          FileManager.default.fileExists(atPath: directory.appendingPathComponent(cached.filename).path) {
+                    posters.append(cached)
                 }
             }
             guard !Task.isCancelled, library.activeProfile?.id == profileID else { return }
@@ -1296,7 +1341,7 @@ extension NativeHomeModel {
             }
             let retained = Set(posters.map(\.filename))
             for file in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-                where file.pathExtension == "jpg" && !retained.contains(file.lastPathComponent) {
+                where ["jpg", "png"].contains(file.pathExtension) && !retained.contains(file.lastPathComponent) {
                 try? FileManager.default.removeItem(at: file)
             }
         } catch {
@@ -1304,56 +1349,53 @@ extension NativeHomeModel {
         }
     }
 
-    private func topShelfArtwork(for entry: NativeMediaEntry, library: LibraryStore) -> (request: URLRequest, id: String)? {
-        if let local = entry.local, local.identity?.seriesName != nil {
-            guard let poster = local.metadata?.posterURL else { return nil }
-            return (URLRequest(url: library.posterURL(for: local) ?? poster), entry.id)
-        }
-        if let remote = entry.remote, remote.type == "Episode" {
-            guard let seriesID = remote.seriesId, !seriesID.isEmpty, let sourceID = entry.catalog.sourceID else { return nil }
-            let id = entry.catalog.id + ":" + seriesID
-            if let source = library.embySources.first(where: { $0.id == sourceID }),
-               let token = try? KeychainPasswordStore.embyToken(for: sourceID),
-               let request = EmbyClient.posterRequest(source: source, token: token, itemID: seriesID) {
-                return (request, id)
-            }
-            if let source = library.jellyfinSources.first(where: { $0.id == sourceID }),
-               let token = try? KeychainPasswordStore.jellyfinToken(for: sourceID),
-               let request = JellyfinClient.posterRequest(source: source, token: token, itemID: seriesID) {
-                return (request, id)
-            }
-            return nil
-        }
-        guard entry.plex?.type != "episode", let request = entry.artwork(in: library) else { return nil }
-        return (request, entry.id)
-    }
-
     private func topShelfPoster(for entry: NativeMediaEntry, directory: URL, profileID: UUID?, library: LibraryStore) async -> RecentTopShelf.Poster? {
-        guard let artwork = topShelfArtwork(for: entry, library: library), let url = artwork.request.url else { return nil }
-        var request = artwork.request
+        let artwork = entry.continuingArtwork(in: library)
+        guard var request = artwork.request, let url = request.url else { return nil }
         request.timeoutInterval = 8
         let imageRequest = request
-        let key = "\(profileID?.uuidString ?? "default")|\(artwork.id)|\(url.absoluteString)"
-        let filename = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined() + ".jpg"
+        let card = entry.continuingItem
+        let title = card?.seriesName ?? card?.name ?? entry.title
+        let subtitle = card.flatMap { HomeContinuingCaption.subtitle(for: $0, cachedYear: entry.cachedYear(in: library)) }
+            ?? entry.yearText ?? "继续观看".lucentLocalized
+        let key = "\(profileID?.uuidString ?? "default")|\(artwork.cacheKey)|\(url.absoluteString)|\(artwork.fitsImage)"
+        let filename = "wide-" + SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined() + ".jpg"
         let destination = directory.appendingPathComponent(filename)
         do {
             if !FileManager.default.fileExists(atPath: destination.path) {
+                let data: Data
                 if url.isFileURL {
-                    try FileManager.default.copyItem(at: url, to: destination)
+                    data = try Data(contentsOf: url)
                 } else {
-                    let data = try await LocalMediaCache.shared.imageData(key: "native|\(artwork.id)|false") {
+                    data = try await LocalMediaCache.shared.imageData(key: artwork.cacheKey) {
                         let (data, response) = try await URLSession.shared.data(for: imageRequest)
-                        guard let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode),
-                              response.mimeType?.hasPrefix("image/") == true, data.count <= 5_000_000 else {
+                        guard let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode) else {
                             throw URLError(.badServerResponse)
                         }
                         return data
                     }
-                    try Task.checkCancellation()
-                    try data.write(to: destination, options: .atomic)
                 }
+                try Task.checkCancellation()
+                guard let image = await ArtworkImageDecoder.image(data: data, key: artwork.cacheKey, maximumPixelSize: 1280) else { return nil }
+                try Task.checkCancellation()
+                let size = CGSize(width: 1280, height: 720)
+                let ratio = artwork.fitsImage
+                    ? min(size.width / image.size.width, size.height / image.size.height)
+                    : max(size.width / image.size.width, size.height / image.size.height)
+                let width = image.size.width * ratio
+                let height = image.size.height * ratio
+                let format = UIGraphicsImageRendererFormat()
+                format.scale = 1
+                format.opaque = true
+                let jpeg = UIGraphicsImageRenderer(size: size, format: format).jpegData(withCompressionQuality: 0.87) { context in
+                    UIColor.black.setFill()
+                    context.fill(CGRect(origin: .zero, size: size))
+                    image.draw(in: CGRect(x: (size.width - width) / 2, y: (size.height - height) / 2,
+                                          width: width, height: height))
+                }
+                try jpeg.write(to: destination, options: .atomic)
             }
-            return .init(id: entry.id, title: entry.title, filename: filename)
+            return .init(id: entry.id, title: title + "\n" + subtitle, filename: filename)
         } catch {
             return nil
         }
@@ -1388,7 +1430,6 @@ struct NativeHomeView: View {
     #endif
     #if os(tvOS)
     @Environment(\.focusTelevisionHomeTab) private var focusTelevisionHomeTab
-    @Environment(\.televisionCatalogChoicesOpen) private var televisionCatalogChoicesOpen
     @Environment(\.televisionTopActionsOffsetChanged) private var televisionTopActionsOffsetChanged
     @FocusState private var heroFocused: Bool
     @State private var topNavigationInset: CGFloat = 0
@@ -1531,11 +1572,10 @@ struct NativeHomeView: View {
         .background(macHomeBackground)
         .toolbarBackgroundVisibility(heroes.isEmpty ? .automatic : .hidden, for: .windowToolbar)
         .navigationTitle(heroes.isEmpty ? catalog.name : "")
-        #endif
-        #if os(macOS)
         .toolbar { macHomeToolbar }
         #endif
     }
+
 
     #if os(macOS)
     private var macHomeTitle: some View {
@@ -1768,7 +1808,6 @@ struct NativeHomeView: View {
                 Spacer(minLength: 0)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .focusSection()
             if let message = model.shelfErrors[shelf.id] {
                 LucentStateView(title: "读取失败", message: message, actionTitle: "重试") { refresh() }
             } else if shelf.entries.isEmpty && model.loading {
@@ -2146,7 +2185,6 @@ struct NativeHomeView: View {
             Color.clear.contentShape(Rectangle())
         }
         .buttonStyle(HeroArtworkButtonStyle())
-        .disabled(televisionCatalogChoicesOpen)
         .focusEffectDisabled()
         .focused($heroFocused)
         .accessibilityLabel(heroArtwork?.localizedTitle ?? entry.title)

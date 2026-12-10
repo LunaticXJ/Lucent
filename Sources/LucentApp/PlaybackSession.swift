@@ -76,6 +76,7 @@ final class PlaybackSession: ObservableObject {
     @Published var isBuffering = false
     @Published private(set) var isSeekingPlayback = false
     private var seekGeneration = UUID()
+    private var mpvSeekResumeGeneration: UUID?
     @Published private(set) var isPreparing = true
     @Published var stallCount = 0
     @Published var useMPV = false
@@ -1047,10 +1048,10 @@ final class PlaybackSession: ObservableObject {
         didFinish = false
     }
 
-    func preview(at seconds: Double) {
+    func preview(at seconds: Double, force: Bool = false) {
         guard seconds.isFinite, seconds >= 0, !isClosed else { return }
         userIsScrubbing = true
-        guard UserDefaults.standard.object(forKey: "lucent.player.seekPreview") as? Bool ?? true else { return }
+        guard force || (UserDefaults.standard.object(forKey: "lucent.player.seekPreview") as? Bool ?? true) else { return }
         let target = duration > 0 ? min(seconds, max(0, duration - 0.1)) : seconds
         let key = Int(target / 2)
         previewRequested = target
@@ -1116,6 +1117,11 @@ final class PlaybackSession: ObservableObject {
             } else { previewExtractor = FrameExtractor(url: previewURL) }
         }
         return await previewExtractor?.thumbnail(at: seconds, maxWidth: 320)
+    }
+
+    func beginLiveScan() {
+        clearPreview()
+        userIsScrubbing = true
     }
 
     func clearPreview() {
@@ -1796,6 +1802,10 @@ final class PlaybackSession: ObservableObject {
         let seconds = mpvEngine.time
         guard seconds.isFinite, seconds >= 0 else { return }
         if useAether && !switchingToAether { return }
+        if mpvSeekResumeGeneration == seekGeneration, videoReady, !mpvEngine.isSeeking {
+            mpvSeekResumeGeneration = nil
+            setSystemPlayback(true, explicit: true)
+        }
         if videoReady { persistPlaybackMedia(mpvEngine.mediaInfo, streams:mpvEngine.persistentStreams) }
         updateDiagnostics(mpvEngine.mediaInfo, observed: videoReady || mediaDuration > 0,
                           nativeOutput: false, preserveSpecificHDR: true)
@@ -1907,20 +1917,27 @@ final class PlaybackSession: ObservableObject {
         seek(to: clamped)
     }
 
-    func seek(to seconds: Double) {
-        guard seconds.isFinite else { return }
+    func seek(to seconds: Double, resumeAfterSeek: Bool = false) {
+        guard seconds.isFinite, !isClosed else { return }
+        let generation = UUID()
+        seekGeneration = generation
+        mpvSeekResumeGeneration = nil
         clearPreview()
         let target = max(0, duration > 0 ? min(seconds, duration) : seconds)
         isSeekingPlayback = true
         if useAether {
             Task { [weak self] in
-                await self?.aetherEngineStorage?.seek(to: target)
-                self?.isSeekingPlayback = false
+                guard let self, self.seekGeneration == generation, !self.isClosed else { return }
+                await self.aetherEngineStorage?.seek(to: target)
+                guard self.seekGeneration == generation, !self.isClosed else { return }
+                self.isSeekingPlayback = false
+                if resumeAfterSeek { self.setSystemPlayback(true, explicit: true) }
             }
             currentTime = target
             return
         }
         if useMPV {
+            if resumeAfterSeek { mpvSeekResumeGeneration = generation }
             if mpvEngine?.ended == true, let activePlaybackURL {
                 didFinish = false
                 mpvEngine?.load(mpvPlaybackURL(activePlaybackURL),
@@ -1932,13 +1949,12 @@ final class PlaybackSession: ObservableObject {
             currentTime = target
             return
         }
-        let generation = UUID()
-        seekGeneration = generation
         player.seek(to: CMTime(seconds: target, preferredTimescale: 600),
                     toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
             Task { @MainActor [weak self] in
-                guard let self, self.seekGeneration == generation else { return }
+                guard let self, self.seekGeneration == generation, !self.isClosed else { return }
                 self.isSeekingPlayback = false
+                if finished && resumeAfterSeek { self.setSystemPlayback(true, explicit: true) }
                 self.isBuffering = self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate
                 if !finished { self.message = "播放跳转未完成，请重试。" }
             }

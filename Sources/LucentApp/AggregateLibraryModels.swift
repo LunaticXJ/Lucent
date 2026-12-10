@@ -2,7 +2,7 @@ import Foundation
 
 /// Connections remain the owners of credentials and playback locations. A file source
 /// only grants an explicitly selected directory a place in the aggregate index.
-struct LibraryFileSource: Codable, Identifiable, Equatable, Sendable {
+struct LibraryFileSource: Codable, Identifiable, Hashable, Sendable {
     var id = UUID()
     var storageID: UUID
     var name: String
@@ -21,11 +21,13 @@ struct StorageDirectory: Identifiable, Equatable, Sendable {
     let path: String
     let isDirectory: Bool
     var playbackURL: URL? = nil
+    var modifiedAt: Date? = nil
+    var sizeBytes: Int64? = nil
     var id: String { identifier }
     static let root = StorageDirectory(identifier: "", name: "全部目录", path: "", isDirectory: true)
 }
 
-struct LibraryStorage: Identifiable, Sendable {
+struct LibraryStorage: Identifiable, Hashable, Sendable {
     enum Kind: String, Hashable, Sendable { case local, smb, webDAV, cloud, dlna }
     let id: UUID
     let name: String

@@ -698,13 +698,13 @@ struct HomeContinuingCaption: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             LucentPosterCaption(title: item.seriesName ?? item.name, lines: 1, titleFont: titleFont)
-            if let subtitle {
+            if let subtitle = Self.subtitle(for: item, cachedYear: cachedYear) {
                 Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
         }
     }
 
-    private var subtitle: String? {
+    static func subtitle(for item: MediaCard, cachedYear: String?) -> String? {
         guard let season = item.season, let episode = item.episode, episode > 0 else {
             return item.yearText ?? cachedYear
         }
@@ -933,8 +933,9 @@ struct LucentPosterCaption: View {
 
 extension View {
     /// Semantic shorthand for video controls and drawers, with one glass implementation.
-    func lucentVideoGlass(radius: CGFloat = 100) -> some View {
-        modifier(LucentGlass(shape: RoundedRectangle(cornerRadius: radius, style: .continuous), role: .videoOverlay))
+    func lucentVideoGlass(radius: CGFloat = 100, interactive: Bool = false) -> some View {
+        modifier(LucentGlass(shape: RoundedRectangle(cornerRadius: radius, style: .continuous),
+                             role: .videoOverlay, interactive: interactive))
     }
 }
 

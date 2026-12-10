@@ -11,7 +11,7 @@ enum WebDAVClient {
         request.timeoutInterval = 25
         request.setValue("1", forHTTPHeaderField: "Depth")
         request.setValue("application/xml", forHTTPHeaderField: "Content-Type")
-        request.httpBody = Data("<?xml version=\"1.0\"?><d:propfind xmlns:d=\"DAV:\"><d:prop><d:resourcetype/></d:prop></d:propfind>".utf8)
+        request.httpBody = Data("<?xml version=\"1.0\"?><d:propfind xmlns:d=\"DAV:\"><d:prop><d:resourcetype/><d:getlastmodified/><d:getcontentlength/></d:prop></d:propfind>".utf8)
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let response = response as? HTTPURLResponse else { throw WebDAVError.requestFailed }
         guard response.statusCode == 207 else { throw WebDAVError.directoryStatus(response.statusCode) }
@@ -31,7 +31,8 @@ enum WebDAVClient {
                   (relative as NSString).deletingLastPathComponent == path,
                   seen.insert(relative).inserted,
                   entry.isDirectory || SourceDirectoryEntry.videoExtensions.contains(url.pathExtension.lowercased()) else { return nil }
-            return SourceDirectoryEntry(name: url.lastPathComponent, path: relative, isDirectory: entry.isDirectory)
+            return SourceDirectoryEntry(name: url.lastPathComponent, path: relative, isDirectory: entry.isDirectory,
+                                        modifiedAt: entry.modifiedAt, sizeBytes: entry.sizeBytes)
         }
     }
 
@@ -48,7 +49,7 @@ enum WebDAVClient {
             request.httpMethod = "PROPFIND"
             request.setValue("1", forHTTPHeaderField: "Depth")
             request.setValue("application/xml", forHTTPHeaderField: "Content-Type")
-            request.httpBody = Data("<?xml version=\"1.0\"?><d:propfind xmlns:d=\"DAV:\"><d:prop><d:resourcetype/></d:prop></d:propfind>".utf8)
+            request.httpBody = Data("<?xml version=\"1.0\"?><d:propfind xmlns:d=\"DAV:\"><d:prop><d:resourcetype/><d:getlastmodified/><d:getcontentlength/></d:prop></d:propfind>".utf8)
             let (data, response) = try await URLSession.shared.data(for: request)
             guard (response as? HTTPURLResponse)?.statusCode == 207 else { throw WebDAVError.requestFailed }
             let parser = DAVResponseParser(data: data)
@@ -114,12 +115,23 @@ enum WebDAVClient {
 }
 
 private final class DAVResponseParser: NSObject, XMLParserDelegate {
-    struct Entry { let href: String; let isDirectory: Bool }
+    struct Entry {
+        let href: String
+        let isDirectory: Bool
+        var modifiedAt: Date?
+        var sizeBytes: Int64?
+    }
     private let parser: XMLParser
     private var entries: [Entry] = []
     private var href = ""
     private var isDirectory = false
     private var capturingHref = false
+    private var capturingLastModified = false
+    private var capturingContentLength = false
+    private var lastModifiedText = ""
+    private var contentLengthText = ""
+    private var modifiedAt: Date?
+    private var sizeBytes: Int64?
 
     init(data: Data) {
         parser = XMLParser(data: data)
@@ -135,19 +147,48 @@ private final class DAVResponseParser: NSObject, XMLParserDelegate {
     func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
                 qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
         let name = elementName.split(separator: ":").last?.lowercased() ?? ""
-        if name == "response" { href = ""; isDirectory = false }
+        if name == "response" {
+            href = ""; isDirectory = false
+            lastModifiedText = ""; contentLengthText = ""
+            modifiedAt = nil; sizeBytes = nil
+        }
         if name == "href" { capturingHref = true }
         if name == "collection" { isDirectory = true }
+        if name == "getlastmodified" { capturingLastModified = true; lastModifiedText = "" }
+        if name == "getcontentlength" { capturingContentLength = true; contentLengthText = "" }
     }
 
     func parser(_ parser: XMLParser, foundCharacters string: String) {
         if capturingHref { href += string }
+        if capturingLastModified { lastModifiedText += string }
+        if capturingContentLength { contentLengthText += string }
     }
 
     func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
         let name = elementName.split(separator: ":").last?.lowercased() ?? ""
         if name == "href" { capturingHref = false }
-        if name == "response", !href.isEmpty { entries.append(Entry(href: href, isDirectory: isDirectory)) }
+        if name == "getlastmodified" {
+            capturingLastModified = false
+            let text = lastModifiedText.trimmingCharacters(in: .whitespacesAndNewlines)
+            modifiedAt = Self.parseWebDAVDate(text)
+        }
+        if name == "getcontentlength" {
+            capturingContentLength = false
+            sizeBytes = Int64(contentLengthText.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        if name == "response", !href.isEmpty {
+            entries.append(Entry(href: href, isDirectory: isDirectory, modifiedAt: modifiedAt, sizeBytes: sizeBytes))
+        }
+    }
+
+    /// WebDAV 常见两种时间格式：RFC 1123 与 ISO 8601。
+    private static func parseWebDAVDate(_ text: String) -> Date? {
+        let rfc1123 = DateFormatter()
+        rfc1123.locale = Locale(identifier: "en_US_POSIX")
+        rfc1123.timeZone = TimeZone(identifier: "GMT")
+        rfc1123.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+        if let date = rfc1123.date(from: text) { return date }
+        return ISO8601DateFormatter().date(from: text)
     }
 }
 

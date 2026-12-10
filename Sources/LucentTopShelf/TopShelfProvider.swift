@@ -10,10 +10,11 @@ final class TopShelfProvider: TVTopShelfContentProvider {
 
         let items = snapshot.posters.compactMap { poster -> TVTopShelfSectionedItem? in
             let image = directory.appendingPathComponent(poster.filename)
-            guard FileManager.default.fileExists(atPath: image.path), let detailURL = poster.detailURL else { return nil }
+            guard !poster.filename.hasPrefix("captioned-"), !poster.filename.hasPrefix("wide-compact-"),
+                  FileManager.default.fileExists(atPath: image.path), let detailURL = poster.detailURL else { return nil }
             let item = TVTopShelfSectionedItem(identifier: poster.id)
             item.title = poster.title
-            item.imageShape = .poster
+            item.imageShape = poster.filename.hasPrefix("wide-") ? .hdtv : .poster
             item.setImageURL(image, for: .screenScale1x)
             item.setImageURL(image, for: .screenScale2x)
             item.displayAction = TVTopShelfAction(url: detailURL)

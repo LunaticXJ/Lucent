@@ -5,6 +5,8 @@ struct SourceDirectoryEntry: Identifiable, Sendable {
     let name: String
     let path: String
     let isDirectory: Bool
+    var modifiedAt: Date? = nil
+    var sizeBytes: Int64? = nil
     var id: String { path }
     static let videoExtensions: Set<String> = ["mp4", "m4v", "mov", "mkv", "avi", "ts", "webm",
         "m2ts", "mts", "wmv", "flv", "vob", "mpg", "mpeg", "ogv", "iso"]

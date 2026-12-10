@@ -42,16 +42,21 @@ struct PlaybackSkipSettingsView: View {
             HStack(spacing: 6) {
                 Button("减少一分钟", systemImage: "backward.end") { seconds.wrappedValue = max(0, value - 60) }
                     .labelStyle(.iconOnly)
+                    .frame(width: 54)
                 Button("减少一秒", systemImage: "minus") { seconds.wrappedValue = max(0, value - 1) }
                     .labelStyle(.iconOnly)
+                    .frame(width: 54)
                 Spacer(minLength: 0)
                 Text("\(value / 60):\(String(format: "%02d", value % 60))")
-                    .monospacedDigit()
+                    .font(.system(size: 20, weight: .semibold, design: .monospaced))
+                    .frame(width: 88)
                 Spacer(minLength: 0)
                 Button("增加一秒", systemImage: "plus") { seconds.wrappedValue = min(maximum, value + 1) }
                     .labelStyle(.iconOnly)
+                    .frame(width: 54)
                 Button("增加一分钟", systemImage: "forward.end") { seconds.wrappedValue = min(maximum, value + 60) }
                     .labelStyle(.iconOnly)
+                    .frame(width: 54)
             }
         }
         #else

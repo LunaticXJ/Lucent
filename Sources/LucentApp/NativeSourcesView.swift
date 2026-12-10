@@ -250,6 +250,8 @@ struct NativeSourcesView: View {
     @State private var televisionPendingStorageAction: StorageAction?
     @State private var televisionPendingServerKind: NativeServerKind?
     @State private var choosingServerKind = false
+    @State private var renamingLibrary = false
+    @State private var libraryNameDraft = ""
     #endif
     @State private var editor: NativeServerEdit?
     @State private var selectedStorage: LibraryStorage?
@@ -331,7 +333,8 @@ struct NativeSourcesView: View {
         }
         .navigationDestination(isPresented: $importStorageBrowser) {
             if let storage = importStorage {
-                StorageDirectoryBrowser(storageID: storage.id, root: .root, startsInSelectionMode: true)
+                StorageDirectoryBrowser(storageID: storage.id, root: .root, startsInSelectionMode: true,
+                                        onExit: { importStorageBrowser = false })
                     .environmentObject(library)
             }
         }
@@ -517,7 +520,7 @@ struct NativeSourcesView: View {
     #if os(tvOS)
     private var televisionAddSource: some View {
         televisionSourceActions {
-            Button("配置媒体库", systemImage: "rectangle.stack.badge.plus") {
+            Button("配置聚合媒体库", systemImage: "rectangle.stack.badge.plus") {
                 configuringLibrary = true
             }
             Button("连接影视服务器", systemImage: "plus") {
@@ -540,18 +543,132 @@ struct NativeSourcesView: View {
         let movies = library.localCatalogCards.filter { $0.identity?.seriesName == nil }.count
         let series = library.localCatalogCards.count - movies
         let isConfigured = library.aggregateLibraryConfigured
+        let isScanning = library.fileSourceIDs.contains(where: library.isScanningFileSource)
+        let cornerRadius = SourceCardLayout.radius
+        let shape = RoundedRectangle(cornerRadius: cornerRadius)
 
-        return Button { configuringLibrary = true } label: {
-            TVSourceCardLabel(
-                symbol: "square.stack.3d.up.fill",
-                title: Text(libraryDisplayName.isEmpty ? "我的媒体库" : libraryDisplayName),
-                detail: Text("电影 \(movies) · 剧集 \(series)"),
-                status: Text(isConfigured ? "已配置" : "未配置"),
-                showsChevron: false
+        return Button { openServerHome("library") } label: {
+            HStack(spacing: 26) {
+                VStack(alignment: .leading, spacing: 6 * SourceCardLayout.scale) {
+                    HStack(alignment: .top, spacing: 6 * SourceCardLayout.scale) {
+                        Text(libraryDisplayName.isEmpty ? "我的媒体库" : libraryDisplayName)
+                            .font(.system(size: 36, weight: .semibold))
+                        Circle()
+                            .fill(isConfigured ? Color.green : Color.gray)
+                            .frame(width: 6 * SourceCardLayout.scale, height: 6 * SourceCardLayout.scale)
+                            .padding(.top, 4 * SourceCardLayout.scale)
+                            .accessibilityLabel(Text(isConfigured ? "已配置" : "未配置"))
+                    }
+                    // 与服务器卡一致：标题行与统计行之间用 Spacer 撑开，
+                    // 统计行贴近卡片底部，仅保留 6×scale 的最小间距。
+                    Spacer(minLength: 6 * SourceCardLayout.scale)
+                    HStack(spacing: 10 * SourceCardLayout.scale) {
+                        Label("\(movies)", systemImage: "film")
+                            .accessibilityLabel(Text("电影"))
+                            .accessibilityValue(Text("\(movies)"))
+                        Label("\(series)", systemImage: "play.rectangle")
+                            .accessibilityLabel(Text("剧集"))
+                            .accessibilityValue(Text("\(series)"))
+                    }
+                    .font(.system(size: 11 * SourceCardLayout.scale))
+                    HStack(spacing: 12) {
+                        Image(systemName: "arrow.right")
+                            .font(.system(size: 20, weight: .semibold))
+                        Text("浏览媒体库")
+                            .font(.system(size: 23, weight: .semibold))
+                    }
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 2)
+                }
+                Spacer(minLength: 24)
+                televisionPosterFan
+            }
+            .padding(SourceCardLayout.inset)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background { LucentUI.panel.clipShape(shape) }
+            .contentShape(shape)
+            .contentShape(.hoverEffect, shape)
+            .hoverEffect(.highlight)
+        }
+        .buttonStyle(.borderless)
+        .buttonBorderShape(.roundedRectangle(radius: cornerRadius))
+        // 长按操作与 mac 版聚合媒体库一致；添加存储、导入文件源在配置页内进行。
+        .contextMenu {
+            Button("配置聚合媒体库", systemImage: "slider.horizontal.3") { configuringLibrary = true }
+            Button("重命名", systemImage: "pencil") {
+                libraryNameDraft = libraryDisplayName.isEmpty ? "我的媒体库" : libraryDisplayName
+                renamingLibrary = true
+            }
+            Button("刷新媒体库", systemImage: "arrow.clockwise") {
+                for id in library.fileSourceIDs where library.isFileSourceIncluded(id) { library.refreshFileSource(id) }
+            }
+            .disabled(isScanning)
+            Button("重试待匹配", systemImage: "arrow.triangle.2.circlepath") { library.retryLocalLibraryProcessing() }
+        }
+        .alert("重命名聚合媒体库", isPresented: $renamingLibrary) {
+            TextField("名称", text: $libraryNameDraft)
+            Button("保存") { libraryDisplayName = libraryNameDraft }
+            Button("取消", role: .cancel) { }
+        }
+    }
+
+    /// 参考样式里的三张倾斜海报占位卡：纯装饰，不参与焦点与无障碍。
+    private var televisionPosterFan: some View {
+        ZStack {
+            televisionPosterPlaceholder(
+                tint: Color(red: 0.13, green: 0.19, blue: 0.30),
+                rotation: -10, offsetX: -80
+            )
+            televisionPosterPlaceholder(
+                tint: Color(red: 0.36, green: 0.51, blue: 0.68),
+                rotation: -2, offsetX: 0
+            )
+            televisionPosterPlaceholder(
+                tint: Color(red: 0.72, green: 0.42, blue: 0.22),
+                rotation: 9, offsetX: 80
             )
         }
-        .buttonStyle(.bordered)
-        .buttonBorderShape(.roundedRectangle)
+        .frame(width: 284, height: 196)
+        .accessibilityHidden(true)
+        .allowsHitTesting(false)
+    }
+
+    private func televisionPosterPlaceholder(tint: Color, rotation: Double, offsetX: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            Circle()
+                .fill(.white.opacity(0.30))
+                .frame(width: 52, height: 52)
+                .padding(.top, 20)
+            Spacer(minLength: 0)
+            televisionPosterMountains
+                .fill(Color.black.opacity(0.32))
+                .frame(width: 130, height: 66)
+            VStack(spacing: 7) {
+                RoundedRectangle(cornerRadius: 3).fill(.white.opacity(0.60)).frame(width: 80, height: 6)
+                RoundedRectangle(cornerRadius: 3).fill(.white.opacity(0.32)).frame(width: 56, height: 6)
+            }
+            .padding(.bottom, 17)
+        }
+        .frame(width: 130, height: 182)
+        .background(
+            LinearGradient(colors: [tint, tint.opacity(0.82)],
+                           startPoint: .top, endPoint: .bottom)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .rotationEffect(.degrees(rotation))
+        .offset(x: offsetX)
+    }
+
+    private var televisionPosterMountains: Path {
+        var path = Path()
+        path.move(to: CGPoint(x: 0, y: 66))
+        path.addLine(to: CGPoint(x: 40, y: 14))
+        path.addLine(to: CGPoint(x: 76, y: 66))
+        path.move(to: CGPoint(x: 54, y: 66))
+        path.addLine(to: CGPoint(x: 94, y: 0))
+        path.addLine(to: CGPoint(x: 130, y: 66))
+        path.closeSubpath()
+        return path
     }
 
     private var televisionLibraryConfiguration: some View {
@@ -572,7 +689,8 @@ struct NativeSourcesView: View {
                         if storage.kind == .cloud { editCloud(storage.id) }
                         else { selectedStorage = storage }
                     })
-                    .padding(.horizontal, 24)
+                    // 不加水平内缩：与来源页影视服务器网格同一可用宽度，
+                    // 自适应列宽计算一致，存储卡片与服务器卡片同尺寸。
                     .padding(.bottom, 24)
                 }
             }
@@ -633,7 +751,8 @@ struct NativeSourcesView: View {
             set: { if !$0 { televisionImportStorage = nil } }
         )) {
             if let storage = televisionImportStorage {
-                StorageDirectoryBrowser(storageID: storage.id, root: .root, startsInSelectionMode: true)
+                StorageDirectoryBrowser(storageID: storage.id, root: .root, startsInSelectionMode: true,
+                                        onExit: { televisionImportStorage = nil })
                     .environmentObject(library)
             }
         }

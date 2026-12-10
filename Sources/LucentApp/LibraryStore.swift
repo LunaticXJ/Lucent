@@ -3225,7 +3225,8 @@ extension LibraryStore {
             let values = try await Task.detached(priority: .userInitiated) {
                 try FolderScanner.contents(bookmark: source.bookmark, relativePath: path)
             }.value
-            entries = values.map { .init(identifier: $0.relativePath, name: $0.name, path: $0.relativePath, isDirectory: $0.isDirectory) }
+            entries = values.map { .init(identifier: $0.relativePath, name: $0.name, path: $0.relativePath, isDirectory: $0.isDirectory,
+                                         modifiedAt: $0.modifiedAt, sizeBytes: $0.sizeBytes) }
             return entries.sorted { a, b in
                 if a.isDirectory != b.isDirectory { return a.isDirectory }
                 return a.name.localizedStandardCompare(b.name) == .orderedAscending
@@ -3242,7 +3243,8 @@ extension LibraryStore {
         } else if let source = webDAVSources.first(where: { $0.id == storageID }) {
             let password = try KeychainPasswordStore.webDAVPassword(for: storageID) ?? ""
             entries = try await WebDAVClient.contents(source: source, password: password, path: directory.identifier)
-                .map { .init(identifier: $0.path, name: $0.name, path: $0.path, isDirectory: $0.isDirectory) }
+                .map { .init(identifier: $0.path, name: $0.name, path: $0.path, isDirectory: $0.isDirectory,
+                             modifiedAt: $0.modifiedAt, sizeBytes: $0.sizeBytes) }
         } else if let source = cloudSources.first(where: { $0.id == storageID }) {
             let token = try await validCloudToken(source: source)
             entries = try await CloudDriveClient.contents(source: source, token: token, directoryID: directory.identifier)

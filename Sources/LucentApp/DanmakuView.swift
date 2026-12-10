@@ -436,25 +436,9 @@ struct DanmakuSettingsView: View {
     private func televisionAdjustment(_ title: LocalizedStringKey, value: String,
                                       decreaseLabel: LocalizedStringKey, increaseLabel: LocalizedStringKey,
                                       decrease: @escaping () -> Void, increase: @escaping () -> Void) -> some View {
-        HStack(spacing: 5) {
-            Text(title)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 4)
-            Button(action: decrease) {
-                Label(decreaseLabel, systemImage: "minus").labelStyle(.iconOnly)
-            }
-            Text(value)
-                .monospacedDigit()
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .frame(width: 105)
-                .layoutPriority(1)
-            Button(action: increase) {
-                Label(increaseLabel, systemImage: "plus").labelStyle(.iconOnly)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .focusSection()
+        TelevisionPlaybackAdjustmentRow(title: title, value: value,
+            decreaseLabel: decreaseLabel, increaseLabel: increaseLabel,
+            decrease: decrease, increase: increase)
     }
     #endif
 

@@ -6,6 +6,8 @@ enum FolderScanner {
         let name: String
         let relativePath: String
         let isDirectory: Bool
+        var modifiedAt: Date? = nil
+        var sizeBytes: Int64? = nil
         var id: String { relativePath }
     }
 
@@ -24,7 +26,8 @@ enum FolderScanner {
         let directory = root.appendingPathComponent(relativePath, isDirectory: true).standardizedFileURL
         guard directory.path == root.standardizedFileURL.path ||
               directory.path.hasPrefix(root.standardizedFileURL.path + "/") else { throw CocoaError(.fileReadNoPermission) }
-        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey]
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey,
+                                         .contentModificationDateKey, .fileSizeKey]
         let children = try FileManager.default.contentsOfDirectory(at: directory,
             includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles])
         let allowed: Set<String> = ["mp4", "m4v", "mov", "mkv", "avi", "ts", "webm", "m2ts", "mts",
@@ -35,7 +38,8 @@ enum FolderScanner {
             let isDirectory = values.isDirectory == true
             guard isDirectory || (values.isRegularFile == true && allowed.contains(url.pathExtension.lowercased())) else { return nil }
             let path = relativePath.isEmpty ? url.lastPathComponent : relativePath + "/" + url.lastPathComponent
-            return Entry(name: url.lastPathComponent, relativePath: path, isDirectory: isDirectory)
+            return Entry(name: url.lastPathComponent, relativePath: path, isDirectory: isDirectory,
+                         modifiedAt: values.contentModificationDate, sizeBytes: values.fileSize.map(Int64.init))
         }.sorted { lhs, rhs in
             if lhs.isDirectory != rhs.isDirectory { return lhs.isDirectory }
             return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending

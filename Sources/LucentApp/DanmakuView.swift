@@ -353,7 +353,6 @@ struct DanmakuSettingsView: View {
                             .accessibilityLabel("提前半秒")
                             .disabled(offset <= -120)
                             Text("\(offset.formatted(.number.precision(.fractionLength(1)))) 秒")
-                                .monospacedDigit()
                             Button { offset = min(120, offset + 0.5) } label: {
                                 Image(systemName: "plus")
                             }

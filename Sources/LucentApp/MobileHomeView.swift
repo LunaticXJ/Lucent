@@ -74,7 +74,7 @@ struct HomeLibraryEmptyState: View {
             Button(action: action) {
                 HStack(spacing: 12) {
                     if aggregateLibrary {
-                        Text("配置聚合媒体库").frame(maxWidth: .infinity, alignment: .center)
+                        Text("添加片源").frame(maxWidth: .infinity, alignment: .center)
                     } else {
                         Image(systemName: "plus")
                         Text("添加片源")

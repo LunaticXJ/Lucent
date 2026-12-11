@@ -16,7 +16,7 @@ struct MetadataMatchView: View {
         NavigationStack {
             Form {
                 Section("TMDB API 读取令牌") {
-                    SecureField("读取令牌", text: $token)
+                    SecureField("读取令牌", text: $token, prompt: lucentFieldPrompt("读取令牌", required: true))
                     Text("令牌仅保存在本机钥匙串。影片资料由 TMDB 提供。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }

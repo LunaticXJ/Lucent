@@ -124,9 +124,16 @@ struct WebDAVSource: Codable, Identifiable, Equatable, Sendable {
     var name: String { displayName.flatMap { $0.isEmpty ? nil : $0 } ?? (URL(string: baseAddress)?.host ?? baseAddress) }
 }
 
+struct ServerConnectionLine: Codable, Identifiable, Hashable, Sendable {
+    var id = UUID()
+    var name: String
+    var address: String
+}
+
 struct JellyfinSource: Codable, Identifiable, Equatable, Sendable {
     let id: UUID
     var baseAddress: String
+    var backupLines: [ServerConnectionLine]? = nil
     var userID: String
     var lastScannedAt: Date?
     var displayName: String?
@@ -149,6 +156,7 @@ struct JellyfinSource: Codable, Identifiable, Equatable, Sendable {
 struct PlexSource: Codable, Identifiable, Equatable, Sendable {
     let id: UUID
     var baseAddress: String
+    var backupLines: [ServerConnectionLine]? = nil
     var lastScannedAt: Date?
     var displayName: String?
     var username: String?
@@ -198,6 +206,7 @@ enum EmbyServerKind: String, Codable, CaseIterable, Sendable {
 struct EmbySource: Codable, Identifiable, Equatable, Sendable {
     let id: UUID
     var baseAddress: String
+    var backupLines: [ServerConnectionLine]? = nil
     var userID: String
     var lastScannedAt: Date?
     var displayName: String?

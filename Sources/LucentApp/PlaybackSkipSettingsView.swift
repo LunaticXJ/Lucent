@@ -48,7 +48,7 @@ struct PlaybackSkipSettingsView: View {
                     .frame(width: 54)
                 Spacer(minLength: 0)
                 Text("\(value / 60):\(String(format: "%02d", value % 60))")
-                    .font(.system(size: 20, weight: .semibold, design: .monospaced))
+                    .font(.system(size: 20, weight: .semibold))
                     .frame(width: 88)
                 Spacer(minLength: 0)
                 Button("增加一秒", systemImage: "plus") { seconds.wrappedValue = min(maximum, value + 1) }

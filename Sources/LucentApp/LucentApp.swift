@@ -83,6 +83,8 @@ struct LucentApp: App {
             .modifier(LocalizationEnvironment())
             #if os(macOS)
             .onAppear { AppIconChoice.restoreDockIcon() }
+            #elseif os(tvOS)
+            .onAppear { TVAppIconSelection.shared.refresh() }
             #endif
             #if os(iOS)
             .modifier(LaunchArtworkHandoff())

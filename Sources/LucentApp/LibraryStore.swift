@@ -683,6 +683,7 @@ final class LibraryStore: ObservableObject {
                     }
                     var replacement = EmbySource(baseAddress: normalized, userID: userID)
                     replacement.displayName = source.displayName
+                    replacement.backupLines = embySources.first(where: { $0.id == id })?.backupLines
                     replacement.serverKind = source.serverKind
                     replacement.username = resolvedName ?? loginName
                     replacement.usesTokenLogin = false
@@ -727,6 +728,7 @@ final class LibraryStore: ObservableObject {
                     }
                     var replacement = JellyfinSource(baseAddress: normalized, userID: user.id)
                     replacement.displayName = source.displayName
+                    replacement.backupLines = jellyfinSources.first(where: { $0.id == id })?.backupLines
                     replacement.username = user.name ?? loginName
                     replacement.usesTokenLogin = loginName.isEmpty
                     try KeychainPasswordStore.setJellyfinToken(token, for: replacement.id)
@@ -764,6 +766,7 @@ final class LibraryStore: ObservableObject {
                     }
                     var replacement = PlexSource(baseAddress: normalized)
                     replacement.displayName = source.displayName
+                    replacement.backupLines = plexSources.first(where: { $0.id == id })?.backupLines
                     replacement.username = accountName
                     try KeychainPasswordStore.setPlexToken(token, for: replacement.id)
                     plexSources.append(replacement)
@@ -886,6 +889,34 @@ final class LibraryStore: ObservableObject {
         else if let index = webDAVSources.firstIndex(where: { $0.id == id }) { webDAVSources[index].displayName = name }
         else if let index = cloudSources.firstIndex(where: { $0.id == id }) { cloudSources[index].name = name }
         else { return }
+        save()
+    }
+
+    func serverLines(for id: UUID) -> (name: String, primary: String, backups: [ServerConnectionLine])? {
+        if let source = embySources.first(where: { $0.id == id }) {
+            return (source.name, source.baseAddress, source.backupLines ?? [])
+        }
+        if let source = jellyfinSources.first(where: { $0.id == id }) {
+            return (source.name, source.baseAddress, source.backupLines ?? [])
+        }
+        if let source = plexSources.first(where: { $0.id == id }) {
+            return (source.name, source.baseAddress, source.backupLines ?? [])
+        }
+        return nil
+    }
+
+    func setServerBackupLines(_ lines: [ServerConnectionLine], for id: UUID) {
+        guard activeProfile?.isChild != true else { return }
+        let storedLines = lines.isEmpty ? nil : lines
+        if let index = embySources.firstIndex(where: { $0.id == id }) {
+            embySources[index].backupLines = storedLines
+        } else if let index = jellyfinSources.firstIndex(where: { $0.id == id }) {
+            jellyfinSources[index].backupLines = storedLines
+        } else if let index = plexSources.firstIndex(where: { $0.id == id }) {
+            plexSources[index].backupLines = storedLines
+        } else {
+            return
+        }
         save()
     }
 

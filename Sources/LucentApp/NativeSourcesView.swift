@@ -64,6 +64,18 @@ struct TVSourceEmptySection: View {
     }
 }
 
+extension View {
+    func tvFileSourceRowSurface() -> some View {
+        let shape = RoundedRectangle(cornerRadius: 20)
+        return padding(TVSourceCardLabel.inset)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(LucentUI.panel, in: shape)
+            .contentShape(shape)
+            .contentShape(.hoverEffect, shape)
+            .hoverEffect(.lift)
+    }
+}
+
 struct TVSourceCardLabel: View {
     static let inset: CGFloat = 22
     let symbol: String
@@ -253,6 +265,7 @@ struct NativeSourcesView: View {
     @State private var renamingLibrary = false
     @State private var libraryNameDraft = ""
     #endif
+    @State private var managingServerLines: ServerLineRoute?
     @State private var editor: NativeServerEdit?
     @State private var selectedStorage: LibraryStorage?
     @State private var pendingStorage: LibraryStorage?
@@ -295,11 +308,20 @@ struct NativeSourcesView: View {
             #endif
         }
         #if os(tvOS)
+        .navigationDestination(item: $managingServerLines) { route in
+            ServerLineManagementView(serverID: route.id).environmentObject(library)
+        }
         .navigationDestination(isPresented: $configuringLibrary) {
             televisionLibraryConfiguration
         }
         #endif
         #if os(macOS)
+        .sheet(item: $managingServerLines) { route in
+            NavigationStack {
+                ServerLineManagementView(serverID: route.id).environmentObject(library)
+            }
+            .frame(width: 620, height: 540)
+        }
         .sheet(isPresented: $importStorageChooser, onDismiss: {
             if importStorage != nil { importStorageBrowser = true }
         }) {
@@ -513,6 +535,11 @@ struct NativeSourcesView: View {
             Button("编辑", systemImage: "pencil") {
                 if let id = server.sourceID { editor = .init(id: UUID(), kind: serverKind(server), existing: id) }
             }
+            if let id {
+                Button("线路管理", systemImage: "point.3.connected.trianglepath.dotted") {
+                    managingServerLines = .init(id: id)
+                }
+            }
             Button("移除", systemImage: "trash", role: .destructive) { removal = server }
         }
     }
@@ -606,7 +633,7 @@ struct NativeSourcesView: View {
             Button("重试待匹配", systemImage: "arrow.triangle.2.circlepath") { library.retryLocalLibraryProcessing() }
         }
         .alert("重命名聚合媒体库", isPresented: $renamingLibrary) {
-            TextField("名称", text: $libraryNameDraft)
+            TextField("名称", text: $libraryNameDraft, prompt: lucentFieldPrompt("名称", required: true))
             Button("保存") { libraryDisplayName = libraryNameDraft }
             Button("取消", role: .cancel) { }
         }
@@ -872,22 +899,17 @@ struct NativeServerEditor: View {
                         .background(.regularMaterial, in: Capsule())
                 }
                 LucentFormField("名称") {
-                    TextField("名称", text: $draft.name, prompt: Text("选填（自动获取）"))
+                    TextField("名称", text: $draft.name, prompt: lucentFieldPrompt("名称", required: false))
                 }
                 LucentFormField("协议") {
-                    Picker("协议", selection: protocolSelection) {
-                        Text("HTTP").tag(false)
-                        Text("HTTPS").tag(true)
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
+                    ServerProtocolControl(selection: protocolSelection)
                 }
                 LucentFormField("服务器地址") {
-                    TextField("服务器地址", text: $draft.host, prompt: Text("必填（127.0.0.1 / sample.com）"))
+                    TextField("服务器地址", text: $draft.host, prompt: lucentFieldPrompt("服务器地址", required: true))
                 }
-                LucentFormField("路径") { TextField("路径", text: $draft.path, prompt: Text("选填（/path）")) }
+                LucentFormField("路径") { TextField("路径", text: $draft.path, prompt: lucentFieldPrompt("路径", required: false)) }
                 LucentFormField("端口号") {
-                    TextField("端口号", text: $draft.port, prompt: Text(defaultPort))
+                    TextField("端口号", text: $draft.port, prompt: lucentFieldPrompt("端口号", required: false))
                 }
                 if kind != .plex {
                     LucentFormField("使用访问令牌") {
@@ -902,15 +924,15 @@ struct NativeServerEditor: View {
                 }
                 if usesToken || kind == .plex {
                     LucentFormField("访问令牌") {
-                        SecureField("访问令牌", text: $token, prompt: Text(existingID == nil ? "填写访问令牌" : "留空沿用原令牌"))
+                        SecureField("访问令牌", text: $token, prompt: lucentFieldPrompt("访问令牌", required: existingID == nil))
                     }
                     if kind.embyKind != nil && existingID == nil {
-                        LucentFormField("用户 ID") { TextField("用户 ID", text: $userID) }
+                        LucentFormField("用户 ID") { TextField("用户 ID", text: $userID, prompt: lucentFieldPrompt("用户 ID", required: true)) }
                     }
                 } else {
-                    LucentFormField("用户名") { TextField("用户名", text: $username) }
+                    LucentFormField("用户名") { TextField("用户名", text: $username, prompt: lucentFieldPrompt("用户名", required: existingID == nil)) }
                     LucentFormField("密码") {
-                        SecureField("密码", text: $password, prompt: Text(existingID == nil ? "选填" : "账户不变时可留空"))
+                        SecureField("密码", text: $password, prompt: lucentFieldPrompt("密码", required: false))
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .privacySensitive()
@@ -942,13 +964,13 @@ struct NativeServerEditor: View {
             MacConnectionSheet(title: LocalizedStringKey("\(existingID == nil ? "添加" : "编辑") \(kind.title)"),
                                cancelDisabled: busy, cancel: { dismiss() }) {
                 Section {
-                    TextField("名称", text: $draft.name, prompt: Text("选填（自动获取）"))
+                    TextField("名称", text: $draft.name, prompt: lucentFieldPrompt("名称", required: false))
                 }
                 Section("服务器地址") {
-                    TextField("主机", text: $draft.host, prompt: Text("127.0.0.1 / sample.com"))
-                    TextField("路径", text: $draft.path, prompt: Text("选填（/path）"))
-                    TextField("端口号", text: $draft.port, prompt: Text(defaultPort))
-                    Toggle("HTTPS", isOn: protocolSelection).toggleStyle(.switch)
+                    TextField("主机", text: $draft.host, prompt: lucentFieldPrompt("主机", required: true))
+                    TextField("路径", text: $draft.path, prompt: lucentFieldPrompt("路径", required: false))
+                    TextField("端口号", text: $draft.port, prompt: lucentFieldPrompt("端口号", required: false))
+                    ServerProtocolControl(selection: protocolSelection)
                 }
                 Section("登录") {
                     if kind != .plex { Toggle("使用访问令牌", isOn: $usesToken) }
@@ -964,13 +986,12 @@ struct NativeServerEditor: View {
                     }
                     #endif
                     if usesToken || kind == .plex {
-                        SecureField("访问令牌", text: $token, prompt: existingID == nil ? nil : Text("留空沿用原令牌"))
-                        if kind.embyKind != nil && existingID == nil { TextField("用户 ID", text: $userID) }
+                        SecureField("访问令牌", text: $token, prompt: lucentFieldPrompt("访问令牌", required: existingID == nil))
+                        if kind.embyKind != nil && existingID == nil { TextField("用户 ID", text: $userID, prompt: lucentFieldPrompt("用户 ID", required: true)) }
                     } else {
-                        TextField("用户名", text: $username)
+                        TextField("用户名", text: $username, prompt: lucentFieldPrompt("用户名", required: existingID == nil))
                         LabeledContent("密码") {
-                            LucentPasswordInput(text: $password, visible: $draft.showsPassword,
-                                placeholder: existingID == nil ? "选填" : "账户不变时可留空")
+                            LucentPasswordInput(text: $password, visible: $draft.showsPassword)
                         }
                     }
                 }

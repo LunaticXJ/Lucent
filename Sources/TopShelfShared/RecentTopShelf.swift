@@ -24,6 +24,23 @@ struct RecentTopShelf: Codable, Equatable {
         FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)?
             .appendingPathComponent("TopShelf", isDirectory: true)
     }
+    static let homeURL = URL(string: "lucent-tv://home")
+
+    static func emptyArtworkDirectory(in directory: URL) -> URL {
+        directory.appendingPathComponent("EmptyArtwork", isDirectory: true)
+    }
+
+    static func emptyArtworkSelection(in directory: URL) -> URL {
+        emptyArtworkDirectory(in: directory).appendingPathComponent("selected.txt")
+    }
+
+    static func emptyArtwork(in directory: URL) -> URL? {
+        guard let name = try? String(contentsOf: emptyArtworkSelection(in: directory), encoding: .utf8),
+              ["AppIconTVGraphiteIce", "AppIconTVGraphiteRose"].contains(name) else { return nil }
+        let image = emptyArtworkDirectory(in: directory).appendingPathComponent(name + ".jpg")
+        return FileManager.default.fileExists(atPath: image.path) ? image : nil
+    }
+
     static func read(from directory: URL) -> Self? {
         guard let data = try? Data(contentsOf: directory.appendingPathComponent("recent.json")) else { return nil }
         return try? JSONDecoder().decode(Self.self, from: data)

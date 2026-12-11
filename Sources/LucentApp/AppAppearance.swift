@@ -25,9 +25,16 @@ extension EnvironmentValues {
 
 /// Apply the saved preference once, above tabs/navigation and before async loading.
 struct AppAppearance: ViewModifier {
+    #if !os(tvOS)
     @AppStorage("lucent.appearance.theme") private var rawTheme = "system"
+    #endif
+
     func body(content: Content) -> some View {
+        #if os(tvOS)
+        let theme = AppTheme.dark
+        #else
         let theme = AppTheme(rawValue: rawTheme) ?? .system
+        #endif
         content
             .scrollIndicators(.hidden)
             .environment(\.appTheme, theme)

@@ -1,5 +1,8 @@
 import SwiftUI
-#if os(iOS)
+#if os(tvOS)
+import TVServices
+#endif
+#if os(iOS) || os(tvOS)
 import UIKit
 #elseif os(macOS)
 import AppKit
@@ -18,7 +21,9 @@ struct AppSettingsView: View {
     let onAction: (AppSettingsAction) -> Void
     let onSelectProfile: (UUID) -> Void
     @AppStorage("lucent.library.autoScanInterval") private var autoScanInterval = 86_400.0
+    #if !os(tvOS)
     @AppStorage("lucent.appearance.theme") private var appearance = "system"
+    #endif
     @AppStorage("lucent.home.collapseDock") private var collapseDock = true
     @AppStorage("lucent.playback.atmosLayout") private var atmosLayout = "5.1.2"
     @AppStorage("lucent.autoSkipSegments") private var autoSkipSegments = true
@@ -116,7 +121,7 @@ struct AppSettingsView: View {
                 NavigationLink { settingsDestination("语言与地区", symbol: "globe", help: "选择界面、元数据、字幕和音轨语言。") { LocalizationSettingsView() } } label: {
                     settingsRow("语言与地区", icon: "globe")
                 }
-                NavigationLink { settingsDestination("外观与首页", symbol: "circle.lefthalf.filled", help: "调整主题与首页外观。") { appearancePage } } label: {
+                NavigationLink { settingsDestination("外观与首页", symbol: "circle.lefthalf.filled", help: appearanceHelp) { appearancePage } } label: {
                     settingsRow("外观与首页", icon: "circle.lefthalf.filled")
                 }
             }
@@ -201,8 +206,17 @@ struct AppSettingsView: View {
             .lucentPageTitle(title).lucentNavigationTitleStyle()
     }
 
+    private var appearanceHelp: LocalizedStringKey {
+        #if os(tvOS)
+        "更换图标"
+        #else
+        "调整主题与首页外观。"
+        #endif
+    }
+
     private var appearancePage: some View {
         settingsPage("外观与首页") {
+            #if !os(tvOS)
             Section {
                 LucentSettingsPicker("主题", selection: $appearance, value: Text(LocalizedStringKey(appearance == "dark" ? "深色" : appearance == "light" ? "浅色" : "跟随系统")), prefersInitialFocus: true) {
                     Text("跟随系统").tag("system")
@@ -212,9 +226,8 @@ struct AppSettingsView: View {
                 .tvSettingHelp("主题", "选择浅色、深色或跟随系统。")
                 .pickerStyle(.menu)
             } header: { Text("外观") }
-            #if os(iOS) || os(macOS)
-            AppIconSettingsSection()
             #endif
+            AppIconSettingsSection()
             #if os(iOS)
             Section("首页") {
                 Toggle("滚动时收起底栏", isOn: $collapseDock)
@@ -310,7 +323,7 @@ struct AppSettingsView: View {
     private var metadataSection: some View {
         Section("在线元数据") {
             LabeledContent("自定义 TMDB", value: metadataTokenConfigured ? "令牌已配置".lucentLocalized : "尚未配置".lucentLocalized)
-            SecureField("API 密钥或读取令牌", text: $metadataTokenInput)
+            SecureField("API 密钥或读取令牌", text: $metadataTokenInput, prompt: lucentFieldPrompt("API 密钥或读取令牌", required: false))
                     .tvSettingHelp("TMDB 令牌", "填写 TMDB 凭据，用于匹配影片资料和图片。")
                 .lucentStandaloneFormRow()
                 .textContentType(.password).privacySensitive()
@@ -477,19 +490,25 @@ struct AppSettingsView: View {
     }
 }
 
-#if os(iOS) || os(macOS)
 enum AppIconChoice: String, CaseIterable, Identifiable {
     case primary = "AppIcon"
     case graphiteIce = "AppIconGraphiteIce"
     case graphiteRose = "AppIconGraphiteRose"
 
     var id: Self { self }
-    var systemName: String? { self == .primary ? nil : rawValue }
+    var systemName: String? {
+        guard self != .primary else { return nil }
+        #if os(tvOS)
+        return rawValue.replacingOccurrences(of: "AppIcon", with: "AppIconTV")
+        #else
+        return rawValue
+        #endif
+    }
     var previewName: String { rawValue + "Preview" }
 
     @MainActor static var current: Self {
-        #if os(iOS)
-        UIApplication.shared.alternateIconName.flatMap(Self.init(rawValue:)) ?? .primary
+        #if os(iOS) || os(tvOS)
+        allCases.first { $0.systemName == UIApplication.shared.alternateIconName } ?? .primary
         #else
         UserDefaults.standard.string(forKey: "lucent.appearance.macAppIcon").flatMap(Self.init(rawValue:)) ?? .primary
         #endif
@@ -510,9 +529,72 @@ enum AppIconChoice: String, CaseIterable, Identifiable {
     }
 }
 
+#if os(tvOS)
+@MainActor @Observable
+final class TVAppIconSelection {
+    static let shared = TVAppIconSelection()
+    private(set) var current = AppIconChoice.current
+
+    private init() {}
+
+    func refresh() {
+        let icon = AppIconChoice.current
+        if icon != current { current = icon }
+        publishEmptyTopShelfArtwork(for: icon)
+    }
+
+    private func publishEmptyTopShelfArtwork(for icon: AppIconChoice) {
+        guard let directory = RecentTopShelf.directory else { return }
+        let selection = RecentTopShelf.emptyArtworkSelection(in: directory)
+        let selectedName = try? String(contentsOf: selection, encoding: .utf8)
+        do {
+            if let name = icon.systemName {
+                if name == selectedName, RecentTopShelf.emptyArtwork(in: directory) != nil { return }
+                let folder = RecentTopShelf.emptyArtworkDirectory(in: directory)
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                let file = folder.appendingPathComponent(name + ".jpg")
+                if !FileManager.default.fileExists(atPath: file.path) {
+                    guard let data = emptyTopShelfArtwork(for: icon) else { return }
+                    try data.write(to: file, options: .atomic)
+                }
+                try name.write(to: selection, atomically: true, encoding: .utf8)
+            } else {
+                guard selectedName != nil else { return }
+                try FileManager.default.removeItem(at: selection)
+            }
+            TVTopShelfContentProvider.topShelfContentDidChange()
+        } catch {
+            // Keep the last complete image if the shared container is unavailable.
+        }
+    }
+
+    private func emptyTopShelfArtwork(for icon: AppIconChoice) -> Data? {
+        guard let image = UIImage(named: icon.previewName)?.cgImage,
+              let left = image.cropping(to: CGRect(x: 0, y: 0, width: 1, height: image.height)),
+              let right = image.cropping(to: CGRect(x: image.width - 1, y: 0, width: 1, height: image.height)) else { return nil }
+        let size = TVTopShelfInsetContent.imageSize
+        let format = UIGraphicsImageRendererFormat()
+        format.opaque = true
+        format.scale = 2
+        let iconSide = size.height
+        let inset = (size.width - iconSide) / 2
+        return UIGraphicsImageRenderer(size: size, format: format).jpegData(withCompressionQuality: 0.92) { _ in
+            // Continue the icon's background colors to each edge of the banner.
+            UIImage(cgImage: left).draw(in: CGRect(x: 0, y: 0, width: inset + 1, height: iconSide))
+            UIImage(cgImage: right).draw(in: CGRect(x: inset + iconSide - 1, y: 0, width: inset + 1, height: iconSide))
+            UIImage(cgImage: image).draw(in: CGRect(x: inset, y: 0, width: iconSide, height: iconSide))
+        }
+    }
+}
+#endif
+
 private struct AppIconSettingsSection: View {
     @Environment(\.scenePhase) private var scenePhase
-    @State private var selectedName: String?
+    #if os(tvOS)
+    private var selectedName: String? { TVAppIconSelection.shared.current.systemName }
+    #else
+    @State private var selectedName = AppIconChoice.current.systemName
+    #endif
     @State private var isChanging = false
     @State private var showFailure = false
 
@@ -521,6 +603,9 @@ private struct AppIconSettingsSection: View {
             HStack(spacing: 12) {
                 ForEach(AppIconChoice.allCases) { icon in
                     let selected = selectedName == icon.systemName
+                    #if os(tvOS)
+                    televisionIconChoice(icon, selected: selected)
+                    #else
                     Button {
                         changeIcon(to: icon)
                     } label: {
@@ -541,23 +626,80 @@ private struct AppIconSettingsSection: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel(Text(icon.title))
                     .accessibilityAddTraits(selected ? .isSelected : [])
+                    #endif
                 }
             }
+            #if os(tvOS)
+            if showFailure {
+                Text("无法更换图标")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .listRowBackground(Color.clear)
+            }
+            #endif
         }
-        #if os(iOS)
+        #if os(tvOS)
+        .disabled(!UIApplication.shared.supportsAlternateIcons)
+        #elseif os(iOS)
         .disabled(isChanging || !UIApplication.shared.supportsAlternateIcons)
         #endif
-        .onAppear { selectedName = AppIconChoice.current.systemName }
+        .onAppear(perform: refreshSelection)
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { selectedName = AppIconChoice.current.systemName }
+            if phase == .active { refreshSelection() }
         }
+        #if !os(tvOS)
         .alert("无法更换图标", isPresented: $showFailure) {
             Button("好", role: .cancel) {}
         }
+        #endif
+    }
+
+    #if os(tvOS)
+    private func televisionIconChoice(_ icon: AppIconChoice, selected: Bool) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 24)
+        return VStack(spacing: 16) {
+            Button {
+                changeIcon(to: icon)
+            } label: {
+                Image(icon.previewName)
+                    .resizable()
+                    .frame(width: 128, height: 128)
+                    .clipShape(shape)
+                    .overlay(alignment: .topTrailing) {
+                        if selected {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.caption)
+                                .padding(8)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                    .contentShape(.hoverEffect, shape)
+                    .hoverEffect(.lift)
+            }
+            .buttonStyle(.borderless)
+            .tvFirstSetting(selected)
+            .accessibilityLabel(Text(icon.title))
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            Text(icon.title)
+                .font(.caption)
+                .accessibilityHidden(true)
+        }
+        .padding(.vertical, 14)
+        .frame(maxWidth: .infinity)
+    }
+    #endif
+
+    private func refreshSelection() {
+        #if os(tvOS)
+        TVAppIconSelection.shared.refresh()
+        #else
+        selectedName = AppIconChoice.current.systemName
+        #endif
     }
 
     private func changeIcon(to icon: AppIconChoice) {
         guard !isChanging, selectedName != icon.systemName else { return }
+        showFailure = false
         #if os(macOS)
         UserDefaults.standard.set(icon.rawValue, forKey: "lucent.appearance.macAppIcon")
         AppIconChoice.restoreDockIcon()
@@ -566,7 +708,7 @@ private struct AppIconSettingsSection: View {
         isChanging = true
         Task { @MainActor in
             defer {
-                selectedName = UIApplication.shared.alternateIconName
+                refreshSelection()
                 isChanging = false
             }
             do {
@@ -578,7 +720,6 @@ private struct AppIconSettingsSection: View {
         #endif
     }
 }
-#endif
 
 #if os(macOS)
 private struct MacSettingsSheetLink<Destination: View>: View {

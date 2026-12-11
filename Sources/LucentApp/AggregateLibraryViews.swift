@@ -63,7 +63,7 @@ struct AggregateLibraryOverview: View {
         }
         #endif
         .alert("重命名文件源", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
-            TextField("名称", text: $name)
+            TextField("名称", text: $name, prompt: lucentFieldPrompt("名称", required: true))
             Button("保存") { if let source = renaming { library.renameFileSource(id: source.id, name: name) }; renaming = nil }
             Button("取消", role: .cancel) { renaming = nil }
         }
@@ -154,7 +154,7 @@ struct AggregateLibraryOverview: View {
             }
         }
         .alert("重命名存储", isPresented: Binding(get: { renamingStorage != nil }, set: { if !$0 { renamingStorage = nil } }), presenting: renamingStorage) { storage in
-            TextField("名称", text: $name)
+            TextField("名称", text: $name, prompt: lucentFieldPrompt("名称", required: true))
             Button("保存") { library.renameLibraryStorage(storage.id, name: name) }
             Button("取消", role: .cancel) {}
         }
@@ -171,7 +171,6 @@ struct AggregateLibraryOverview: View {
     #if os(tvOS)
     // 与目录浏览页文件夹行一致的卡片基调与图标色。
     private static let televisionIconTint = Color(red: 0.98, green: 0.80, blue: 0.35)
-    private var televisionRowShape: RoundedRectangle { RoundedRectangle(cornerRadius: 20) }
 
     private var catalogStatus: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -295,13 +294,7 @@ struct AggregateLibraryOverview: View {
                     .foregroundStyle(.secondary)
                     .fixedSize()
             }
-            .padding(TVSourceCardLabel.inset)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            // 与目录浏览页文件夹行一致：panel 背景、borderless、整卡统一聚焦上浮。
-            .background { LucentUI.panel.clipShape(televisionRowShape) }
-            .contentShape(televisionRowShape)
-            .contentShape(.hoverEffect, televisionRowShape)
-            .hoverEffect(.lift)
+            .tvFileSourceRowSurface()
         }
         .buttonStyle(.borderless)
         .buttonBorderShape(.roundedRectangle(radius: 20))
@@ -551,7 +544,7 @@ struct StorageManagementView: View {
         }
         #endif
         .alert("重命名存储", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
-            TextField("名称", text: $name)
+            TextField("名称", text: $name, prompt: lucentFieldPrompt("名称", required: true))
             Button("保存") { if let storage = renaming { library.renameLibraryStorage(storage.id, name: name) }; renaming = nil }
             Button("取消", role: .cancel) { renaming = nil }
         }
@@ -713,13 +706,12 @@ struct StorageDirectoryBrowser: View {
         ScrollView {
             VStack(spacing: 0) {
                 TVSecondaryPageHeader(title: LocalizedStringKey(directoryTitle),
-                                      horizontalInset: 0) {
-                    televisionDisplayMenu
-                }
+                                      horizontalInset: 0) { EmptyView() }
                 directoryContent
             }
         }
         .scrollClipDisabled()
+        .tvPinnedPageAction(horizontalInset: 0) { televisionDisplayMenu }
         .ignoresSafeArea(edges: .top)
         .background(TVAmbientBackground())
         .navigationBarBackButtonHidden(true)
@@ -1196,19 +1188,24 @@ private struct DirectoryImportReview: View {
             importButton
         }
         #elseif os(tvOS)
-        Form { fields }
+        Form {
+            TVSecondaryPageHeader(title: "导入文件源", horizontalInset: 0) { EmptyView() }
+                .lucentStandaloneFormRow()
+            fields
+        }
             .modifier(LucentSettingsPageStyle())
+            .contentMargins(.top, 0, for: .scrollContent)
             .scrollClipDisabled()
-            .padding(.horizontal, NativeLayout.pageInset + 24)
-            .safeAreaInset(edge: .top, spacing: 0) {
-                TVSecondaryPageHeader(title: "导入文件源") {
-                    importButton
-                        .font(.callout)
-                        .controlSize(.regular)
-                        .buttonStyle(.bordered)
-                        .buttonBorderShape(.capsule)
-                }
+            .tvPinnedPageAction(horizontalInset: 0) {
+                importButton
+                    .font(.callout)
+                    .controlSize(.regular)
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
             }
+            .frame(maxWidth: LucentUI.sourceContentWidth)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, NativeLayout.pageInset)
             .ignoresSafeArea(edges: .top)
             .background(TVAmbientBackground())
             .navigationBarBackButtonHidden(true)
@@ -1240,7 +1237,7 @@ private struct DirectoryImportReview: View {
                 TextField("文件源名称", text: Binding(
                     get: { names[directory.identifier] ?? defaultName(directory) },
                     set: { names[directory.identifier] = $0 }
-                ))
+                ), prompt: lucentFieldPrompt("文件源名称", required: true))
                 .lucentStandaloneFormRow()
             } header: {
                 Text(directory.path.isEmpty ? "根目录" : directory.path)

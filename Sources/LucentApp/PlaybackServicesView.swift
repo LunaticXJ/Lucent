@@ -40,11 +40,11 @@ struct PlaybackServicesView: View {
         Form {
             if scope == .subtitles {
                 Section {
-                    SecureField("API Key", text: $key).lucentStandaloneFormRow().tvFirstSetting()
+                    SecureField("API Key", text: $key, prompt: lucentFieldPrompt("API Key", required: true)).lucentStandaloneFormRow().tvFirstSetting()
                         .tvSettingHelp("API Key", "搜索需 API Key。")
-                    TextField("OpenSubtitles 用户名", text: $username, prompt: Text("可选")).lucentStandaloneFormRow()
+                    TextField("OpenSubtitles 用户名", text: $username, prompt: lucentFieldPrompt("OpenSubtitles 用户名", required: true)).lucentStandaloneFormRow()
                     .tvSettingHelp("用户名", "填写 OpenSubtitles 用户名以登录账户。")
-                    SecureField("密码", text: $password).lucentStandaloneFormRow()
+                    SecureField("密码", text: $password, prompt: lucentFieldPrompt("密码", required: true)).lucentStandaloneFormRow()
                     .tvSettingHelp("密码", "填写 OpenSubtitles 账户密码。")
                     Button(loggedIn ? "重新登录" : "登录账户") { login() }
                         .tvSettingHelp("登录账户", "登录可使用账户下载额度，约 24 小时后需更新登录状态。")
@@ -88,12 +88,12 @@ struct PlaybackServicesView: View {
                 }
                 Section {
                     #if os(tvOS)
-                    TextField("屏蔽词", text: $blockedDanmakuWords)
+                    TextField("屏蔽词", text: $blockedDanmakuWords, prompt: lucentFieldPrompt("屏蔽词", required: false))
                         .lucentStandaloneFormRow()
                         .accessibilityLabel("屏蔽词")
                         .tvSettingHelp("弹幕屏蔽词", "每行输入一个屏蔽词，适用于所有影片。")
                     #else
-                    TextField("屏蔽词", text: $blockedDanmakuWords, axis: .vertical)
+                    TextField("屏蔽词", text: $blockedDanmakuWords, prompt: lucentFieldPrompt("屏蔽词", required: false), axis: .vertical)
                         .lineLimit(3...8)
                         .accessibilityLabel("屏蔽词")
                     #endif
@@ -233,12 +233,12 @@ private struct CustomDanmakuServerEditor: View {
     var body: some View {
         Form {
             Section {
-                LabeledContent("名称") { TextField("名称", text: $server.name, prompt: Text("服务器名称").foregroundStyle(.secondary))
+                LabeledContent("名称") { TextField("名称", text: $server.name, prompt: lucentFieldPrompt("名称", required: true))
                         .labelsHidden().multilineTextAlignment(.trailing)
                         .tvSettingHelp("名称", "输入播放器来源列表中显示的名称。") }
                     .lucentStandaloneFormRow()
                 LabeledContent("地址") {
-                    TextField("地址", text: $server.address, prompt: Text(verbatim: "https://example.com").foregroundStyle(.secondary))
+                    TextField("地址", text: $server.address, prompt: lucentFieldPrompt("地址", required: true))
                         .labelsHidden().multilineTextAlignment(.trailing)
                         #if os(iOS)
                         .keyboardType(.URL).textInputAutocapitalization(.never)

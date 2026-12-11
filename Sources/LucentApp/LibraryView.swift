@@ -325,6 +325,10 @@ struct LibraryView: View {
         .environmentObject(library)
         #if os(tvOS)
         .onOpenURL { url in
+            if url == RecentTopShelf.homeURL {
+                nativePage = .home
+                return
+            }
             guard url.scheme == "lucent-tv", url.host == "recent",
                   let directory = RecentTopShelf.directory,
                   let snapshot = RecentTopShelf.read(from: directory),
@@ -701,6 +705,8 @@ struct LibraryView: View {
     #endif
 
     #if os(iOS)
+    @State private var managingMobileServerLines: ServerLineRoute?
+
     private var mobileSourcesContent: some View {
         List {
             Section("聚合媒体库") {
@@ -905,12 +911,6 @@ struct LibraryView: View {
         }
     }
 
-    private func clearCloudAuthorizationDraft() {
-        cloudToken = ""; cloudRefreshToken = ""; cloudClientID = ""; cloudClientSecret = ""
-        cloudName = ""; dropboxAuthorizationCode = ""; dropboxAuthorizationMessage = nil
-        dropboxAuthorization = nil; baiduDeviceCode = nil; open115Authorization = nil
-    }
-
     private func removePendingSource(_ source: SourceRemoval) {
         switch source.kind {
         case "folder": library.removeFolder(id: source.id)
@@ -951,6 +951,9 @@ struct LibraryView: View {
                             embyReplacementPassword = ""; embyReplacementUsesToken = source.usesTokenLogin ?? false
                             editingEmby = source
                         }
+                        Button("线路管理", systemImage: "point.3.connected.trianglepath.dotted") {
+                            managingMobileServerLines = .init(id: source.id)
+                        }
                         Button("移除服务器", systemImage: "trash", role: .destructive) {
                             pendingSourceRemoval = .init(id: source.id, name: source.name, kind: "emby")
                         }
@@ -975,6 +978,9 @@ struct LibraryView: View {
                             replacementToken = ""; jellyfinUsername = source.username ?? ""; jellyfinPassword = ""
                             jellyfinUsesToken = source.usesTokenLogin ?? false; editingJellyfin = source
                         }
+                        Button("线路管理", systemImage: "point.3.connected.trianglepath.dotted") {
+                            managingMobileServerLines = .init(id: source.id)
+                        }
                         Button("移除服务器", systemImage: "trash", role: .destructive) {
                             pendingSourceRemoval = .init(id: source.id, name: source.name, kind: "jellyfin")
                         }
@@ -997,6 +1003,9 @@ struct LibraryView: View {
                             serverDraft = ServerAddressDraft(address: source.baseAddress,
                                                              name: source.displayName ?? "", defaultPort: "32400")
                             replacementToken = ""; editingPlex = source
+                        }
+                        Button("线路管理", systemImage: "point.3.connected.trianglepath.dotted") {
+                            managingMobileServerLines = .init(id: source.id)
                         }
                         Button("移除服务器", systemImage: "trash", role: .destructive) {
                             pendingSourceRemoval = .init(id: source.id, name: source.name, kind: "plex")
@@ -1119,27 +1128,27 @@ struct LibraryView: View {
     private var serverAddressFields: some View {
         VStack(spacing: 20) {
             LucentFormField("名称") {
-                TextField("名称", text: $serverDraft.name, prompt: Text("选填，默认使用服务器地址"))
+                TextField("名称", text: $serverDraft.name, prompt: lucentFieldPrompt("名称", required: false))
                     .textInputAutocapitalization(.never)
             }
             LucentFormField("协议") {
-                Toggle("HTTPS", isOn: $serverDraft.usesHTTPS)
+                ServerProtocolControl(selection: $serverDraft.usesHTTPS)
             }
             LucentFormField("服务器地址") {
-                TextField("服务器地址", text: $serverDraft.host, prompt: Text("域名、IP 或完整服务器网址"))
+                TextField("服务器地址", text: $serverDraft.host, prompt: lucentFieldPrompt("服务器地址", required: true))
                     .keyboardType(.URL)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .onChange(of: serverDraft.host) { _, _ in serverDraft.absorbPastedAddress() }
             }
             LucentFormField("路径") {
-                TextField("路径", text: $serverDraft.path, prompt: Text("选填，例如 /emby"))
+                TextField("路径", text: $serverDraft.path, prompt: lucentFieldPrompt("路径", required: false))
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .textContentType(nil)
             }
             LucentFormField("端口号") {
-                TextField("端口号", text: $serverDraft.port, prompt: Text(serverDraft.usesHTTPS ? "选填，默认 443" : "选填，默认 80"))
+                TextField("端口号", text: $serverDraft.port, prompt: lucentFieldPrompt("端口号", required: false))
                     .keyboardType(.numberPad)
             }
         }
@@ -1153,32 +1162,32 @@ struct LibraryView: View {
             }
             if editing ? embyReplacementUsesToken : embyUsesToken {
                 LucentFormField("访问令牌") {
-                    SecureField("访问令牌", text: editing ? $replacementToken : $embyToken, prompt: Text(editing ? "留空则沿用原令牌" : "必填"))
+                    SecureField("访问令牌", text: editing ? $replacementToken : $embyToken, prompt: lucentFieldPrompt("访问令牌", required: !editing))
                 }
                 if !editing {
-                    LucentFormField("用户 ID") { TextField("用户 ID", text: $embyUserID, prompt: Text("必填")) }
+                    LucentFormField("用户 ID") { TextField("用户 ID", text: $embyUserID, prompt: lucentFieldPrompt("用户 ID", required: true)) }
                 }
             } else {
                 LucentFormField("用户名") {
-                    TextField("用户名", text: editing ? $embyReplacementUsername : $embyUsername, prompt: Text(editing ? "原用户名" : "必填"))
+                    TextField("用户名", text: editing ? $embyReplacementUsername : $embyUsername, prompt: lucentFieldPrompt("用户名", required: !editing))
                         .textInputAutocapitalization(.never)
                         .textContentType(.username)
                 }
-                serverPasswordField(editing ? $embyReplacementPassword : $embyPassword, editing: editing)
+                serverPasswordField(editing ? $embyReplacementPassword : $embyPassword)
             }
         case .jellyfin:
             LucentFormField("登录方式") { Toggle("使用访问令牌", isOn: $jellyfinUsesToken) }
             if jellyfinUsesToken {
                 LucentFormField("访问令牌") {
-                    SecureField("访问令牌", text: editing ? $replacementToken : $jellyfinToken, prompt: Text(editing ? "留空则沿用原令牌" : "必填"))
+                    SecureField("访问令牌", text: editing ? $replacementToken : $jellyfinToken, prompt: lucentFieldPrompt("访问令牌", required: !editing))
                 }
             } else {
                 LucentFormField("用户名") {
-                    TextField("用户名", text: $jellyfinUsername, prompt: Text(editing ? "原用户名" : "必填"))
+                    TextField("用户名", text: $jellyfinUsername, prompt: lucentFieldPrompt("用户名", required: !editing))
                         .textInputAutocapitalization(.never)
                         .textContentType(.username)
                 }
-                serverPasswordField($jellyfinPassword, editing: editing)
+                serverPasswordField($jellyfinPassword)
             }
         case .plex:
             if !editing {
@@ -1194,15 +1203,14 @@ struct LibraryView: View {
                 }
             }
             LucentFormField("访问令牌") {
-                SecureField("访问令牌", text: editing ? $replacementToken : $plexToken, prompt: Text(editing ? "留空则沿用原令牌" : "必填"))
+                SecureField("访问令牌", text: editing ? $replacementToken : $plexToken, prompt: lucentFieldPrompt("访问令牌", required: !editing))
             }
         }
     }
 
-    private func serverPasswordField(_ password: Binding<String>, editing: Bool) -> some View {
+    private func serverPasswordField(_ password: Binding<String>) -> some View {
         LucentFormField("密码") {
-            LucentPasswordInput(text: password, visible: $serverDraft.showsPassword,
-                placeholder: editing ? "账户不变时可留空" : "选填，服务器允许时可留空")
+            LucentPasswordInput(text: password, visible: $serverDraft.showsPassword)
         }
     }
 
@@ -1336,7 +1344,7 @@ struct LibraryView: View {
     private var serverNameSheet: some View {
         NavigationStack {
             Form {
-                TextField("名称", text: $serverNameDraft, prompt: Text("服务器名称").foregroundStyle(.secondary))
+                TextField("名称", text: $serverNameDraft, prompt: lucentFieldPrompt("名称", required: true))
             }
             .navigationTitle("编辑服务器名称")
             .toolbar {
@@ -1400,6 +1408,11 @@ struct LibraryView: View {
     #if os(iOS)
     private var sourcesPageChrome: some View {
         mobileSourcesContent
+            .navigationDestination(item: $managingMobileServerLines) { route in
+                ServerLineManagementView(serverID: route.id)
+                    .environmentObject(library)
+                    .lucentSecondaryPage()
+            }
             .navigationTitle(sourcePageTitle)
             .toolbar(showStorageManager || showLibraryConfig || showLibraryStorageManager || mobileStorageBrowsing || showFolderBrowser || browsingFileSource != nil ? .hidden : .visible, for: .tabBar)
             .navigationDestination(isPresented: $showLibraryConfig) { libraryConfigPage }
@@ -1676,8 +1689,8 @@ struct LibraryView: View {
         NavigationStack {
             Form {
                 Section("Trakt 应用") {
-                    TextField("Client ID", text: $traktClientID)
-                    SecureField("Client Secret", text: $traktClientSecret, prompt: Text("留空则沿用已保存值"))
+                    TextField("Client ID", text: $traktClientID, prompt: lucentFieldPrompt("Client ID", required: true))
+                    SecureField("Client Secret", text: $traktClientSecret, prompt: lucentFieldPrompt("Client Secret", required: false))
                     Text("在 Trakt 创建应用后填写凭据；Secret 保存在本机 Keychain。")
                         .font(.footnote)
                 }
@@ -1906,7 +1919,7 @@ struct LibraryView: View {
 
     private var dlnaSheet: some View {
         sourceConnectionPage("添加 DLNA 存储", storageSymbol: "tv", cancelTitle: "关闭", cancelDisabled: false, cancel: { showDLNA = false }) {
-            TextField("地址", text: $dlnaAddress, prompt: Text("http://设备地址:端口/description.xml").foregroundStyle(.secondary))
+            TextField("地址", text: $dlnaAddress, prompt: lucentFieldPrompt("地址", required: true))
                 .lucentStandaloneFormRow()
             Button(discoveringDLNA ? "正在查找设备…" : "查找局域网设备") {
                 discoveringDLNA = true
@@ -1978,30 +1991,36 @@ struct LibraryView: View {
         }
     }
 
+    private func clearCloudAuthorizationDraft() {
+        cloudToken = ""; cloudRefreshToken = ""; cloudClientID = ""; cloudClientSecret = ""
+        cloudName = ""; dropboxAuthorizationCode = ""; dropboxAuthorizationMessage = nil
+        dropboxAuthorization = nil; baiduDeviceCode = nil; open115Authorization = nil
+    }
+
     private var cloudSheet: some View {
         sourceConnectionPage("连接云盘", storageSymbol: "cloud", cancelTitle: "取消", cancelDisabled: addingCloud, cancel: { showCloud = false }) {
             Section("选择网盘") {
-            Picker("服务", selection: $cloudProvider) {
+            LucentSettingsPicker("服务", selection: $cloudProvider, value: Text(cloudProvider.title)) {
                 ForEach(CloudProvider.allCases) { provider in
                     Text(provider.title).tag(provider)
                 }
             }
             .disabled(addingCloud)
-            TextField("名称", text: $cloudName, prompt: Text("名称（选填）").foregroundStyle(.secondary))
+            TextField("名称", text: $cloudName, prompt: lucentFieldPrompt("名称", required: false))
                 .lucentStandaloneFormRow()
             Text("连接网盘后，从存储中选择目录并导入文件源，再扫描加入聚合媒体库。")
                 .font(.caption).foregroundStyle(.secondary)
             }
-            SecureField("OAuth 访问令牌", text: $cloudToken)
+            SecureField("OAuth 访问令牌", text: $cloudToken, prompt: lucentFieldPrompt("OAuth 访问令牌", required: cloudProvider == .guangyaPan))
                 .lucentStandaloneFormRow()
             TextField(cloudProvider == .pan123 ? "123 开放平台 clientID" : "OAuth 应用 ID",
-                      text: $cloudClientID, prompt: Text("可选"))
+                      text: $cloudClientID, prompt: lucentFieldPrompt(cloudProvider == .pan123 ? "123 开放平台 clientID" : "OAuth 应用 ID", required: false))
                 .lucentStandaloneFormRow()
             SecureField(cloudProvider == .pan123 ? "123 开放平台 clientSecret" : "刷新令牌",
-                        text: $cloudRefreshToken, prompt: Text("可选"))
+                        text: $cloudRefreshToken, prompt: lucentFieldPrompt(cloudProvider == .pan123 ? "123 开放平台 clientSecret" : "刷新令牌", required: false))
                 .lucentStandaloneFormRow()
             if cloudProvider == .baiduPan {
-                SecureField("百度开放平台 SecretKey", text: $cloudClientSecret)
+                SecureField("百度开放平台 SecretKey", text: $cloudClientSecret, prompt: lucentFieldPrompt("百度开放平台 SecretKey", required: false))
                     .lucentStandaloneFormRow()
                 Button("获取百度授权码") {
                     addingCloud = true
@@ -2089,7 +2108,7 @@ struct LibraryView: View {
                     Text(authorization.url.absoluteString)
                         .font(.caption.monospaced())
                     Link("打开 Dropbox 授权页", destination: authorization.url)
-                    TextField("授权码", text: $dropboxAuthorizationCode, prompt: Text("授权页显示的授权码"))
+                    TextField("授权码", text: $dropboxAuthorizationCode, prompt: lucentFieldPrompt("授权码", required: true))
                         .lucentStandaloneFormRow()
                     Button("换取刷新令牌") {
                         addingCloud = true
@@ -2147,8 +2166,8 @@ struct LibraryView: View {
                   (cloudToken.isEmpty && (cloudRefreshToken.isEmpty ||
                      (cloudProvider != .pan115 && cloudProvider != .guangyaPan && cloudClientID.isEmpty))))
         }
-        #if os(iOS)
         .onChange(of: cloudProvider) { _, _ in clearCloudAuthorizationDraft() }
+        #if os(iOS)
         .interactiveDismissDisabled(addingCloud)
         #endif
         #if !os(macOS)
@@ -2158,16 +2177,16 @@ struct LibraryView: View {
 
     private func cloudTokenSheet(_ source: CloudSource) -> some View {
         sourceConnectionPage("更新 \(source.name) 凭据", storageSymbol: "cloud", cancelTitle: "取消", cancelDisabled: false, cancel: { editingCloud = nil }) {
-            SecureField("新访问令牌", text: $cloudToken)
+            SecureField("新访问令牌", text: $cloudToken, prompt: lucentFieldPrompt("新访问令牌", required: source.provider == .guangyaPan))
                 .lucentStandaloneFormRow()
             TextField(source.provider == .pan123 ? "123 开放平台 clientID" : "OAuth 应用 ID",
-                      text: $cloudClientID)
+                      text: $cloudClientID, prompt: lucentFieldPrompt(source.provider == .pan123 ? "123 开放平台 clientID" : "OAuth 应用 ID", required: false))
                 .lucentStandaloneFormRow()
             SecureField(source.provider == .pan123 ? "123 开放平台 clientSecret" : "刷新令牌",
-                        text: $cloudRefreshToken)
+                        text: $cloudRefreshToken, prompt: lucentFieldPrompt(source.provider == .pan123 ? "123 开放平台 clientSecret" : "刷新令牌", required: false))
                 .lucentStandaloneFormRow()
             if source.provider == .baiduPan {
-                SecureField("百度开放平台 SecretKey", text: $cloudClientSecret)
+                SecureField("百度开放平台 SecretKey", text: $cloudClientSecret, prompt: lucentFieldPrompt("百度开放平台 SecretKey", required: false))
                     .lucentStandaloneFormRow()
             }
             if addingCloud { ProgressView() }
@@ -2366,7 +2385,7 @@ struct LibraryView: View {
     #if os(iOS)
     private func folderEditSheet(_ source: FolderSource) -> some View {
         NavigationStack {
-            Form { TextField("名称", text: $editedFolderName) }
+            Form { TextField("名称", text: $editedFolderName, prompt: lucentFieldPrompt("名称", required: true)) }
                 .navigationTitle("编辑文件夹")
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("取消") { editingFolder = nil } }
@@ -2466,8 +2485,8 @@ struct LibraryView: View {
         NavigationStack {
             Form {
                 Section("连接地址") {
-                    TextField("服务器地址", text: $smbHost, prompt: Text("主机名或 IP 地址"))
-                    TextField("共享名称", text: $smbShare)
+                    TextField("服务器地址", text: $smbHost, prompt: lucentFieldPrompt("服务器地址", required: true))
+                    TextField("共享名称", text: $smbShare, prompt: lucentFieldPrompt("共享名称", required: true))
                 }
                 if !smbDiscovery.hosts.isEmpty {
                     Section("发现的服务器") {
@@ -2477,8 +2496,8 @@ struct LibraryView: View {
                     }
                 }
                 Section("登录账户") {
-                    TextField("用户名", text: $smbUsername, prompt: Text("访客可留空"))
-                    SecureField("密码", text: $smbPassword, prompt: Text("访客可留空"))
+                    TextField("用户名", text: $smbUsername, prompt: lucentFieldPrompt("用户名", required: false))
+                    SecureField("密码", text: $smbPassword, prompt: lucentFieldPrompt("密码", required: false))
                 }
                 Text("凭据保存在本机钥匙串。连接后可浏览目录，选择并导入文件源后才会扫描入库。")
                     .font(.footnote)
@@ -2517,10 +2536,10 @@ struct LibraryView: View {
         #else
         NavigationStack {
             Form {
-                Section("连接地址") { TextField("地址", text: $webDAVAddress, prompt: Text("https://server.example/videos/").foregroundStyle(.secondary)) }
+                Section("连接地址") { TextField("地址", text: $webDAVAddress, prompt: lucentFieldPrompt("地址", required: true)) }
                 Section("登录账户") {
-                    TextField("用户名", text: $webDAVUsername, prompt: Text("访客可留空"))
-                    SecureField("密码", text: $webDAVPassword, prompt: Text("访客可留空"))
+                    TextField("用户名", text: $webDAVUsername, prompt: lucentFieldPrompt("用户名", required: false))
+                    SecureField("密码", text: $webDAVPassword, prompt: lucentFieldPrompt("密码", required: false))
                 }
                 Text("公网地址需要 HTTPS。凭据保存在本机钥匙串。")
                     .font(.footnote).foregroundStyle(.secondary)
@@ -2556,10 +2575,10 @@ struct LibraryView: View {
         NavigationStack {
             Form {
                 Text(source.name).font(.headline)
-                TextField("用户名", text: $editedWebDAVUsername)
+                TextField("用户名", text: $editedWebDAVUsername, prompt: lucentFieldPrompt("用户名", required: false))
                 Toggle("更新密码", isOn: $replaceWebDAVPassword)
                 if replaceWebDAVPassword {
-                    SecureField("新密码", text: $editedWebDAVPassword)
+                    SecureField("新密码", text: $editedWebDAVPassword, prompt: lucentFieldPrompt("新密码", required: false))
                 }
             }
             .navigationTitle("WebDAV 登录凭据")
@@ -2589,10 +2608,10 @@ struct LibraryView: View {
         NavigationStack {
             Form {
                 Text(source.name).font(.headline)
-                TextField("用户名", text: $editedSMBUsername)
+                TextField("用户名", text: $editedSMBUsername, prompt: lucentFieldPrompt("用户名", required: false))
                 Toggle("更新密码", isOn: $replaceSMBPassword)
                 if replaceSMBPassword {
-                    SecureField("新密码", text: $editedSMBPassword, prompt: Text("留空表示访客访问"))
+                    SecureField("新密码", text: $editedSMBPassword, prompt: lucentFieldPrompt("新密码", required: false))
                 }
             }
             .navigationTitle("SMB 登录凭据")
@@ -2619,7 +2638,7 @@ struct LibraryView: View {
         NavigationStack {
             Form {
                 Text(source.name).font(.headline)
-                SecureField("新访问令牌", text: $replacementToken)
+                SecureField("新访问令牌", text: $replacementToken, prompt: lucentFieldPrompt("新访问令牌", required: false))
                 if replacingToken { ProgressView() }
             }
             .navigationTitle("更新 Jellyfin 令牌")
@@ -2647,10 +2666,10 @@ struct LibraryView: View {
                 Text(source.name).font(.headline)
                 Toggle("使用访问令牌", isOn: $embyReplacementUsesToken)
                 if embyReplacementUsesToken {
-                    SecureField("新访问令牌", text: $replacementToken)
+                    SecureField("新访问令牌", text: $replacementToken, prompt: lucentFieldPrompt("新访问令牌", required: false))
                 } else {
-                    TextField("用户名", text: $embyReplacementUsername)
-                    SecureField("密码", text: $embyReplacementPassword)
+                    TextField("用户名", text: $embyReplacementUsername, prompt: lucentFieldPrompt("用户名", required: false))
+                    SecureField("密码", text: $embyReplacementPassword, prompt: lucentFieldPrompt("密码", required: false))
                 }
                 Text("重新登录后保留此服务器的媒体与播放记录。")
                     .font(.footnote).foregroundStyle(.secondary)
@@ -2690,7 +2709,7 @@ struct LibraryView: View {
         NavigationStack {
             Form {
                 Text(source.name).font(.headline)
-                SecureField("新访问令牌", text: $replacementToken)
+                SecureField("新访问令牌", text: $replacementToken, prompt: lucentFieldPrompt("新访问令牌", required: false))
                 if replacingToken { ProgressView() }
             }
             .navigationTitle("更新 Plex 令牌")
@@ -2715,13 +2734,13 @@ struct LibraryView: View {
     private var jellyfinSheet: some View {
         NavigationStack {
             Form {
-                TextField("地址", text: $jellyfinAddress, prompt: Text("https://server.example:8096/").foregroundStyle(.secondary))
+                TextField("地址", text: $jellyfinAddress, prompt: lucentFieldPrompt("地址", required: true))
                 Toggle("使用访问令牌", isOn: $jellyfinUsesToken)
                 if jellyfinUsesToken {
-                    SecureField("访问令牌", text: $jellyfinToken)
+                    SecureField("访问令牌", text: $jellyfinToken, prompt: lucentFieldPrompt("访问令牌", required: true))
                 } else {
-                    TextField("用户名", text: $jellyfinUsername)
-                    SecureField("密码", text: $jellyfinPassword)
+                    TextField("用户名", text: $jellyfinUsername, prompt: lucentFieldPrompt("用户名", required: true))
+                    SecureField("密码", text: $jellyfinPassword, prompt: lucentFieldPrompt("密码", required: false))
                 }
                 Text("凭据用于登录，获得的令牌仅保存在本机钥匙串。")
                     .font(.footnote).foregroundStyle(.secondary)
@@ -2763,14 +2782,14 @@ struct LibraryView: View {
     private var embySheet: some View {
         NavigationStack {
             Form {
-                TextField("地址", text: $embyAddress, prompt: Text("https://server.example:8096/").foregroundStyle(.secondary))
+                TextField("地址", text: $embyAddress, prompt: lucentFieldPrompt("地址", required: true))
                 Toggle("使用访问令牌", isOn: $embyUsesToken)
                 if embyUsesToken {
-                    SecureField("访问令牌", text: $embyToken)
-                    TextField("用户 ID", text: $embyUserID)
+                    SecureField("访问令牌", text: $embyToken, prompt: lucentFieldPrompt("访问令牌", required: true))
+                    TextField("用户 ID", text: $embyUserID, prompt: lucentFieldPrompt("用户 ID", required: true))
                 } else {
-                    TextField("用户名", text: $embyUsername)
-                    SecureField("密码", text: $embyPassword)
+                    TextField("用户名", text: $embyUsername, prompt: lucentFieldPrompt("用户名", required: true))
+                    SecureField("密码", text: $embyPassword, prompt: lucentFieldPrompt("密码", required: false))
                 }
                 Text("凭据用于登录，获得的令牌仅保存在本机钥匙串。")
                     .font(.footnote).foregroundStyle(.secondary)
@@ -2814,7 +2833,7 @@ struct LibraryView: View {
     private var plexSheet: some View {
         NavigationStack {
             Form {
-                TextField("地址", text: $plexAddress, prompt: Text("https://server.example:32400/").foregroundStyle(.secondary))
+                TextField("地址", text: $plexAddress, prompt: lucentFieldPrompt("地址", required: true))
                 Button(requestingPlexPIN ? "正在请求授权码" : "使用 Plex 账户授权") {
                     requestPlexAuthorization()
                 }
@@ -2823,7 +2842,7 @@ struct LibraryView: View {
                     Text("在手机或电脑打开 plex.tv/link，输入授权码 \(plexPIN.code)。")
                     if plexAuthTask != nil { ProgressView("等待授权") }
                 }
-                SecureField("服务器访问令牌", text: $plexToken)
+                SecureField("服务器访问令牌", text: $plexToken, prompt: lucentFieldPrompt("服务器访问令牌", required: true))
                 Text("也可以直接输入服务器访问令牌。令牌仅保存在本机钥匙串。")
                     .font(.footnote).foregroundStyle(.secondary)
                 if addingPlex { ProgressView() }
@@ -2886,7 +2905,7 @@ struct LibraryView: View {
 
     private var collectionSheet: some View {
         NavigationStack {
-            Form { TextField("合集名称", text: $collectionName) }
+            Form { TextField("合集名称", text: $collectionName, prompt: lucentFieldPrompt("合集名称", required: true)) }
                 .navigationTitle("新建合集")
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
@@ -2908,9 +2927,9 @@ struct LibraryView: View {
     private var smartPlaylistSheet: some View {
         NavigationStack {
             Form {
-                TextField("播放列表名称", text: $smartName)
-                TextField("标题包含", text: $smartTitle, prompt: Text("可选"))
-                TextField("剧集名称包含", text: $smartSeries, prompt: Text("可选"))
+                TextField("播放列表名称", text: $smartName, prompt: lucentFieldPrompt("播放列表名称", required: true))
+                TextField("标题包含", text: $smartTitle, prompt: lucentFieldPrompt("标题包含", required: false))
+                TextField("剧集名称包含", text: $smartSeries, prompt: lucentFieldPrompt("剧集名称包含", required: false))
                 Toggle("只显示收藏", isOn: $smartFavorites)
                 Toggle("只显示未看完", isOn: $smartUnwatched)
                 Picker("最近添加", selection: $smartRecentDays) {
@@ -2974,7 +2993,7 @@ struct LibraryView: View {
                     }
                 }
                 Section("新增资料") {
-                    TextField("名称", text: $newProfileName)
+                    TextField("名称", text: $newProfileName, prompt: lucentFieldPrompt("名称", required: true))
                     Toggle("儿童资料", isOn: $newProfileIsChild)
                     Button("创建资料") {
                         library.addViewerProfile(name: newProfileName, isChild: newProfileIsChild)
@@ -2983,7 +3002,7 @@ struct LibraryView: View {
                     .disabled(newProfileName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
                 Section("家长 PIN") {
-                    SecureField("家长 PIN", text: $newProfilePIN, prompt: Text("4–8 位数字"))
+                    SecureField("家长 PIN", text: $newProfilePIN, prompt: lucentFieldPrompt("家长 PIN", required: false))
                     Button("设置或更新 PIN") {
                         if library.configureProfilePIN(newProfilePIN) { newProfilePIN = "" }
                     }
@@ -3003,7 +3022,7 @@ struct LibraryView: View {
     private var profileUnlockSheet: some View {
         NavigationStack {
             Form {
-                SecureField("家长 PIN", text: $profileUnlockPIN)
+                SecureField("家长 PIN", text: $profileUnlockPIN, prompt: lucentFieldPrompt("家长 PIN", required: true))
             }
             .navigationTitle("切换成人资料")
             .toolbar {
@@ -3029,7 +3048,7 @@ struct LibraryView: View {
     private var addAddressSheet: some View {
         NavigationStack {
             Form {
-                TextField("地址", text: $address, prompt: Text("https://example.com/video.mp4").foregroundStyle(.secondary))
+                TextField("地址", text: $address, prompt: lucentFieldPrompt("地址", required: true))
                     .textContentType(.URL)
                     .accessibilityLabel("视频地址")
                 Text("支持 HTTPS、局域网 HTTP/FTP/NFS 及 SFTP/FTPS 直链；FTP/FTPS/SFTP/NFS 由 MPV 播放，需填写已知文件地址且不在 URL 中包含密码。")

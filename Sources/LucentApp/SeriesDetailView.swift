@@ -765,11 +765,10 @@ struct SeriesDetailView: View {
                         TVDetailActionSkeleton()
                     } else {
                         HStack(spacing: 28) {
-                            Button { toggleSeriesFavorite() } label: { Image(systemName: isSeriesFavorite ? "heart.fill" : "heart").frame(maxWidth: .infinity) }.disabled(!canFavoriteSeries)
-                            Button { toggleSeriesWatched() } label: { Image(systemName: isSeriesWatched ? "flag.fill" : "flag").frame(maxWidth: .infinity) }.disabled(episodes.isEmpty || loading)
+                            Button { toggleSeriesFavorite() } label: { TVDetailActionIcon(symbol: isSeriesFavorite ? "heart.fill" : "heart") }.disabled(!canFavoriteSeries)
+                            Button { toggleSeriesWatched() } label: { TVDetailActionIcon(symbol: isSeriesWatched ? "flag.fill" : "flag") }.disabled(episodes.isEmpty || loading)
                         }
                         .lucentNativeGlassButton(expands: true)
-                        .font(.caption)
                         .frame(width: 480)
                         .lucentDetailFocusRow()
                     }

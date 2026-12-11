@@ -49,17 +49,17 @@ struct MediaEditView: View {
     var body: some View {
         NavigationStack {
             Form {
-                TextField("标题", text: $title)
+                TextField("标题", text: $title, prompt: lucentFieldPrompt("标题", required: true))
                 Toggle("剧集", isOn: $isEpisode)
                 if isEpisode {
-                    TextField("剧名", text: $series)
-                    TextField("季", text: $season)
-                    TextField("集", text: $number)
+                    TextField("剧名", text: $series, prompt: lucentFieldPrompt("剧名", required: false))
+                    TextField("季", text: $season, prompt: lucentFieldPrompt("季", required: false))
+                    TextField("集", text: $number, prompt: lucentFieldPrompt("集", required: false))
                 } else {
-                    TextField("年份", text: $year, prompt: Text("可选"))
+                    TextField("年份", text: $year, prompt: lucentFieldPrompt("年份", required: false))
                 }
-                TextField("片头结束时间", text: $introEnd, prompt: Text("秒，可选"))
-                TextField("片尾开始时间", text: $creditsStart, prompt: Text("秒，可选"))
+                TextField("片头结束时间", text: $introEnd, prompt: lucentFieldPrompt("片头结束时间", required: false))
+                TextField("片尾开始时间", text: $creditsStart, prompt: lucentFieldPrompt("片尾开始时间", required: false))
             }
             .navigationTitle("编辑资料")
             .toolbar {

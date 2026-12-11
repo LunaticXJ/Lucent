@@ -105,6 +105,7 @@ private struct TelevisionPlayerOverlayBackHandler: UIViewRepresentable {
     let enabled: Bool
     let seekingEnabled: Bool
     let seekingWithTapEnabled: Bool
+    let autoScanning: Bool
     let verticalNavigationEnabled: Bool
     let moveVertically: (Bool) -> Void
     let action: () -> Void
@@ -123,10 +124,12 @@ private struct TelevisionPlayerOverlayBackHandler: UIViewRepresentable {
         view.moveVertically = moveVertically
         view.upTap.isEnabled = verticalNavigationEnabled
         view.downTap.isEnabled = verticalNavigationEnabled
+        view.autoScanning = autoScanning
         view.backward.isEnabled = seekingEnabled
         view.forward.isEnabled = seekingEnabled
-        view.backwardTap.isEnabled = seekingWithTapEnabled
-        view.forwardTap.isEnabled = seekingWithTapEnabled
+        view.backwardTap.isEnabled = seekingWithTapEnabled && !autoScanning
+        view.forwardTap.isEnabled = seekingWithTapEnabled && !autoScanning
+        view.updateDirectionalPressMode()
     }
 
     static func dismantleUIView(_ view: ObserverView, coordinator: ()) {
@@ -138,6 +141,8 @@ private struct TelevisionPlayerOverlayBackHandler: UIViewRepresentable {
         var seek: ((Int) -> Void)?
         var tap: ((Int) -> Void)?
         var moveVertically: ((Bool) -> Void)?
+        var autoScanning = false
+        private let holdDuration: TimeInterval = 0.35
         lazy var backward = makeDirectionRecognizer(.leftArrow)
         lazy var forward = makeDirectionRecognizer(.rightArrow)
         lazy var backwardTap = makeDirectionTap(.leftArrow, requiring: backward)
@@ -171,14 +176,37 @@ private struct TelevisionPlayerOverlayBackHandler: UIViewRepresentable {
 
         private func makeDirectionRecognizer(_ direction: UIPress.PressType) -> UILongPressGestureRecognizer {
             let recognizer = UILongPressGestureRecognizer(target: self, action: #selector(handleDirection))
-            recognizer.minimumPressDuration = 0.35
+            recognizer.minimumPressDuration = holdDuration
             recognizer.allowedPressTypes = [NSNumber(value: direction.rawValue)]
             recognizer.allowedTouchTypes = []
             return recognizer
         }
 
+        func updateDirectionalPressMode() {
+            let duration = autoScanning ? 0 : holdDuration
+            for recognizer in [backward, forward] where recognizer.state == .possible {
+                if recognizer.minimumPressDuration != duration {
+                    recognizer.minimumPressDuration = duration
+                }
+            }
+        }
+
         @objc private func handleDirection(_ recognizer: UILongPressGestureRecognizer) {
-            if recognizer.state == .began { seek?(recognizer === backward ? -1 : 1) }
+            let direction = recognizer === backward ? -1 : 1
+            let adjustsScan = recognizer.minimumPressDuration == 0
+            switch recognizer.state {
+            case .began where !adjustsScan:
+                seek?(direction)
+            case .ended:
+                // A scan adjustment owns the press from key-down and fires once
+                // on release. The hold that started scanning must not also adjust it.
+                if adjustsScan && autoScanning { seek?(direction) }
+                recognizer.minimumPressDuration = autoScanning ? 0 : holdDuration
+            case .cancelled:
+                recognizer.minimumPressDuration = autoScanning ? 0 : holdDuration
+            default:
+                break
+            }
         }
 
         lazy var recognizer: UITapGestureRecognizer = {
@@ -230,7 +258,7 @@ struct TelevisionPlaybackAdjustmentRow: View {
             Spacer(minLength: 4)
             adjustmentButton(decreaseLabel, symbol: "minus", action: decrease)
             Text(value)
-                .font(.system(size: 20, weight: .semibold, design: .monospaced))
+                .font(.system(size: 20, weight: .semibold))
                 .lineLimit(1)
                 .minimumScaleFactor(0.85)
                 .frame(width: 104)
@@ -277,11 +305,52 @@ private struct PlayerOptionRow: View {
         }
         .padding(.horizontal, 14).padding(.vertical, 12)
         .frame(maxWidth: .infinity, minHeight: PlayerControlStyle.rowHeight, alignment: .leading)
+        #if !os(tvOS)
         .background(selected ? PlayerControlStyle.selectedFill : .clear,
                     in: RoundedRectangle(cornerRadius: 15))
         .overlay(RoundedRectangle(cornerRadius: 15)
             .strokeBorder(.white.opacity(selected ? 0.18 : 0), lineWidth: 1))
         .contentShape(RoundedRectangle(cornerRadius: 15))
+        #endif
+    }
+}
+
+// Playback publishes time updates while the native menu is open. Rebuild it only
+// when its season choices or selection change so the menu can keep its focus.
+private struct PlayerSeasonMenu: View, Equatable {
+    let seasons: [Int]
+    let selection: Int?
+    let select: (Int?) -> Void
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.seasons == rhs.seasons && lhs.selection == rhs.selection
+    }
+
+    var body: some View {
+        Menu {
+            Picker("季", selection: Binding(get: { selection }, set: select)) {
+                Text("全部剧集").tag(nil as Int?)
+                ForEach(seasons, id: \.self) { season in
+                    Text(MediaIdentity.seasonTitle(season)).tag(season as Int?)
+                }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            HStack(spacing: 5) {
+                Text(selection.map { MediaIdentity.seasonTitle($0) } ?? "全部剧集")
+                Image(systemName: "chevron.down").font(.caption2)
+            }
+            .font(.system(size: PlayerControlStyle.scaled(13), weight: .medium))
+            .padding(.horizontal, 12).frame(minHeight: 40)
+            #if !os(tvOS)
+            .foregroundStyle(.white.opacity(0.82))
+            .lucentVideoGlass()
+            #endif
+        }
+        #if os(tvOS)
+        .menuStyle(.button)
+        .lucentNativeGlassButton()
+        #endif
     }
 }
 
@@ -294,9 +363,15 @@ struct PlaybackView: View {
         let watched: Bool
         let item: MediaItem?
         let remote: JellyfinItem?
-        var detail: JellyfinItem? { remote ?? item?.localDetailItem() }
-        var summary: String? { detail?.overview }
-        var rating: Double? { detail?.communityRating }
+        var duration: Double? {
+            if let ticks = remote?.runTimeTicks { return Double(ticks) / 10_000_000 }
+            return item?.duration ?? item?.technicalInfo?.duration
+        }
+
+        var position: Double {
+            if let ticks = remote?.userData?.playbackPositionTicks { return Double(ticks) / 10_000_000 }
+            return item?.position ?? 0
+        }
     }
 
     @EnvironmentObject private var library: LibraryStore
@@ -588,8 +663,8 @@ struct PlaybackView: View {
             if let gestureHUD {
                 VStack(spacing: 10) {
                     if gestureActive && seekPreviewEnabled && gesturePreviewing { seekPreviewCard(at: gestureTarget) }
-                    Text(gestureHUD).font(.system(size: PlayerControlStyle.scaled(20), weight: .semibold, design: .rounded))
-                        .monospacedDigit().padding(.horizontal, 24).padding(.vertical, 16)
+                    Text(gestureHUD).font(.system(size: PlayerControlStyle.scaled(20), weight: .semibold))
+                        .padding(.horizontal, 24).padding(.vertical, 16)
                         .background(.ultraThinMaterial, in: Capsule())
                 }.allowsHitTesting(false)
             }
@@ -622,7 +697,7 @@ struct PlaybackView: View {
                 if !controlsLocked && primaryControlsVisible {
                     HStack {
                         Text(Date(), style: .time)
-                            .font(.system(size: 24, weight: .semibold, design: .monospaced))
+                            .font(.system(size: 24, weight: .semibold))
                             .foregroundStyle(.white)
                             .shadow(color: .black.opacity(0.65), radius: 4, y: 1)
                         Spacer()
@@ -691,8 +766,18 @@ struct PlaybackView: View {
                 .padding(.bottom, primaryControlsVisible ? 165 : 28)
                 .transition(.opacity)
             }
+            #if os(tvOS)
+            if let secondaryPanel, !isTelevisionBottomPanel(secondaryPanel) {
+                controlPanel(secondaryPanel)
+            }
+            televisionBottomOverlays
+            #else
             if let secondaryPanel { controlPanel(secondaryPanel) }
-            if showEpisodeList { episodeCarousel }
+            Group {
+                if showEpisodeList { episodeCarousel }
+            }
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: showEpisodeList)
+            #endif
             if session.isPreparing || session.isBuffering || session.isSeekingPlayback, session.message == nil,
                secondaryPanel == nil, !showEpisodeList {
                 loadingOverlay
@@ -815,14 +900,15 @@ struct PlaybackView: View {
             TelevisionPlayerOverlayBackHandler(
                 enabled: (secondaryPanel != nil || showEpisodeList || isSeeking) && !showSubtitleSearch,
                 seekingEnabled: canStartTelevisionScan,
-                seekingWithTapEnabled: canStartTelevisionScan && (seekTrackFocused || isScanningForPlayback),
+                seekingWithTapEnabled: canStartTelevisionScan && seekTrackFocused,
+                autoScanning: isScanningForPlayback,
                 verticalNavigationEnabled: seekTrackFocused && primaryControlsVisible,
                 moveVertically: moveFocusFromTelevisionSeekTrack,
                 action: handleTelevisionBack,
                 seek: startTelevisionScan,
                 tap: { direction in
-                    if isScanningForPlayback { startTelevisionScan(direction: direction) }
-                    else { shiftTelevisionSeek(by: Double(direction) * seekInterval) }
+                    guard !isScanningForPlayback else { return }
+                    shiftTelevisionSeek(by: Double(direction) * seekInterval)
                 }
             )
             .frame(width: 0, height: 0)
@@ -941,17 +1027,47 @@ struct PlaybackView: View {
             .allowsHitTesting(false)
     }
 
-    private var episodeCarousel: some View {
-        #if os(tvOS)
-        episodeCarouselContent
+    #if os(tvOS)
+    private func isTelevisionBottomPanel(_ panel: ControlPanel) -> Bool {
+        panel == .synopsis || panel == .playlist
+    }
+
+    private var televisionBottomOverlays: some View {
+        GeometryReader { geometry in
+            ZStack(alignment: .bottom) {
+                Color.clear.allowsHitTesting(false).accessibilityHidden(true)
+                if showEpisodeList {
+                    televisionBottomDrawer(bottomInset: 12) {
+                        episodeCarouselContent
+                            .focusSection()
+                            .accessibilityAction(.escape, closeTelevisionPlayerOverlay)
+                    }
+                } else if let secondaryPanel, isTelevisionBottomPanel(secondaryPanel) {
+                    let maximum = min(260, max(0, geometry.size.height - 110))
+                    let optionsHeight = min(maximum, televisionPanelContentHeights[secondaryPanel] ?? 180)
+                    televisionBottomDrawer {
+                        televisionPanelHost(secondaryPanel, headerHeight: 52, optionsHeight: optionsHeight)
+                            .frame(height: 53 + optionsHeight)
+                    }
+                    .id(secondaryPanel)
+                }
+            }
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: showEpisodeList)
+        }
+        .ignoresSafeArea(.container, edges: [.horizontal, .bottom])
+    }
+
+    private func televisionBottomDrawer<Content: View>(bottomInset: CGFloat = 28,
+                                                      @ViewBuilder content: () -> Content) -> some View {
+        content()
+            .padding(.horizontal, PlayerControlStyle.outerInset)
+            .padding(.bottom, bottomInset)
             .frame(maxWidth: .infinity)
-            .padding(.horizontal, 52)
-            .lucentVideoGlass(radius: PlayerControlStyle.panelRadius)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-            .focusSection()
-            .accessibilityAction(.escape, closeTelevisionPlayerOverlay)
-            .transition(.opacity)
-        #else
+            .modifier(LucentGlass(shape: Rectangle(), role: .videoOverlay))
+            .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+    }
+    #else
+    private var episodeCarousel: some View {
         ZStack {
             Color.black.opacity(0.48)
                 .ignoresSafeArea()
@@ -965,37 +1081,17 @@ struct PlaybackView: View {
             }
         }
         .transition(.opacity)
-        #endif
     }
+    #endif
 
     private var episodeCarouselContent: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 14) {
                 Text("选集")
                     .font(.system(size: PlayerControlStyle.scaled(16), weight: .semibold))
-                Menu {
-                    Button("全部剧集") { selectedEpisodeSeason = nil }
-                    ForEach(Array(Set(episodeChoices.map(\.season))).sorted(), id: \.self) { season in
-                        Button(MediaIdentity.seasonTitle(season)) {
-                            selectedEpisodeSeason = season
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 5) {
-                        Text(selectedEpisodeSeason.map { MediaIdentity.seasonTitle($0) } ?? "全部剧集")
-                        Image(systemName: "chevron.down").font(.caption2)
-                    }
-                    .font(.system(size: PlayerControlStyle.scaled(13), weight: .medium))
-                    .padding(.horizontal, 12).frame(minHeight: 40)
-                    #if !os(tvOS)
-                    .foregroundStyle(.white.opacity(0.82))
-                    .lucentVideoGlass()
-                    #endif
-                }
-                #if os(tvOS)
-                .menuStyle(.button)
-                .lucentNativeGlassButton()
-                #endif
+                PlayerSeasonMenu(seasons: Array(Set(episodeChoices.map(\.season))).sorted(),
+                                 selection: selectedEpisodeSeason) { selectedEpisodeSeason = $0 }
+                    .equatable()
                 Spacer()
                 if episodeLoading { LucentLoadingView().tint(.white) }
                 Text("\(filteredEpisodeChoices.count) 集")
@@ -1016,72 +1112,19 @@ struct PlaybackView: View {
             }
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(alignment: .top, spacing: 15) {
+                    LazyHStack(alignment: .top, spacing: episodeCardSpacing) {
                         ForEach(filteredEpisodeChoices) { choice in
-                            Button { selectEpisode(choice) } label: {
-                                VStack(alignment: .leading, spacing: 5) {
-                                    EpisodeCardArtwork(itemID: choice.id,
-                                                       storedItem: choice.item,
-                                                       currentLocation: item.location)
-                                        .frame(width: 190, height: 107)
-                                        .clipShape(RoundedRectangle(cornerRadius: 12))
-                                        .overlay {
-                                            RoundedRectangle(cornerRadius: 12)
-                                                .strokeBorder(choice.id == currentEpisodeID || choice.item?.id == item.id
-                                                              ? Color.white : .clear, lineWidth: 2)
-                                        }
-                                        .overlay(alignment: .bottomTrailing) {
-                                            if choice.id == currentEpisodeID || choice.item?.id == item.id {
-                                                Image(systemName: "waveform")
-                                                    .font(.system(size: PlayerControlStyle.scaled(13), weight: .semibold))
-                                                    .padding(8)
-                                                    .background(.black.opacity(0.68), in: Circle())
-                                                    .padding(5)
-                                            }
-                                        }
-                                        .overlay(alignment: .topTrailing) {
-                                            if choice.watched {
-                                                Image(systemName: "checkmark.circle.fill")
-                                                    .font(.system(size: PlayerControlStyle.scaled(14), weight: .semibold))
-                                                    .foregroundStyle(.white)
-                                                    .padding(6).shadow(radius: 2)
-                                            }
-                                        }
-                                        .overlay(alignment: .bottomLeading) {
-                                            if let rating = choice.rating {
-                                                Text(rating.formatted(.number.precision(.fractionLength(1))))
-                                                    .font(.caption.bold()).foregroundStyle(.white)
-                                                    .padding(.horizontal, 6).padding(.vertical, 3)
-                                                    .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 5))
-                                                    .padding(5)
-                                            }
-                                        }
-                                    Text("E\(String(format: "%02d", choice.number)) · \(choice.title)")
-                                        .font(.system(size: PlayerControlStyle.scaled(13), weight: .medium))
-                                        .lineLimit(2)
-                                        .frame(height: 34, alignment: .topLeading)
-                                        .frame(width: 190, alignment: .leading)
-                                    if let summary = choice.summary, !summary.isEmpty {
-                                        Text(summary).font(.system(size: PlayerControlStyle.scaled(11)))
-                                            .foregroundStyle(.white.opacity(0.62))
-                                            .lineLimit(2).frame(width: 190, alignment: .leading)
-                                    }
-                                    if let ticks = choice.detail?.runTimeTicks, ticks > 0 {
-                                        Text("\(Int(ticks / 600_000_000)) 分钟")
-                                            .font(.system(size: PlayerControlStyle.scaled(11))).foregroundStyle(.white.opacity(0.62))
-                                    }
-                                }
-                            }
-                            #if os(tvOS)
-                            .lucentNativeGlassButton()
-                            #else
-                            .lucentPlayerButtonStyle()
-                            #endif
-                            .id(choice.id)
+                            playerEpisodeCard(choice).id(choice.id)
                         }
                     }
                     .padding(.horizontal, 28)
+                    #if os(tvOS)
+                    .padding(.vertical, 14)
+                    #endif
                 }
+                #if os(tvOS)
+                .scrollClipDisabled()
+                #endif
                 .onAppear { proxy.scrollTo(selectedEpisodeChoiceID, anchor: .center) }
                 .onChange(of: episodeChoices.map(\.id)) { _, _ in
                     proxy.scrollTo(selectedEpisodeChoiceID, anchor: .center)
@@ -1092,10 +1135,108 @@ struct PlaybackView: View {
                     }
                 }
             }
-            .frame(height: 216)
+            .frame(height: episodeCarouselRowHeight, alignment: .top)
         }
         .padding(.top, 18)
+        #if os(tvOS)
+        .padding(.bottom, 12)
+        #else
         .padding(.bottom, 20)
+        #endif
+    }
+
+    private var episodeCardWidth: CGFloat {
+        #if os(tvOS)
+        284
+        #else
+        190
+        #endif
+    }
+
+    // Horizontal ScrollView otherwise expands vertically to the player viewport.
+    private var episodeCarouselRowHeight: CGFloat {
+        #if os(tvOS)
+        236
+        #else
+        148
+        #endif
+    }
+
+    private var episodeCardSpacing: CGFloat {
+        #if os(tvOS)
+        32
+        #else
+        16
+        #endif
+    }
+
+    private func playerEpisodeCard(_ choice: EpisodeChoice) -> some View {
+        let current = choice.id == currentEpisodeID || choice.item?.id == item.id
+        let caption = Text("E\(String(format: "%02d", choice.number)) · \(choice.title)")
+        return VStack(alignment: .leading, spacing: PlayerControlStyle.scaled(11)) {
+            Button { selectEpisode(choice) } label: {
+                playerEpisodeCover(choice, current: current)
+            }
+            .lucentContentButtonStyle()
+            #if os(tvOS)
+            .prefersDefaultFocus(choice.id == selectedEpisodeChoiceID, in: playerFocusScope)
+            #endif
+            .accessibilityLabel(caption)
+            .accessibilityValue(Text(choice.watched ? "已观看" : "未观看"))
+            .accessibilityAddTraits(current ? .isSelected : [])
+
+            caption
+                .font(.system(size: PlayerControlStyle.scaled(13), weight: current ? .semibold : .medium))
+                .foregroundStyle(current ? .white : .white.opacity(0.82))
+                .lineLimit(1)
+                .accessibilityHidden(true)
+        }
+        .frame(width: episodeCardWidth, alignment: .leading)
+    }
+
+    private func playerEpisodeCover(_ choice: EpisodeChoice, current: Bool) -> some View {
+        let duration = current && session.duration > 0 ? session.duration : choice.duration
+        let position = current ? session.currentTime : choice.position
+        return EpisodeCardArtwork(itemID: choice.id, storedItem: choice.item, currentLocation: item.location)
+            .frame(width: episodeCardWidth, height: episodeCardWidth * 9 / 16)
+            .overlay {
+                if current {
+                    Color.black.opacity(0.22)
+                    Image(systemName: "waveform")
+                        .font(.system(size: PlayerControlStyle.scaled(24), weight: .semibold))
+                        .foregroundStyle(.white)
+                        .shadow(color: .black.opacity(0.6), radius: 3, y: 1)
+                }
+            }
+            .overlay(alignment: .topTrailing) {
+                if choice.watched {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: PlayerControlStyle.scaled(10), weight: .bold))
+                        .foregroundStyle(.black)
+                        .padding(PlayerControlStyle.scaled(4))
+                        .background(.white, in: Circle())
+                        .padding(8)
+                }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if let duration, duration.isFinite, duration > 0 {
+                    Text(Self.timeLabel(duration))
+                        .font(.system(size: PlayerControlStyle.scaled(11), weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 6).padding(.vertical, 3)
+                        .background(.black.opacity(0.68), in: RoundedRectangle(cornerRadius: 5))
+                        .padding(8)
+                }
+            }
+            .overlay(alignment: .bottomLeading) {
+                if let duration, duration.isFinite, duration > 0, position.isFinite, position > 0 {
+                    Rectangle()
+                        .fill(current ? Color.accentColor : .white)
+                        .frame(width: episodeCardWidth * min(position / duration, 1),
+                               height: PlayerControlStyle.scaled(2))
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 12))
     }
 
     private var filteredEpisodeChoices: [EpisodeChoice] {
@@ -1352,7 +1493,7 @@ struct PlaybackView: View {
                     .accessibilityAddTraits(.isButton)
                     .accessibilityAction { showRemainingTime.toggle() }
             }
-            .font(.system(size: PlayerControlStyle.scaled(12), weight: .medium, design: .monospaced))
+            .font(.system(size: PlayerControlStyle.scaled(12), weight: .medium))
             .foregroundStyle(.white.opacity(0.86))
 
             HStack(spacing: 12) {
@@ -1368,7 +1509,6 @@ struct PlaybackView: View {
                     Button { openPanel(.rate) } label: {
                         Text("\(Double(session.playbackRate).formatted(.number.locale(LocalizationPreferences.current.displayLocale)))×")
                             .font(.system(size: PlayerControlStyle.scaled(14), weight: .semibold))
-                            .monospacedDigit()
                             .frame(width: PlayerControlStyle.scaled(48), height: PlayerControlStyle.controlSize)
                     }
                     .accessibilityLabel("播放速度 \(Double(session.playbackRate).formatted(.number.locale(LocalizationPreferences.current.displayLocale))) 倍")
@@ -1632,13 +1772,9 @@ struct PlaybackView: View {
             seekTrack
                 .prefersDefaultFocus(primaryControlsVisible, in: playerFocusScope)
                 .focusSection()
-            HStack {
-                Text(Self.timeLabel(isSeeking ? seekPosition : session.currentTime))
-                Spacer()
-                Text(Self.timeLabel(session.duration))
+            if isScanningForPlayback {
+                Color.clear.frame(height: 36).accessibilityHidden(true)
             }
-            .font(.system(size: 22, weight: .semibold, design: .monospaced))
-            .foregroundStyle(.white)
             HStack(spacing: 32) {
                 Button("简介", systemImage: "info.circle.fill") { openPanel(.synopsis) }
                     .lucentNativeGlassButton()
@@ -1732,35 +1868,37 @@ struct PlaybackView: View {
     private func televisionControlPanel(_ panel: ControlPanel) -> some View {
         GeometryReader { geometry in
             let frame = geometry.frame(in: .global)
-            let bottomDocked = panel == .synopsis || panel == .playlist
             let anchor = televisionPanelAnchors[panel] ?? televisionPanelAnchors[.settings]
             let margin: CGFloat = 80
             let availableWidth = max(0, frame.width - 2 * margin)
-            let width = bottomDocked ? availableWidth : min(490, availableWidth)
+            let width = min(490, availableWidth)
             let center = anchor.map { $0.midX - frame.minX } ?? (frame.width - margin - width / 2)
             let left = min(max(margin, center - width / 2), max(margin, frame.width - margin - width))
-            let bottom = bottomDocked
-                ? max(0, frame.height - 40)
-                : max(0, min(frame.height - 160, (anchor?.minY ?? frame.maxY - 260) - frame.minY - 16))
+            let bottom = max(0, min(frame.height - 160, (anchor?.minY ?? frame.maxY - 260) - frame.minY - 16))
             let headerHeight: CGFloat = 52
-            let maxOptionsHeight = bottomDocked ? min(260, max(0, bottom - 110)) : max(0, bottom - 110)
+            let maxOptionsHeight = max(0, bottom - 110)
             let optionsHeight = panel == .danmaku
                 ? maxOptionsHeight
                 : min(maxOptionsHeight, televisionPanelContentHeights[panel] ?? 180)
-            TelevisionPlayerPanelHost(
-                content: televisionPanelContent(panel, headerHeight: headerHeight, optionsHeight: optionsHeight)
-                    .environmentObject(library),
-                onPresented: {
-                    guard secondaryPanel == panel else { return }
-                    focusedTelevisionPanelOption = preferredTelevisionPanelOption(panel)
-                }
-            )
+            televisionPanelHost(panel, headerHeight: headerHeight, optionsHeight: optionsHeight)
             .frame(width: width, height: headerHeight + 1 + optionsHeight)
             .lucentVideoGlass(radius: 22)
             .overlay { RoundedRectangle(cornerRadius: 22).strokeBorder(.white.opacity(0.15)).allowsHitTesting(false) }
             .position(x: left + width / 2, y: bottom - (headerHeight + 1 + optionsHeight) / 2)
             .id(panel)
         }
+    }
+
+    private func televisionPanelHost(_ panel: ControlPanel, headerHeight: CGFloat,
+                                     optionsHeight: CGFloat) -> some View {
+        TelevisionPlayerPanelHost(
+            content: televisionPanelContent(panel, headerHeight: headerHeight, optionsHeight: optionsHeight)
+                .environmentObject(library),
+            onPresented: {
+                guard secondaryPanel == panel else { return }
+                focusedTelevisionPanelOption = preferredTelevisionPanelOption(panel)
+            }
+        )
     }
 
     private func televisionPanelContent(_ panel: ControlPanel, headerHeight: CGFloat,
@@ -1919,7 +2057,11 @@ struct PlaybackView: View {
                     Text("暂无简介").foregroundStyle(.secondary)
                 }
             }
+            #if os(tvOS)
+            .font(.system(size: 22))
+            #else
             .font(.callout)
+            #endif
             .frame(maxWidth: .infinity, alignment: .leading)
             #if os(tvOS)
             .lucentReadableFocus()
@@ -2043,7 +2185,7 @@ struct PlaybackView: View {
         VStack(alignment: .leading, spacing: 22) {
             VStack(alignment: .leading, spacing: 5) {
                 Text("\(Double(session.playbackRate).formatted(.number.locale(LocalizationPreferences.current.displayLocale)))×")
-                    .font(.system(size: PlayerControlStyle.scaled(38), weight: .medium, design: .rounded)).monospacedDigit()
+                    .font(.system(size: PlayerControlStyle.scaled(38), weight: .medium))
                 Text(LocalizedStringKey(session.playbackRate == 1 ? "标准速度" : "选择适合你的观看节奏"))
                     .font(.system(size: PlayerControlStyle.scaled(13))).foregroundStyle(PlayerControlStyle.secondary)
             }
@@ -2057,7 +2199,6 @@ struct PlaybackView: View {
                     } label: {
                         Text("\(rate.formatted(.number.locale(LocalizationPreferences.current.displayLocale)))×")
                             .font(.system(size: PlayerControlStyle.scaled(17), weight: selected ? .semibold : .medium))
-                            .monospacedDigit()
                             .frame(maxWidth: .infinity, minHeight: 54)
                             #if !os(tvOS)
                             .foregroundStyle(selected ? .black : .white)
@@ -2217,7 +2358,7 @@ struct PlaybackView: View {
 
     private var seekPreviewWidth: CGFloat {
         #if os(tvOS)
-        300
+        330
         #else
         160
         #endif
@@ -2241,33 +2382,43 @@ struct PlaybackView: View {
                         Image(systemName: "photo").font(.title3).foregroundStyle(.white.opacity(0.6))
                     }
                 }.frame(width: seekPreviewWidth, height: seekPreviewWidth * 9 / 16)
+                #if !os(tvOS)
                 .overlay(alignment: .bottomTrailing) {
                     if session.seekPreview != nil, let time = session.seekPreviewTime {
-                        Text("≈ " + Self.timeLabel(time)).font(.system(size: PlayerControlStyle.scaled(10), design: .monospaced))
+                        Text("≈ " + Self.timeLabel(time)).font(.system(size: PlayerControlStyle.scaled(10)))
                             .padding(4).background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 4)).padding(4)
                     }
                 }
+                #endif
                 .clipShape(RoundedRectangle(cornerRadius: 10))
             }
-            HStack(spacing: 10) {
-                #if os(tvOS)
-                if televisionScanRate != 0 {
-                    Label(abs(televisionScanRate).formatted(),
-                          systemImage: televisionScanRate > 0 ? "forward.fill" : "backward.fill")
-                }
-                #endif
-                Text(Self.timeLabel(target))
-            }
-            #if os(tvOS)
-            .font(.system(size: 30, weight: .semibold, design: .monospaced))
-            #else
-            .font(.system(size: PlayerControlStyle.scaled(13), weight: .semibold, design: .monospaced))
+            #if !os(tvOS)
+            seekTimeBadge(at: target)
             #endif
+        }.frame(width: seekPreviewWidth).accessibilityHidden(true)
+    }
+
+    #if os(tvOS)
+    private var televisionScanBadge: some View {
+        Label(abs(televisionScanRate).formatted(),
+              systemImage: televisionScanRate > 0 ? "forward.fill" : "backward.fill")
+            .font(.system(size: 30, weight: .semibold))
+            .foregroundStyle(.white)
             .fixedSize()
             .padding(.horizontal, 12).padding(.vertical, 5)
             .lucentVideoGlass()
-        }.frame(width: seekPreviewWidth).accessibilityHidden(true)
+            .accessibilityHidden(true)
     }
+    #else
+    private func seekTimeBadge(at target: Double) -> some View {
+        Text(Self.timeLabel(target))
+            .font(.system(size: PlayerControlStyle.scaled(13), weight: .semibold))
+            .fixedSize()
+            .padding(.horizontal, 12).padding(.vertical, 5)
+            .lucentVideoGlass()
+            .accessibilityHidden(true)
+    }
+    #endif
 
     private var seekTrack: some View {
         GeometryReader { geometry in
@@ -2364,6 +2515,7 @@ struct PlaybackView: View {
                     isSeeking = false
                 })
             #else
+            let previewX = min(max(0, width * fraction - seekPreviewWidth / 2), max(0, width - seekPreviewWidth))
             Button(action: televisionSelectSeekTrack) { track }
                 .buttonStyle(TelevisionSeekButtonStyle())
                 .focused($televisionPlaybackFocus, equals: .seek)
@@ -2383,8 +2535,16 @@ struct PlaybackView: View {
                         seekPreviewCard(at: seekPosition)
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(width: seekPreviewWidth, height: 0, alignment: .bottom)
-                            .offset(x: min(max(0, width * fraction - seekPreviewWidth / 2), max(0, width - seekPreviewWidth)),
-                                    y: -14)
+                            .offset(x: previewX, y: -14)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .overlay(alignment: .bottomLeading) {
+                    if isScanningForPlayback {
+                        televisionScanBadge
+                            .frame(width: seekPreviewWidth)
+                            .frame(height: 0, alignment: .top)
+                            .offset(x: previewX, y: 4)
                             .allowsHitTesting(false)
                     }
                 }
@@ -2580,7 +2740,7 @@ struct PlaybackView: View {
                 .accessibilityLabel("字幕提前半秒")
                 VStack(spacing: 3) {
                     Text("\(session.subtitleDelay.formatted(.number.precision(.fractionLength(1)))) 秒")
-                        .font(.system(size: PlayerControlStyle.scaled(18), weight: .medium, design: .rounded)).monospacedDigit()
+                        .font(.system(size: PlayerControlStyle.scaled(18), weight: .medium))
                     Text(LocalizedStringKey(session.subtitleDelay == 0 ? "与画面同步" : session.subtitleDelay > 0 ? "延后显示" : "提前显示"))
                         .font(.system(size: PlayerControlStyle.scaled(11))).foregroundStyle(PlayerControlStyle.secondary)
                 }

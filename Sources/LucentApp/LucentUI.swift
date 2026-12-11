@@ -589,17 +589,21 @@ struct LucentFormField<Content: View>: View {
     }
 }
 
+func lucentFieldPrompt(_ name: String, required: Bool) -> Text {
+    Text(verbatim: String.lucentFormat(required ? "%@(必填)" : "%@(选填)", name.lucentLocalized))
+        .foregroundStyle(.secondary)
+}
+
 struct LucentPasswordInput: View {
     @Binding var text: String
     @Binding var visible: Bool
-    let placeholder: String
     var body: some View {
         HStack(spacing: 8) {
             Group {
                 if visible {
-                    TextField("密码", text: $text, prompt: Text(LocalizedStringKey(placeholder)))
+                    TextField("密码", text: $text, prompt: lucentFieldPrompt("密码", required: false))
                 } else {
-                    SecureField("密码", text: $text, prompt: Text(LocalizedStringKey(placeholder)))
+                    SecureField("密码", text: $text, prompt: lucentFieldPrompt("密码", required: false))
                 }
             }
             .labelsHidden()
@@ -955,6 +959,7 @@ private struct LucentCollectionChrome<Trailing: View>: ViewModifier {
         #elseif os(tvOS)
         if televisionMorePage {
             content
+                .tvPinnedPageAction { trailing }
                 .ignoresSafeArea(edges: .top)
                 .background { TVAmbientBackground() }
                 .toolbar(.hidden, for: .navigationBar)
@@ -1218,7 +1223,7 @@ struct EmptyAggregateHome: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
             VStack(spacing: 12) {
-                Button("配置媒体库", action: configure).buttonStyle(.borderedProminent)
+                Button("添加片源", action: configure).buttonStyle(.borderedProminent)
                 Button("连接影视服务器", action: addServer).buttonStyle(.bordered)
             }
         }

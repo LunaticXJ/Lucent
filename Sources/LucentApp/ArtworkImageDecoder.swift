@@ -1,6 +1,6 @@
 import Foundation
 import ImageIO
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import CoreImage
 #endif
 
@@ -69,7 +69,7 @@ enum ArtworkImageDecoder {
         if generation == epoch { cache.setObject(image, forKey: cacheKey, cost: decoded.bytesPerRow * decoded.height) }
         return image
     }
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     private static let blurContext = CIContext(options: [.cacheIntermediates: false])
     private static let softened = NSMapTable<LucentPlatformImage, LucentPlatformImage>(keyOptions: [.weakMemory, .objectPointerPersonality], valueOptions: .strongMemory)
     /// Prepare the decorative blur once at thumbnail resolution, outside the render loop.
@@ -79,9 +79,16 @@ enum ArtworkImageDecoder {
         let context = blurContext
         let epoch = generation
         let result = await Task.detached(priority: .utility) {
-            let scale = min(1, 192 / CGFloat(max(original.width, original.height)))
+            #if os(tvOS)
+            let thumbnailLimit: CGFloat = 320
+            let blurFraction: CGFloat = 42 / 1920
+            #else
+            let thumbnailLimit: CGFloat = 192
+            let blurFraction: CGFloat = 0.068
+            #endif
+            let scale = min(1, thumbnailLimit / CGFloat(max(original.width, original.height)))
             let input = CIImage(cgImage: original).transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-            let blurred = input.clampedToExtent().applyingGaussianBlur(sigma: input.extent.width * 0.068)
+            let blurred = input.clampedToExtent().applyingGaussianBlur(sigma: input.extent.width * blurFraction)
                 .cropped(to: input.extent)
             return context.createCGImage(blurred, from: input.extent)
         }.value
@@ -96,7 +103,7 @@ enum ArtworkImageDecoder {
         generation &+= 1
         cache.removeAllObjects()
         decoding.removeAll()
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         softened.removeAllObjects()
         blurContext.clearCaches()
         #endif

@@ -258,9 +258,7 @@ struct LocalCatalogCollectionView: View {
         GeometryReader { geometry in
             ScrollView {
                 #if os(tvOS)
-                TVSecondaryPageHeader(title: LocalizedStringKey(collection.title)) {
-                    if selectedCollection == nil && selectedItemID == nil { filterMenu }
-                }
+                TVSecondaryPageHeader(title: LocalizedStringKey(collection.title)) { EmptyView() }
                 #endif
                 #if os(macOS)
                 let overviewColumns = MacLibraryGrid.columns(landscape: true)
@@ -454,6 +452,9 @@ struct LucentFavoritesView: View {
     }
     var body: some View {
         ScrollView {
+            #if os(tvOS)
+            TVSecondaryPageHeader(title: "收藏") { EmptyView() }
+            #endif
             LazyVStack(alignment: .leading, spacing: 28) {
                 if groups.isEmpty {
                     ContentUnavailableView("暂无收藏", systemImage: "heart",
@@ -493,10 +494,13 @@ struct LucentFavoritesView: View {
             }.padding(.horizontal, LucentUI.pageInset).padding(.top, 18).padding(.bottom, 32)
         }
         .background(LucentUI.page)
-        .lucentCollectionChrome(title: "收藏") { EmptyView() }
+        .lucentCollectionChrome(title: "收藏", televisionMorePage: true) { EmptyView() }
         .navigationDestination(item: $selectedGroupID) { id in
             if let group = groups.first(where: { $0.id == id }) {
                 ScrollView {
+                    #if os(tvOS)
+                    TVSecondaryPageHeader(title: LocalizedStringKey(group.title)) { EmptyView() }
+                    #endif
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top),
                                              count: LucentUI.libraryColumnCount), spacing: 20) {
                         ForEach(group.items) { item in favoriteButton(item, in: group) }
@@ -505,7 +509,7 @@ struct LucentFavoritesView: View {
                 }
                 .scrollIndicators(.hidden)
                 .background(LucentUI.page)
-                .lucentCollectionChrome(title: group.title) { EmptyView() }
+                .lucentCollectionChrome(title: group.title, televisionMorePage: true) { EmptyView() }
                 .lucentSecondaryPage()
             } else {
                 ContentUnavailableView("暂无收藏", systemImage: "heart")

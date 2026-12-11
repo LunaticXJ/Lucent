@@ -75,7 +75,7 @@ struct NativeServerBrowser: View {
     var body: some View {
         ScrollView {
             #if os(tvOS)
-            TVSecondaryPageHeader(title: LocalizedStringKey(title)) { refreshButton }
+            TVSecondaryPageHeader(title: LocalizedStringKey(title)) { EmptyView() }
             #endif
             LazyVGrid(columns: [GridItem(.adaptive(minimum: NativeLayout.gridMinimum, maximum: NativeLayout.gridMaximum), spacing: browserGridSpacing)], alignment: .leading, spacing: browserGridSpacing) {
                 ForEach(entries) { entry in

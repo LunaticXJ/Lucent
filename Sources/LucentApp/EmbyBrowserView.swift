@@ -277,9 +277,7 @@ private struct EmbyBrowserPageView: View {
             #endif
             ScrollView {
                 #if os(tvOS)
-                TVSecondaryPageHeader(title: LocalizedStringKey(title)) {
-                    if isCatalogPage && selectedDirectory == nil && selectedItemID == nil { sortMenu }
-                }
+                TVSecondaryPageHeader(title: LocalizedStringKey(title)) { EmptyView() }
                 if isCatalogPage && facet == nil {
                     catalogPicker
                         .padding(.horizontal, LucentUI.pageInset)

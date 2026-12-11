@@ -21,9 +21,23 @@ extension EnvironmentValues {
     @Entry var tvHomeArtworkSeed: TVHomeArtworkSeed?
 }
 
+// Only the moving mask and the home actions observe scroll position.
+@MainActor @Observable
+final class TVHomeScrollPosition {
+    var offset: CGFloat = 0
+}
+
 private extension EnvironmentValues {
     @Entry var focusTelevisionHomeTab: () -> Void = {}
-    @Entry var televisionTopActionsOffsetChanged: (CGFloat) -> Void = { _ in }
+    @Entry var televisionHomeScrollPosition: TVHomeScrollPosition?
+}
+
+private struct TelevisionHomeActionsOffset: ViewModifier {
+    let position: TVHomeScrollPosition
+
+    func body(content: Content) -> some View {
+        content.offset(y: -position.offset)
+    }
 }
 #endif
 
@@ -86,8 +100,7 @@ struct NativeAppShell<Home: View, Sources: View, Search: View, Settings: View>: 
     @AppStorage("lucent.home.selectedCatalog") private var selectedCatalog = "auto"
     @State private var showFavorites = false
     @AppStorage("lucent.library.displayName") private var libraryDisplayName = ""
-    @State private var actionFocusFrame = CGRect.zero
-    @State private var televisionTopActionsOffset: CGFloat = 0
+    @State private var televisionHomeScrollPosition = TVHomeScrollPosition()
     @State private var tabFocus = TelevisionTabFocus()
 
     #endif
@@ -133,17 +146,17 @@ struct NativeAppShell<Home: View, Sources: View, Search: View, Settings: View>: 
             NavigationStack {
                 home()
                     .environment(\.focusTelevisionHomeTab, returnFocusFromHero)
-                    .environment(\.televisionTopActionsOffsetChanged) { televisionTopActionsOffset = $0 }
+                    .environment(\.televisionHomeScrollPosition, televisionHomeScrollPosition)
                     .overlay(alignment: .topLeading) {
                         GeometryReader { geometry in
                             televisionActions
                                     .frame(width: geometry.size.width * 0.30,
                                            height: max(geometry.safeAreaInsets.top, 100),
                                            alignment: .leading)
-                                    .offset(y: -televisionTopActionsOffset)
+                                    .modifier(TelevisionHomeActionsOffset(position: televisionHomeScrollPosition))
                                     .focusSection()
                                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
-                                        actionFocusFrame = $0
+                                        tabFocus.actionsFrame = $0
                                     }
                                     .frame(maxHeight: .infinity, alignment: .topLeading)
                                     .ignoresSafeArea(edges: .top)
@@ -171,7 +184,6 @@ struct NativeAppShell<Home: View, Sources: View, Search: View, Settings: View>: 
             NavigationStack {
                 LucentFavoritesView()
                     .onExitCommand { showFavorites = false }
-                    .modifier(TVSecondaryPageChrome(title: "收藏", matchesSourceTab: true))
             }
             .background { TVAmbientBackground() }
         }
@@ -180,6 +192,7 @@ struct NativeAppShell<Home: View, Sources: View, Search: View, Settings: View>: 
 
     #if os(tvOS)
     private final class TelevisionTabFocus {
+        var actionsFrame = CGRect.zero
         weak var homeItem: (any UIFocusItem)?
         weak var catalogButton: UIButton?
         weak var favoritesButton: TVHomeFavoritesButton.FocusButton?
@@ -193,11 +206,11 @@ struct NativeAppShell<Home: View, Sources: View, Search: View, Settings: View>: 
             if current is UITabBar { return true }
             ancestor = current.superview
         }
-        guard !actionFocusFrame.isEmpty else { return false }
+        guard !tabFocus.actionsFrame.isEmpty else { return false }
         let frame = view.convert(view.bounds, to: window)
-        return frame.midX >= actionFocusFrame.maxX
-            && frame.midY >= actionFocusFrame.minY
-            && frame.midY <= actionFocusFrame.maxY
+        return frame.midX >= tabFocus.actionsFrame.maxX
+            && frame.midY >= tabFocus.actionsFrame.minY
+            && frame.midY <= tabFocus.actionsFrame.maxY
     }
 
     private func updateHomeNavigationFocus(_ notification: Notification) {
@@ -221,7 +234,7 @@ struct NativeAppShell<Home: View, Sources: View, Search: View, Settings: View>: 
     }
 
     private func isHomeHero(_ item: (any UIFocusItem)?) -> Bool {
-        guard let item, let window = homeWindow, !actionFocusFrame.isEmpty else { return false }
+        guard let item, let window = homeWindow, !tabFocus.actionsFrame.isEmpty else { return false }
         let frame: CGRect
         if let view = item as? UIView {
             frame = view.convert(view.bounds, to: window)
@@ -233,7 +246,7 @@ struct NativeAppShell<Home: View, Sources: View, Search: View, Settings: View>: 
         return frame.height > window.bounds.height * 0.45
             && frame.midX > window.bounds.width * 0.30
             && frame.midX < window.bounds.width * 0.45
-            && frame.midY > actionFocusFrame.maxY
+            && frame.midY > tabFocus.actionsFrame.maxY
     }
 
     private var homeWindow: UIWindow? {
@@ -479,15 +492,21 @@ struct TVPinnedDetailArtwork<Artwork: View>: View {
     let image: LucentPlatformImage?
     let scrollOffset: CGFloat
     let foregroundFadeHeight: CGFloat
+    var homeScrollPosition: TVHomeScrollPosition? = nil
     @ViewBuilder let artwork: () -> Artwork
+    @State private var softenedArtwork: (source: LucentPlatformImage, image: LucentPlatformImage)?
 
     var body: some View {
         GeometryReader { geometry in
             ZStack(alignment: .top) {
                 LucentUI.page
                 if let image {
-                    framedArtwork(image, size: geometry.size)
-                        .blur(radius: 42, opaque: true)
+                    if let softenedArtwork, softenedArtwork.source === image {
+                        framedArtwork(softenedArtwork.image, size: geometry.size)
+                    } else {
+                        framedArtwork(image, size: geometry.size)
+                            .blur(radius: 42, opaque: true)
+                    }
                 }
 
                 let hasLandscapeArtwork = image.map { $0.size.width > $0.size.height } ?? false
@@ -496,7 +515,7 @@ struct TVPinnedDetailArtwork<Artwork: View>: View {
                     framedArtwork(image, size: geometry.size)
                         .mask {
                             TVDetailArtworkFade(scrollOffset: scrollOffset, artworkHeight: foregroundFadeHeight,
-                                                maskHeight: geometry.size.height)
+                                                maskHeight: geometry.size.height, homeScrollPosition: homeScrollPosition)
                         }
                 }
             }
@@ -514,6 +533,11 @@ struct TVPinnedDetailArtwork<Artwork: View>: View {
         .ignoresSafeArea()
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+        .task(id: homeScrollPosition == nil ? nil : image.map(ObjectIdentifier.init)) {
+            guard homeScrollPosition != nil, let image,
+                  let softened = await ArtworkImageDecoder.softenedImage(image), !Task.isCancelled else { return }
+            softenedArtwork = (image, softened)
+        }
     }
 
     private func framedArtwork(_ image: LucentPlatformImage, size: CGSize) -> some View {
@@ -529,16 +553,19 @@ struct TVDetailArtworkFade: View {
     let scrollOffset: CGFloat
     let artworkHeight: CGFloat
     var maskHeight: CGFloat? = nil
+    var homeScrollPosition: TVHomeScrollPosition? = nil
+
+    // A smoothstep ramp has zero slope where the layers meet.
+    private static let stops: [Gradient.Stop] = (0...16).map { step in
+        let t = Double(step) / 16
+        return .init(color: .black.opacity(1 - t * t * (3 - 2 * t)), location: t)
+    }
 
     var body: some View {
         let height = max(1, maskHeight ?? artworkHeight)
-        let shift = min(artworkHeight * 1.15, scrollOffset / 0.8)
-        // A smoothstep ramp has zero slope where the layers meet.
-        let stops: [Gradient.Stop] = (0...16).map { step in
-            let t = Double(step) / 16
-            return .init(color: .black.opacity(1 - t * t * (3 - 2 * t)), location: t)
-        }
-        return LinearGradient(stops: stops,
+        let offset = homeScrollPosition?.offset ?? scrollOffset
+        let shift = min(artworkHeight * 1.15, offset / 0.8)
+        return LinearGradient(stops: Self.stops,
                               startPoint: UnitPoint(x: 0.5, y: (artworkHeight * 0.64 - shift) / height),
                               endPoint: UnitPoint(x: 0.5, y: (artworkHeight * 1.06 - shift) / height))
     }
@@ -627,6 +654,19 @@ struct TVDetailHero<Title: View, Actions: View>: View {
     }
 }
 
+struct TVDetailActionIcon: View {
+    let symbol: String
+
+    var body: some View {
+        ZStack {
+            // Match the episode header's text buttons without enlarging the icon.
+            Text(" ").font(LucentUI.detailSectionTitleFont).hidden().accessibilityHidden(true)
+            Image(systemName: symbol).font(.caption)
+        }
+        .frame(maxWidth: .infinity)
+    }
+}
+
 struct TVDetailActionSkeleton: View {
     var body: some View {
         HStack(spacing: 28) {
@@ -698,9 +738,10 @@ struct TVSettingsLayout<Content: View>: View {
                         .scaledToFit()
                         .frame(width: 200, height: 200)
                 } else if title == "设置" {
-                    Image("AppIconPreview")
+                    Image(TVAppIconSelection.shared.current.previewName)
                         .resizable().scaledToFit().frame(width: 420, height: 420)
                         .clipShape(RoundedRectangle(cornerRadius: 80))
+                        .onAppear { TVAppIconSelection.shared.refresh() }
                 } else {
                     Image(systemName: symbol)
                         .font(.system(size: 170, weight: .ultraLight))
@@ -842,7 +883,6 @@ enum TVMorePageLayout {
 struct TVSecondaryPageHeader<Trailing: View>: View {
     let title: LocalizedStringKey
     var showsTitle = true
-    var actionSize: ControlSize = .regular
     var horizontalInset: CGFloat = NativeLayout.pageInset
     var matchesSourceTab = true
     @ViewBuilder let trailing: () -> Trailing
@@ -852,21 +892,29 @@ struct TVSecondaryPageHeader<Trailing: View>: View {
             if showsTitle {
                 Text(title)
                     .font(.title2.bold())
-                    // 标题恒定贴底：不随右侧按钮（···菜单/操作按钮）的高度抬升，
-                    // 保证有尾部按钮的页面与无按钮页面的标题基线一致。
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    .frame(maxWidth: .infinity)
+                    .allowsHitTesting(false)
                     .accessibilityAddTraits(.isHeader)
             } else {
-                Color.clear.frame(height: 0).accessibilityHidden(true)
+                Color.clear.frame(height: 0).accessibilityHidden(true).allowsHitTesting(false)
             }
             trailing()
         }
-        .frame(minHeight: actionSize == .regular ? LucentUI.controlSize : nil)
+        .frame(height: LucentUI.controlSize)
         .padding(.horizontal, horizontalInset)
         .padding(.top, matchesSourceTab ? 0 : NativeLayout.pageInset)
         .frame(height: matchesSourceTab ? NativeLayout.sourceHeaderBottom : nil, alignment: .bottom)
         .padding(.bottom, matchesSourceTab ? NativeLayout.sourceActionSpacing : 0)
         .focusSection()
+    }
+}
+
+extension View {
+    func tvPinnedPageAction<Action: View>(horizontalInset: CGFloat = NativeLayout.pageInset,
+                                         @ViewBuilder action: @escaping () -> Action) -> some View {
+        overlay(alignment: .topTrailing) {
+            TVSecondaryPageHeader(title: "", showsTitle: false, horizontalInset: horizontalInset, trailing: action)
+        }
     }
 }
 
@@ -883,7 +931,7 @@ struct TVSecondaryPageChrome: ViewModifier {
     func body(content: Content) -> some View {
         content
             .safeAreaInset(edge: .top, spacing: 0) {
-                TVSecondaryPageHeader(title: title, showsTitle: showsTitle, actionSize: actionSize,
+                TVSecondaryPageHeader(title: title, showsTitle: showsTitle,
                                       horizontalInset: horizontalInset, matchesSourceTab: matchesSourceTab) {
                     if let actionTitle {
                         Button(action: action) {
@@ -1430,7 +1478,7 @@ struct NativeHomeView: View {
     #endif
     #if os(tvOS)
     @Environment(\.focusTelevisionHomeTab) private var focusTelevisionHomeTab
-    @Environment(\.televisionTopActionsOffsetChanged) private var televisionTopActionsOffsetChanged
+    @Environment(\.televisionHomeScrollPosition) private var televisionHomeScrollPosition
     @FocusState private var heroFocused: Bool
     @State private var topNavigationInset: CGFloat = 0
     @State private var loadedLocalProfile: String?
@@ -1442,7 +1490,6 @@ struct NativeHomeView: View {
         return !model.isDisplaying(catalog: catalog, library: library) || model.loading
     }
 
-    @State private var homeScrollOffset: CGFloat = 0
     @State private var heroArtworkContext: String?
     @State private var detailArtworkSeed: (id: UUID, value: TVHomeArtworkSeed)?
     @State private var pinnedHomeArtwork: (id: String, image: LucentPlatformImage)?
@@ -1549,10 +1596,11 @@ struct NativeHomeView: View {
         #if os(tvOS)
         .background { televisionHomeBackground }
         .onScrollGeometryChange(for: CGFloat.self) { geometry in
-            max(0, geometry.contentOffset.y + geometry.contentInsets.top)
+            let offset = max(0, geometry.contentOffset.y + geometry.contentInsets.top)
+            // Past the first viewport both the hero mask and top actions are offscreen.
+            return min(offset, geometry.containerSize.height).rounded()
         } action: { _, offset in
-            homeScrollOffset = offset
-            televisionTopActionsOffsetChanged(offset)
+            televisionHomeScrollPosition?.offset = offset
         }
         .contentMargins(.horizontal, 0, for: .scrollContent)
         .scrollClipDisabled()
@@ -1772,7 +1820,7 @@ struct NativeHomeView: View {
             if let error = model.error { LucentStateView(title: "读取失败", symbol: "wifi.exclamationmark", message: error, actionTitle: "重试") { refresh() } }
             if !showsHomeLoading && model.error == nil && shelves.isEmpty {
                 LucentStateView(title: catalog.id == "library" ? "空空如也" : "暂无影片", symbol: "film",
-                    actionTitle: catalog.id == "library" ? "配置聚合媒体库" : "添加片源") {
+                    actionTitle: "添加片源") {
                     if catalog.id == "library" { UserDefaults.standard.set(0, forKey: "lucent.sources.selectedKind") }
                     showSources()
                 }.frame(maxWidth: .infinity, minHeight: 400)
@@ -2142,7 +2190,8 @@ struct NativeHomeView: View {
                 let entry = heroes[currentHeroIndex]
                 let height = geometry.size.height * 0.89 + topNavigationInset * 0.11
                 TVPinnedDetailArtwork(image: pinnedHomeArtwork?.id == entry.id ? pinnedHomeArtwork?.image : nil,
-                                      scrollOffset: homeScrollOffset, foregroundFadeHeight: height) {
+                                      scrollOffset: 0, foregroundFadeHeight: height,
+                                      homeScrollPosition: televisionHomeScrollPosition) {
                     let backdrop = entry.local?.metadata?.backdropPath.flatMap {
                         URL(string: "https://image.tmdb.org/t/p/original\($0)")
                     }
@@ -2153,7 +2202,10 @@ struct NativeHomeView: View {
                     .id(entry.id)
                     .frame(width: geometry.size.width, height: height)
                     .clipped()
-                    .mask { TVDetailArtworkFade(scrollOffset: homeScrollOffset, artworkHeight: height) }
+                    .mask {
+                        TVDetailArtworkFade(scrollOffset: 0, artworkHeight: height,
+                                            homeScrollPosition: televisionHomeScrollPosition)
+                    }
                 }
             } else {
                 LucentUI.page

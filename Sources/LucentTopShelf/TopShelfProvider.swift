@@ -3,12 +3,12 @@ import TVServices
 
 final class TopShelfProvider: TVTopShelfContentProvider {
     override func loadTopShelfContent(completionHandler: @escaping ((any TVTopShelfContent)?) -> Void) {
-        guard let directory = RecentTopShelf.directory, let snapshot = RecentTopShelf.read(from: directory) else {
+        guard let directory = RecentTopShelf.directory else {
             completionHandler(nil)
             return
         }
 
-        let items = snapshot.posters.compactMap { poster -> TVTopShelfSectionedItem? in
+        let items = (RecentTopShelf.read(from: directory)?.posters ?? []).compactMap { poster -> TVTopShelfSectionedItem? in
             let image = directory.appendingPathComponent(poster.filename)
             guard !poster.filename.hasPrefix("captioned-"), !poster.filename.hasPrefix("wide-compact-"),
                   FileManager.default.fileExists(atPath: image.path), let detailURL = poster.detailURL else { return nil }
@@ -21,11 +21,22 @@ final class TopShelfProvider: TVTopShelfContentProvider {
             return item
         }
         guard !items.isEmpty else {
-            completionHandler(nil)
+            completionHandler(emptyArtwork(in: directory))
             return
         }
         let section = TVTopShelfItemCollection(items: items)
         section.title = String(localized: "Recently Watched")
         completionHandler(TVTopShelfSectionedContent(sections: [section]))
     }
+
+    private func emptyArtwork(in directory: URL) -> TVTopShelfInsetContent? {
+        guard let image = RecentTopShelf.emptyArtwork(in: directory),
+              let homeURL = RecentTopShelf.homeURL else { return nil }
+        let item = TVTopShelfItem(identifier: image.deletingPathExtension().lastPathComponent)
+        item.setImageURL(image, for: .screenScale1x)
+        item.setImageURL(image, for: .screenScale2x)
+        item.displayAction = TVTopShelfAction(url: homeURL)
+        return TVTopShelfInsetContent(items: [item])
+    }
+
 }

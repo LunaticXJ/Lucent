@@ -368,11 +368,10 @@ struct MovieDetailView: View {
                         TVDetailActionSkeleton()
                     } else {
                         HStack(spacing: 28) {
-                            Button { library.toggleFavorite(id: item.id) } label: { Image(systemName: item.isFavorite ? "heart.fill" : "heart").frame(maxWidth: .infinity) }
-                            Button { if item.watched { library.markUnwatched(id: item.id) } else { library.markWatched(id: item.id) } } label: { Image(systemName: "flag").frame(maxWidth: .infinity) }
+                            Button { library.toggleFavorite(id: item.id) } label: { TVDetailActionIcon(symbol: item.isFavorite ? "heart.fill" : "heart") }
+                            Button { if item.watched { library.markUnwatched(id: item.id) } else { library.markWatched(id: item.id) } } label: { TVDetailActionIcon(symbol: "flag") }
                         }
                         .lucentNativeGlassButton(expands: true)
-                        .font(.caption)
                         .frame(width: 480)
                         .lucentDetailFocusRow()
                     }

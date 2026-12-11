@@ -50,14 +50,6 @@ struct ServerAddressDraft {
 
 
 struct StorageConnectionEditor: View {
-    private func connectionPrompt(_ prompt: LocalizedStringKey) -> Text? {
-        #if os(tvOS)
-        nil
-        #else
-        Text(prompt)
-        #endif
-    }
-
     enum Kind { case smb, webDAV }
     @EnvironmentObject private var library: LibraryStore
     @StateObject private var discovery = SMBDiscovery()
@@ -136,24 +128,24 @@ struct StorageConnectionEditor: View {
         #if os(macOS)
         MacConnectionSheet(title: LocalizedStringKey(title), cancel: close) {
             Section {
-                TextField("名称", text: $name, prompt: Text("必填"))
+                TextField("名称", text: $name, prompt: lucentFieldPrompt("名称", required: true))
             }
             Section("服务器地址") {
-                TextField("主机", text: $host, prompt: Text("127.0.0.1 / sample.com"))
+                TextField("主机", text: $host, prompt: lucentFieldPrompt("主机", required: true))
                 if kind == .webDAV {
-                    TextField("路径", text: $path, prompt: Text("选填（默认 /）"))
-                    TextField("端口号", text: $port, prompt: Text(https ? "443" : "80"))
+                    TextField("路径", text: $path, prompt: lucentFieldPrompt("路径", required: false))
+                    TextField("端口号", text: $port, prompt: lucentFieldPrompt("端口号", required: false))
                     Toggle("HTTPS", isOn: $https).toggleStyle(.switch)
                 } else {
-                    TextField("共享名称", text: $share, prompt: Text("必填，也可从下方选择"))
+                    TextField("共享名称", text: $share, prompt: lucentFieldPrompt("共享名称", required: true))
                 }
             }
             Section("登录信息") {
-                TextField("用户名", text: $username, prompt: Text("留空以访客身份登录"))
+                TextField("用户名", text: $username, prompt: lucentFieldPrompt("用户名", required: false))
                 LabeledContent("密码") {
-                    LucentPasswordInput(text: $password, visible: $showPassword, placeholder: "选填").privacySensitive()
+                    LucentPasswordInput(text: $password, visible: $showPassword).privacySensitive()
                 }
-                if kind == .smb { TextField("域名", text: $domain, prompt: Text("选填")) }
+                if kind == .smb { TextField("域名", text: $domain, prompt: lucentFieldPrompt("域名", required: false)) }
             }
             if kind == .smb { Section { shareDiscovery } }
             Section { Toggle("允许云端同步", isOn: $syncAllowed).toggleStyle(.switch) }
@@ -164,27 +156,27 @@ struct StorageConnectionEditor: View {
         #else
         ScrollView {
             VStack(alignment: .leading, spacing: connectionFieldSpacing) {
-                LucentFormField("名称") { TextField("名称", text: $name, prompt: connectionPrompt("必填")) }
+                LucentFormField("名称") { TextField("名称", text: $name, prompt: lucentFieldPrompt("名称", required: true)) }
                 LucentFormField("同步") { Toggle("允许云端同步",isOn:$syncAllowed) }
                 if kind == .webDAV {
                     LucentFormField("协议") { Toggle("HTTPS",isOn:$https) }
                 }
-                LucentFormField("服务器地址") { TextField("服务器地址", text: $host, prompt: connectionPrompt("必填（127.0.0.1 / sample.com）")).lucentURLInput() }
+                LucentFormField("服务器地址") { TextField("服务器地址", text: $host, prompt: lucentFieldPrompt("服务器地址", required: true)).lucentURLInput() }
                 if kind == .webDAV {
-                        LucentFormField("路径") { TextField("路径", text: $path, prompt: connectionPrompt("选填（默认 /）")) }
-                LucentFormField("端口号") { TextField("端口号", text: $port, prompt: connectionPrompt(https ? "443" : "80")).lucentTimeInput() }
+                        LucentFormField("路径") { TextField("路径", text: $path, prompt: lucentFieldPrompt("路径", required: false)) }
+                LucentFormField("端口号") { TextField("端口号", text: $port, prompt: lucentFieldPrompt("端口号", required: false)).lucentTimeInput() }
                 }
-                LucentFormField("用户名") { TextField("用户名", text: $username, prompt: connectionPrompt("选填，留空以访客身份登录")).textContentType(.username) }
+                LucentFormField("用户名") { TextField("用户名", text: $username, prompt: lucentFieldPrompt("用户名", required: false)).textContentType(.username) }
                 LucentFormField("密码") {
                     #if os(tvOS)
-                    SecureField("密码", text: $password).textContentType(.password).privacySensitive()
+                    SecureField("密码", text: $password, prompt: lucentFieldPrompt("密码", required: false)).textContentType(.password).privacySensitive()
                     #else
-                    LucentPasswordInput(text: $password, visible: $showPassword, placeholder: "选填").privacySensitive()
+                    LucentPasswordInput(text: $password, visible: $showPassword).privacySensitive()
                     #endif
                 }
                 if kind == .smb {
-                    LucentFormField("域名") { TextField("域名", text: $domain, prompt: connectionPrompt("选填")) }
-                    LucentFormField("共享名称") { TextField("共享名称", text: $share, prompt: connectionPrompt("必填，也可从下方选择")) }
+                    LucentFormField("域名") { TextField("域名", text: $domain, prompt: lucentFieldPrompt("域名", required: false)) }
+                    LucentFormField("共享名称") { TextField("共享名称", text: $share, prompt: lucentFieldPrompt("共享名称", required: true)) }
                     shareDiscovery
                 }
                 if let error { Text(error).font(.footnote).foregroundStyle(.red).frame(maxWidth:.infinity,alignment:.leading) }
@@ -314,5 +306,347 @@ struct StorageConnectionEditor: View {
                 password:secret,syncAllowed:syncAllowed)
         } else { error = "请检查服务器地址、端口和路径。"; return }
         if success { close() } else { error = library.errorMessage ?? "保存失败"; library.errorMessage = nil }
+    }
+}
+
+struct ServerProtocolControl: View {
+    @Binding var selection: Bool
+
+    var body: some View {
+        #if os(tvOS)
+        Picker("协议", selection: $selection) {
+            Text("HTTP").tag(false)
+            Text("HTTPS").tag(true)
+        }
+        .labelsHidden()
+        .pickerStyle(.segmented)
+        #else
+        Toggle("HTTPS", isOn: $selection)
+            #if os(macOS)
+            .toggleStyle(.switch)
+            #endif
+        #endif
+    }
+}
+
+struct ServerLineRoute: Identifiable, Hashable {
+    let id: UUID
+}
+
+struct ServerLineManagementView: View {
+    @EnvironmentObject private var library: LibraryStore
+    @Environment(\.dismiss) private var dismiss
+    let serverID: UUID
+
+    private struct EditorRoute: Identifiable, Hashable {
+        let id = UUID()
+        var line: ServerConnectionLine? = nil
+    }
+
+    @State private var editing: EditorRoute?
+    @State private var deleting: ServerConnectionLine?
+
+    private var configuration: (name: String, primary: String, backups: [ServerConnectionLine])? {
+        library.serverLines(for: serverID)
+    }
+
+    private var canEdit: Bool {
+        configuration != nil && library.activeProfile?.isChild != true
+    }
+
+    var body: some View {
+        page
+        #if os(macOS)
+            .sheet(item: $editing) { route in editor(line: route.line) }
+        #else
+            .navigationDestination(item: $editing) { route in
+                editor(line: route.line).lucentSecondaryPage()
+            }
+        #endif
+        .alert("删除线路？", isPresented: Binding(
+            get: { deleting != nil },
+            set: { if !$0 { deleting = nil } }
+        ), presenting: deleting) { line in
+            Button("删除", role: .destructive) {
+                guard var lines = configuration?.backups else { return }
+                lines.removeAll { $0.id == line.id }
+                library.setServerBackupLines(lines, for: serverID)
+            }
+            Button("取消", role: .cancel) {}
+        } message: { line in
+            Text(line.name)
+        }
+    }
+
+    @ViewBuilder private var page: some View {
+        #if os(tvOS)
+        ScrollView {
+            TVSecondaryPageHeader(title: "线路管理", horizontalInset: 0) { EmptyView() }
+            VStack(alignment: .leading, spacing: 24) { sections }
+                .padding(.bottom, 24)
+        }
+        .scrollClipDisabled()
+        .tvPinnedPageAction(horizontalInset: 0) {
+            addLink.buttonStyle(.bordered).buttonBorderShape(.circle).controlSize(.regular)
+        }
+        .ignoresSafeArea(edges: .top)
+        .background(TVAmbientBackground())
+        .navigationBarBackButtonHidden(true)
+        .toolbar(.hidden, for: .navigationBar)
+        .toolbar(.hidden, for: .tabBar)
+        .frame(maxWidth: LucentUI.sourceContentWidth)
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, NativeLayout.pageInset)
+        #elseif os(macOS)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) { sections }
+                .padding(MacSourceLayout.pageInset)
+        }
+        .background(LucentUI.page)
+        .navigationTitle("线路管理")
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) { Button("完成") { dismiss() } }
+            ToolbarItem(placement: .primaryAction) {
+                Button { editing = EditorRoute() } label: { addLabel }
+                    .disabled(!canEdit)
+            }
+        }
+        #else
+        List { sections }
+            .listStyle(.insetGrouped)
+            .modifier(LucentSettingsPageStyle())
+            .navigationTitle("线路管理")
+            .toolbar { ToolbarItem(placement: .primaryAction) { addLink } }
+        #endif
+    }
+
+    private var addLabel: some View {
+        Label("新增线路", systemImage: "plus").labelStyle(.iconOnly)
+    }
+
+    private var addLink: some View {
+        NavigationLink {
+            editor(line: nil).lucentSecondaryPage()
+        } label: {
+            addLabel
+        }
+        .disabled(!canEdit)
+    }
+
+    @ViewBuilder private var sections: some View {
+        if let configuration {
+            lineSection("主线路") {
+                lineLabel(name: configuration.name, address: configuration.primary, symbol: "server.rack")
+            }
+            lineSection("备用线路") {
+                if configuration.backups.isEmpty {
+                    #if os(tvOS)
+                    TVSourceEmptySection(title: "尚未添加备用线路")
+                    #elseif os(macOS)
+                    MacSourceEmptyRow("尚未添加备用线路")
+                    #else
+                    Text("尚未添加备用线路").foregroundStyle(.secondary)
+                    #endif
+                }
+                ForEach(Array(configuration.backups.enumerated()), id: \.element.id) { index, line in
+                    backupRow(line, index: index, count: configuration.backups.count)
+                    #if os(macOS)
+                    if index < configuration.backups.count - 1 { Divider() }
+                    #endif
+                }
+            }
+        } else {
+            Text("影视服务器已移除").foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private func lineSection<Rows: View>(_ title: LocalizedStringKey,
+                                                     @ViewBuilder rows: () -> Rows) -> some View {
+        #if os(tvOS)
+        VStack(alignment: .leading, spacing: 12) {
+            TVSourceSectionTitle(title: title)
+            VStack(spacing: 16, content: rows).focusSection()
+        }
+        #elseif os(macOS)
+        VStack(alignment: .leading, spacing: MacSourceLayout.sectionSpacing) {
+            Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+            VStack(spacing: 0, content: rows)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 4)
+                .frame(maxWidth: .infinity)
+                .background(LucentUI.panel, in: RoundedRectangle(cornerRadius: LucentUI.sectionRadius))
+                .overlay {
+                    RoundedRectangle(cornerRadius: LucentUI.sectionRadius)
+                        .strokeBorder(Color.primary.opacity(0.24), lineWidth: 1)
+                        .allowsHitTesting(false)
+                }
+        }
+        #else
+        Section(title, content: rows)
+        #endif
+    }
+
+    private func backupRow(_ line: ServerConnectionLine, index: Int, count: Int) -> some View {
+        Button { editing = EditorRoute(line: line) } label: {
+            lineLabel(name: line.name, address: line.address, symbol: "point.3.connected.trianglepath.dotted")
+        }
+        #if os(tvOS)
+        .buttonStyle(.borderless)
+        .buttonBorderShape(.roundedRectangle(radius: 20))
+        #else
+        .buttonStyle(.plain)
+        #endif
+        .disabled(!canEdit)
+        .contextMenu {
+            Button("编辑线路", systemImage: "pencil") { editing = EditorRoute(line: line) }
+            Button("上移", systemImage: "arrow.up") { move(line, by: -1) }.disabled(index == 0)
+            Button("下移", systemImage: "arrow.down") { move(line, by: 1) }.disabled(index == count - 1)
+            Button("删除线路", systemImage: "trash", role: .destructive) { deleting = line }
+        }
+    }
+
+    private func lineLabel(name: String, address: String, symbol: String) -> some View {
+        HStack(spacing: 12) {
+            #if os(tvOS)
+            TVSourceCardLabel.icon(symbol)
+            #else
+            Image(systemName: symbol).font(.title2).frame(width: 28).foregroundStyle(.secondary)
+            #endif
+            VStack(alignment: .leading, spacing: 4) {
+                Text(name).font(.subheadline.weight(.semibold)).lineLimit(1)
+                Text(address).font(.caption).foregroundStyle(.secondary)
+                    .lineLimit(1).truncationMode(.middle)
+            }
+        }
+        #if os(tvOS)
+        .tvFileSourceRowSurface()
+        #else
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        #endif
+    }
+
+    private func editor(line: ServerConnectionLine?) -> some View {
+        ServerLineEditor(line: line) { updated in
+            guard canEdit, var lines = configuration?.backups else { return }
+            if let index = lines.firstIndex(where: { $0.id == updated.id }) {
+                lines[index] = updated
+            } else if line == nil {
+                lines.append(updated)
+            }
+            library.setServerBackupLines(lines, for: serverID)
+        }
+    }
+
+    private func move(_ line: ServerConnectionLine, by offset: Int) {
+        guard var lines = configuration?.backups,
+              let index = lines.firstIndex(where: { $0.id == line.id }),
+              lines.indices.contains(index + offset) else { return }
+        lines.swapAt(index, index + offset)
+        library.setServerBackupLines(lines, for: serverID)
+    }
+}
+
+private struct ServerLineEditor: View {
+    let line: ServerConnectionLine?
+    @Environment(\.dismiss) private var dismiss
+    let save: (ServerConnectionLine) -> Void
+    @State private var draft: ServerAddressDraft
+
+    init(line: ServerConnectionLine?, save: @escaping (ServerConnectionLine) -> Void) {
+        self.line = line
+        self.save = save
+        _draft = State(initialValue: ServerAddressDraft(address: line?.address ?? "", name: line?.name ?? ""))
+    }
+
+    private var title: LocalizedStringKey { line == nil ? "新增线路" : "编辑线路" }
+
+    private var trimmedName: String { draft.name.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        Group {
+            #if os(macOS)
+            MacConnectionSheet(title: title, height: 400, cancel: { dismiss() }) {
+                Section {
+                    nameField
+                    ServerProtocolControl(selection: $draft.usesHTTPS)
+                    addressField
+                    pathField
+                    portField
+                }
+            } action: { saveButton }
+            #elseif os(tvOS)
+            TVSecondaryFormLayout(title: title, storageSymbol: "point.3.connected.trianglepath.dotted") {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        labeledFields
+                        saveButton
+                    }
+                    .font(.callout)
+                    .padding(.top, 12)
+                    .padding(.bottom, 30)
+                }
+                .scrollClipDisabled()
+                .padding(.horizontal, 24)
+            }
+            #else
+            ScrollView {
+                VStack(spacing: 20) { labeledFields }.padding()
+            }
+            .modifier(LucentSettingsPageStyle())
+            .navigationTitle(title)
+            .lucentNavigationTitleStyle()
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { saveButton }
+            }
+            #endif
+        }
+        .onChange(of: draft.host) { _, _ in draft.absorbPastedAddress() }
+    }
+
+    @ViewBuilder private var labeledFields: some View {
+        LucentFormField("名称") { nameField }
+        LucentFormField("协议") { ServerProtocolControl(selection: $draft.usesHTTPS) }
+        LucentFormField("服务器地址") { addressField }
+        LucentFormField("路径") { pathField }
+        LucentFormField("端口号") { portField }
+    }
+
+    private var nameField: some View {
+        TextField("名称", text: $draft.name, prompt: lucentFieldPrompt("名称", required: true))
+            .lucentTextInput()
+    }
+
+    private var addressField: some View {
+        TextField("服务器地址", text: $draft.host, prompt: lucentFieldPrompt("服务器地址", required: true))
+            .lucentURLInput()
+    }
+
+    private var pathField: some View {
+        TextField("路径", text: $draft.path, prompt: lucentFieldPrompt("路径", required: false))
+            .lucentTextInput()
+    }
+
+    private var portField: some View {
+        TextField("端口号", text: $draft.port, prompt: lucentFieldPrompt("端口号", required: false))
+            .lucentTimeInput()
+    }
+
+    @ViewBuilder private var saveButton: some View {
+        #if os(tvOS)
+        TVConnectionSubmitButton(title: "保存", action: submit)
+            .disabled(trimmedName.isEmpty || draft.address == nil)
+        #else
+        Button("保存", action: submit)
+            .disabled(trimmedName.isEmpty || draft.address == nil)
+        #endif
+    }
+
+    private func submit() {
+        guard !trimmedName.isEmpty, let address = draft.address else { return }
+        save(ServerConnectionLine(id: line?.id ?? UUID(), name: trimmedName, address: address))
+        dismiss()
     }
 }

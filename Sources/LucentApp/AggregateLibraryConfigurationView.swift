@@ -166,7 +166,7 @@ struct AggregateLibraryConfigurationView: View {
             }
         }
         .alert("修改媒体库名称", isPresented: $renamingConfigLibrary) {
-            TextField("名称", text: $configNameDraft)
+            TextField("名称", text: $configNameDraft, prompt: lucentFieldPrompt("名称", required: true))
             Button("保存") { libraryDisplayName = configNameDraft.trimmingCharacters(in: .whitespaces) }
             Button("取消", role: .cancel) { }
         }
@@ -203,7 +203,7 @@ struct AggregateLibraryConfigurationView: View {
         #endif
         .alert("重命名存储", isPresented: Binding(get: { renamingConfigStorage != nil },
                                                 set: { if !$0 { renamingConfigStorage = nil } })) {
-            TextField("名称", text: $configStorageName)
+            TextField("名称", text: $configStorageName, prompt: lucentFieldPrompt("名称", required: true))
             Button("保存") {
                 if let storage = renamingConfigStorage { library.renameLibraryStorage(storage.id, name: configStorageName) }
                 renamingConfigStorage = nil
@@ -222,7 +222,7 @@ struct AggregateLibraryConfigurationView: View {
         }
         .alert("重命名文件源", isPresented: Binding(get: { renamingConfigSource != nil },
                                                 set: { if !$0 { renamingConfigSource = nil } })) {
-            TextField("名称", text: $configSourceName)
+            TextField("名称", text: $configSourceName, prompt: lucentFieldPrompt("名称", required: true))
             Button("保存") {
                 if let source = renamingConfigSource { library.renameFileSource(id: source.id, name: configSourceName) }
                 renamingConfigSource = nil

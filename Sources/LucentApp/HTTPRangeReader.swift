@@ -1,5 +1,28 @@
 import Foundation
 
+// Synchronous adapters run on a dispatch queue, outside Swift task cancellation.
+// Bind the current URLSession task only for the lifetime of this range read.
+final class RangeCancellation: @unchecked Sendable {
+    @TaskLocal static var current: RangeCancellation?
+    private let lock = NSLock()
+    private var cancelled = false
+    private var task: URLSessionTask?
+
+    func cancel() {
+        let active = lock.withLock { cancelled = true; return task }
+        active?.cancel()
+    }
+
+    func check() throws {
+        if lock.withLock({ cancelled }) { throw CancellationError() }
+    }
+
+    func bind(_ value: URLSessionTask?) {
+        let stop = lock.withLock { task = value; return cancelled }
+        if stop { value?.cancel() }
+    }
+}
+
 enum HTTPRangeReader {
     private static let signedRedirects = SignedRedirectCache()
 
@@ -37,6 +60,7 @@ enum HTTPRangeReader {
                                          delegate: cachedDelegate) {
                 return result
             }
+            try RangeCancellation.current?.check()
             signedRedirects.remove(redirectKey)
         }
         var lastError: Error = HTTPRangeError.timeout
@@ -44,6 +68,7 @@ enum HTTPRangeReader {
         // retry asks Emby for a fresh signed redirect through the system's
         // configured network path; bypassing that path breaks some edges.
         for attempt in 0..<3 {
+            try RangeCancellation.current?.check()
             let delegate = LimitedRangeDelegate(maximumBytes: length, originalURL: url,
                                                 range: range, userAgent: userAgent)
             do {
@@ -54,6 +79,14 @@ enum HTTPRangeReader {
                 }
                 return result
             } catch {
+                try RangeCancellation.current?.check()
+                if let failure = error as? HTTPRangeError {
+                    switch failure {
+                    case .invalidRange, .unsupported: throw failure
+                    case .httpStatus(let code) where [400, 404, 410, 416].contains(code): throw failure
+                    default: break
+                    }
+                }
                 lastError = error
                 // A signed CDN edge can briefly close TLS while another edge
                 // serves the same byte range. Space out fresh Emby redirects.
@@ -66,6 +99,8 @@ enum HTTPRangeReader {
     private static func perform(request: URLRequest, offset: UInt64, length: Int,
                                 delegate: LimitedRangeDelegate) throws -> SMBScanner.RangeResult {
         let task = RangeHTTPSession.shared.task(request: request, receiver: delegate)
+        RangeCancellation.current?.bind(task)
+        defer { RangeCancellation.current?.bind(nil) }
         task.resume()
         guard delegate.semaphore.wait(timeout: .now() + 25) == .success else {
             task.cancel()
@@ -275,7 +310,7 @@ private final class LimitedRangeDelegate: NSObject, URLSessionDataDelegate, @unc
     }
 }
 
-private enum HTTPRangeError: LocalizedError {
+enum HTTPRangeError: LocalizedError {
     case invalidRange, timeout, unsupported, httpStatus(Int)
     var errorDescription: String? {
         switch self {

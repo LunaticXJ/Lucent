@@ -8,3 +8,4 @@ DerivedData/
 # Local assistant state and diagnostic output
 .workbuddy/
 *.log
+/Sources/LucentApp/Resources/ServerConfig/connection.json

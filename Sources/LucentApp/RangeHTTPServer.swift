@@ -1,6 +1,51 @@
 import Foundation
 import Network
 
+enum PlaybackBufferPolicy: String, CaseIterable, Sendable {
+    case automatic, fast, balanced, smooth, large
+    static let key = "lucent.playback.bufferPolicy"
+    static var current: Self {
+        Self(rawValue: UserDefaults.standard.string(forKey: key) ?? "") ?? .automatic
+    }
+    var title: String {
+        switch self {
+        case .automatic: "自动"
+        case .fast: "快速起播"
+        case .balanced: "均衡"
+        case .smooth: "优先流畅"
+        case .large: "大容量缓冲"
+        }
+    }
+
+    var mpvOptions: String {
+        let policy: Self = NetworkUsagePolicy.shared.route == .cellular ? .fast : self
+        let seconds: Int, mib: Int, recovery: Int
+        switch policy {
+        case .fast: (seconds, mib, recovery) = (12, 32, 1)
+        case .automatic, .balanced: (seconds, mib, recovery) = (45, 96, 2)
+        case .smooth: (seconds, mib, recovery) = (75, 128, 3)
+        case .large: (seconds, mib, recovery) = (120, 160, 4)
+        }
+        #if os(macOS)
+        let budget = mib * 2
+        #else
+        let budget = mib
+        #endif
+        return "cache=yes,cache-secs=\(seconds),demuxer-max-bytes=\(budget)MiB,demuxer-max-back-bytes=\(budget / 4)MiB,cache-pause-initial=no,cache-pause-wait=\(recovery)"
+    }
+
+    func lookahead(route: NetworkUsagePolicy.Route, throughput: Double) -> Int {
+        guard route == .wifi || route == .wired else { return 0 }
+        switch self {
+        case .fast: return 0
+        case .balanced: return 1
+        case .smooth: return 2
+        case .large: return 3
+        case .automatic: return throughput > 0 && throughput < 8 * 1_048_576 ? 2 : 1
+        }
+    }
+}
+
 /// Bridges authenticated range reads to AVPlayer's ordinary HTTP byte-range requests.
 final class RangeHTTPServer: @unchecked Sendable {
     private static let readQueue = DispatchQueue(label: "com.lucent.range-read", attributes: .concurrent)
@@ -19,6 +64,22 @@ final class RangeHTTPServer: @unchecked Sendable {
     private var cachedTotalSize: UInt64?
     private var loggedBlocks = 0
     private var running = false
+    private let policy = PlaybackBufferPolicy.current
+    private struct Request: Hashable {
+        let offset: UInt64
+        let length: Int
+    }
+    private struct Read {
+        let id = UUID()
+        let task: Task<SMBScanner.RangeResult, Error>
+        // Only speculative reads have an owner. Demand reads can be shared.
+        var owner: ObjectIdentifier?
+    }
+    private var reads: [Request: Read] = [:]
+    private var throughput: Double = 0
+    private var joinedReads = 0
+    private var preloadedReads = 0
+    private var generation: UInt64 = 0
 
     init(source: SMBSource, password: String?, path: String) {
         cacheKey = "smb|\(source.id)|\(path)"
@@ -93,14 +154,24 @@ final class RangeHTTPServer: @unchecked Sendable {
 
     func stop() {
         lock.lock()
+        guard running else { lock.unlock(); return }
         running = false
+        #if DEBUG
+        let stats = (joinedReads, preloadedReads, throughput)
+        #endif
+        let pending = reads.values
+        reads.removeAll()
         let listener = self.listener
         self.listener = nil
         let connections = self.connections
         self.connections.removeAll()
         lock.unlock()
+        pending.forEach { $0.task.cancel() }
         connections.forEach { $0.cancel() }
         listener?.cancel()
+        #if DEBUG
+        NSLog("Lucent Range: joined=%d prefetchHits=%d readMiBps=%.2f", stats.0, stats.1, stats.2 / 1_048_576)
+        #endif
         if let cacheKey { LocalMediaCache.shared.endUse(cacheKey) }
     }
 
@@ -137,6 +208,7 @@ final class RangeHTTPServer: @unchecked Sendable {
         lock.lock()
         connections.removeAll { $0 === connection }
         lock.unlock()
+        cancelPreload(for: connection)
     }
 
     private func isActive(_ connection: NWConnection) -> Bool {
@@ -185,7 +257,7 @@ final class RangeHTTPServer: @unchecked Sendable {
                 if let cached = self.lock.withLock({ self.cachedTotalSize }) {
                     size = cached
                 } else {
-                    size = try await self.readWithRetryAsync(offset: 0, length: 1).totalSize
+                    size = try await self.read(Request(offset: 0, length: 1)).totalSize
                 }
                 guard size > 0 else {
                     self.sendError(connection, status: "416 Range Not Satisfiable")
@@ -208,8 +280,10 @@ final class RangeHTTPServer: @unchecked Sendable {
                     // Do not advertise a successful response until the upstream
                     // source has actually supplied the first block. Otherwise a
                     // failed signed CDN redirect looks like endless buffering.
-                    let firstLength = Int(min(UInt64(self.blockLength), length))
-                    let first = try await self.readWithRetryAsync(offset: requested.start, length: firstLength)
+                    let epoch = self.lock.withLock { self.generation }
+                    let firstLength = Int(min(UInt64(self.blockLength) - requested.start % UInt64(self.blockLength), length))
+                    let first = try await self.read(Request(offset: requested.start, length: firstLength))
+                    guard self.isActive(connection) else { return }
                     guard !first.data.isEmpty, UInt64(first.data.count) <= length else {
                         self.sendError(connection, status: "502 Bad Gateway")
                         return
@@ -220,7 +294,7 @@ final class RangeHTTPServer: @unchecked Sendable {
                     let next = requested.start + UInt64(first.data.count)
                     connection.send(content: response, completion: .contentProcessed { error in
                         if error != nil || next > requested.end { connection.cancel() }
-                        else { self.sendBytes(connection, offset: next, end: requested.end) }
+                        else { self.sendBytes(connection, offset: next, end: requested.end, epoch: epoch) }
                     })
                 }
             } catch {
@@ -254,19 +328,97 @@ final class RangeHTTPServer: @unchecked Sendable {
         return (start, end)
     }
 
-    private func sendBytes(_ connection: NWConnection, offset: UInt64, end: UInt64) {
+    func cancelPreload() { cancelPreload(for: nil) }
+
+    private func cancelPreload(for connection: NWConnection?) {
+        let cancelled = lock.withLock {
+            if connection == nil { generation &+= 1 }
+            let stale = reads.filter { _, read in
+                guard let owner = read.owner else { return false }
+                return connection == nil || owner == connection.map(ObjectIdentifier.init)
+            }
+            for key in stale.keys { reads.removeValue(forKey: key) }
+            return stale.values
+        }
+        cancelled.forEach { $0.task.cancel() }
+    }
+
+    // Reserve the requested block before scheduling adjacent reads. A seek
+    // invalidates speculative work only, never another consumer's demand.
+    private func read(_ request: Request, ahead: [Request] = [], owner: ObjectIdentifier? = nil,
+                      epoch: UInt64 = 0) async throws -> SMBScanner.RangeResult {
+        let current: Read = try lock.withLock {
+            guard running else { throw RangeHTTPError.cancelled }
+            var demand: Read
+            if let pending = reads[request] {
+                demand = pending
+                if pending.owner != nil { preloadedReads += 1 } else { joinedReads += 1 }
+                demand.owner = nil
+            } else {
+                demand = makeRead(request, owner: nil)
+            }
+            reads[request] = demand
+            if epoch == generation, let owner, !ahead.isEmpty,
+               connections.contains(where: { ObjectIdentifier($0) == owner }) {
+                var count = reads.values.filter { $0.owner != nil }.count
+                for next in ahead where reads[next] == nil {
+                    guard count < ahead.count else { break }
+                    reads[next] = makeRead(next, owner: owner)
+                    count += 1
+                }
+            }
+            return demand
+        }
+        defer {
+            lock.withLock {
+                if reads[request]?.id == current.id { reads[request] = nil }
+            }
+        }
+        return try await current.task.value
+    }
+
+    private func makeRead(_ request: Request, owner: ObjectIdentifier?) -> Read {
+        let task = Task.detached(priority: owner == nil ? .userInitiated : .utility) { [weak self] in
+            guard let self else { throw RangeHTTPError.cancelled }
+            try Task.checkCancellation()
+            let start = ProcessInfo.processInfo.systemUptime
+            let result = try await self.readWithRetryAsync(offset: request.offset, length: request.length)
+            let elapsed = ProcessInfo.processInfo.systemUptime - start
+            if elapsed > 0.01, result.data.count >= self.blockLength {
+                let speed = Double(result.data.count) / elapsed
+                self.lock.withLock {
+                    self.throughput = self.throughput == 0 ? speed : self.throughput * 0.75 + speed * 0.25
+                }
+            }
+            return result
+        }
+        return Read(task: task, owner: owner)
+    }
+
+    private func sendBytes(_ connection: NWConnection, offset: UInt64, end: UInt64, epoch: UInt64) {
         guard offset <= end, isActive(connection) else { connection.cancel(); return }
         Task { [weak self] in
             guard let self else { return }
             do {
                 let length = Int(min(UInt64(self.blockLength), end - offset + 1))
-                let result = try await self.readWithRetryAsync(offset: offset, length: length)
+                let route = NetworkUsagePolicy.shared.route
+                let depth = self.cacheKey == nil ? 0 : self.policy.lookahead(
+                    route: route, throughput: self.lock.withLock { self.throughput })
+                var ahead: [Request] = []
+                var cursor = offset + UInt64(length)
+                while cursor <= end, ahead.count < depth {
+                    let size = Int(min(UInt64(self.blockLength), end - cursor + 1))
+                    ahead.append(Request(offset: cursor, length: size))
+                    cursor += UInt64(size)
+                }
+                let result = try await self.read(Request(offset: offset, length: length),
+                                                 ahead: ahead, owner: ObjectIdentifier(connection), epoch: epoch)
                 guard self.isActive(connection) else { return }
                 guard !result.data.isEmpty else { connection.cancel(); return }
                 self.logBlock(offset: offset, count: result.data.count, first: false)
                 connection.send(content: result.data, completion: .contentProcessed { error in
                     if error != nil { connection.cancel() }
-                    else { self.sendBytes(connection, offset: offset + UInt64(result.data.count), end: end) }
+                    else { self.sendBytes(connection, offset: offset + UInt64(result.data.count), end: end, epoch: epoch) }
                 })
             } catch {
                 guard self.isActive(connection) else { return }
@@ -298,6 +450,7 @@ final class RangeHTTPServer: @unchecked Sendable {
     private func readWithRetry(offset: UInt64, length: Int) throws -> SMBScanner.RangeResult {
         var lastError: Error = RangeHTTPError.cancelled
         for attempt in 0..<maxReadAttempts {
+            try RangeCancellation.current?.check()
             lock.lock()
             let active = running
             lock.unlock()
@@ -312,6 +465,8 @@ final class RangeHTTPServer: @unchecked Sendable {
                 return result
             }
             catch {
+                // HTTPRangeReader has already exhausted its own redirect/retry budget.
+                if error is HTTPRangeError || error is URLError || error is CancellationError { throw error }
                 lastError = error
                 if attempt + 1 < maxReadAttempts { Thread.sleep(forTimeInterval: 0.25 * Double(1 << attempt)) }
             }
@@ -323,15 +478,21 @@ final class RangeHTTPServer: @unchecked Sendable {
         guard let asyncReadRange else {
             // Synchronous protocol adapters wait on network callbacks. Never
             // occupy Swift's cooperative executor while those callbacks run.
-            return try await withCheckedThrowingContinuation { continuation in
-                Self.readQueue.async { [self] in
-                    do { continuation.resume(returning: try readWithRetry(offset: offset, length: length)) }
-                    catch { continuation.resume(throwing: error) }
+            let token = RangeCancellation()
+            return try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    Self.readQueue.async { [self] in
+                        RangeCancellation.$current.withValue(token) {
+                            do { continuation.resume(returning: try readWithRetry(offset: offset, length: length)) }
+                            catch { continuation.resume(throwing: error) }
+                        }
+                    }
                 }
-            }
+            } onCancel: { token.cancel() }
         }
         var lastError: Error = RangeHTTPError.cancelled
-        for attempt in 0..<3 {
+        for attempt in 0..<maxReadAttempts {
+            try Task.checkCancellation()
             let active = lock.withLock { running }
             guard active else { throw RangeHTTPError.cancelled }
             do {
@@ -345,7 +506,7 @@ final class RangeHTTPServer: @unchecked Sendable {
             }
             catch {
                 lastError = error
-                if attempt < 2 { try? await Task.sleep(for: .milliseconds(Int64(250 * (1 << attempt)))) }
+                if attempt + 1 < maxReadAttempts { try await Task.sleep(for: .milliseconds(Int64(250 * (1 << attempt)))) }
             }
         }
         throw lastError

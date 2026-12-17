@@ -32,6 +32,7 @@ struct DetailMediaSkeleton: View {
 
 struct SeriesArtwork: View {
     let baseAddress: String?
+    let sourceID: UUID?
     let token: String?
     let itemID: String?
     let backdrop: Bool
@@ -125,37 +126,39 @@ struct SeriesArtwork: View {
             image = nil
             guard preferredURL == nil || preferredFailed else { return }
             guard let baseAddress, let token, let itemID, let base = URL(string: baseAddress) else { return }
+            let cacheSource = sourceID?.uuidString ?? baseAddress
             let path = backdrop || fallbackToBackdrop ? "Backdrop/0" : "Primary"
             var components = URLComponents(url: base.appendingPathComponent("Items")
                 .appendingPathComponent(itemID).appendingPathComponent("Images")
                 .appendingPathComponent(path), resolvingAgainstBaseURL: false)
-            components?.queryItems = [URLQueryItem(name: "maxWidth", value: targetPixelSize != nil ? String(maximumWidth) : (backdrop ? "1400" : String(maximumWidth)))]
+            components?.queryItems = [URLQueryItem(name: "maxWidth", value: String(maximumWidth))]
             guard let url = components?.url else { return }
             var request = URLRequest(url: url)
             request.setValue(token, forHTTPHeaderField: "X-Emby-Token")
             if let data = try? await LocalMediaCache.shared.imageData(
-                key: "server|\(baseAddress)|\(itemID)|\(path)|\(maximumWidth)", fetch: {
+                key: "server|\(cacheSource)|\(itemID)|\(path)|\(maximumWidth)", fetch: {
                     let (data, response) = try await URLSession.shared.data(for: request)
                     guard (response as? HTTPURLResponse)?.statusCode == 200 else {
                         throw URLError(.badServerResponse)
                     }
                     return data
                 }),
-               let decoded = await ArtworkImageDecoder.image(data: data, key: "server|\(baseAddress)|\(itemID)|\(path)|\(maximumWidth)", maximumPixelSize: targetPixelSize == nil ? (backdrop ? 1400 : maximumWidth) : 4096, targetPixelSize: targetPixelSize) {
+               let decoded = await ArtworkImageDecoder.image(data: data, key: "server|\(cacheSource)|\(itemID)|\(path)|\(maximumWidth)", maximumPixelSize: targetPixelSize == nil ? maximumWidth : 4096, targetPixelSize: targetPixelSize) {
                 guard !Task.isCancelled else { return }
                 image = decoded
             } else if backdrop {
-                request.url = base.appendingPathComponent("Items")
-                    .appendingPathComponent(itemID).appendingPathComponent("Images/Primary")
+                components?.path = base.appendingPathComponent("Items")
+                    .appendingPathComponent(itemID).appendingPathComponent("Images/Primary").path
+                request.url = components?.url
                 if let data = try? await LocalMediaCache.shared.imageData(
-                    key: "server|\(baseAddress)|\(itemID)|Primary|\(maximumWidth)", fetch: {
+                    key: "server|\(cacheSource)|\(itemID)|Primary|\(maximumWidth)", fetch: {
                         let (data, response) = try await URLSession.shared.data(for: request)
                         guard (response as? HTTPURLResponse)?.statusCode == 200 else {
                             throw URLError(.badServerResponse)
                         }
                         return data
                     }) {
-                    let decoded = await ArtworkImageDecoder.image(data: data, key: "server|\(baseAddress)|\(itemID)|Primary|\(maximumWidth)", maximumPixelSize: targetPixelSize == nil ? maximumWidth : 4096, targetPixelSize: targetPixelSize)
+                    let decoded = await ArtworkImageDecoder.image(data: data, key: "server|\(cacheSource)|\(itemID)|Primary|\(maximumWidth)", maximumPixelSize: targetPixelSize == nil ? maximumWidth : 4096, targetPixelSize: targetPixelSize)
                     guard !Task.isCancelled else { return }; image = decoded
                 }
             }
@@ -167,14 +170,17 @@ struct DetailTitleArtwork: View {
     let url: URL?
     let title: String
     var fallbackRequest: URLRequest? = nil
+    var sourceID: UUID? = nil
     var maximumWidth: CGFloat = 310
     var maximumHeight: CGFloat = 125
     var foreground: Color = .white
     @Environment(\.colorScheme) private var colorScheme
     @State private var image: LucentPlatformImage?
     @State private var serverImage: LucentPlatformImage?
+    @Environment(\.displayScale) private var logoScale
+    private var logoWidth: Int { ArtworkSize.card(maximumWidth, scale: logoScale) }
     private var cachedLogo: LucentPlatformImage? {
-        url.flatMap { ArtworkImageDecoder.cachedImage(key: "tmdb|\($0.absoluteString)", maximumPixelSize: 1000) }
+        url.flatMap { ArtworkImageDecoder.cachedImage(key: "tmdb|\($0.absoluteString)", maximumPixelSize: logoWidth) }
     }
     var body: some View {
         Group {
@@ -192,32 +198,38 @@ struct DetailTitleArtwork: View {
             }
         }
         .shadow(color: .black.opacity(0.6), radius: 8)
-        .task(id: url) {
+        .task(id: "\(url?.absoluteString ?? "")|\(logoWidth)") {
             image = cachedLogo
             guard image == nil, let url else { return }
             var request = URLRequest(url: url)
             request.timeoutInterval = 10
-            let loaded = await Self.load(request, key: "tmdb|\(url.absoluteString)")
+            let loaded = await load(request, key: "tmdb|\(url.absoluteString)")
             guard !Task.isCancelled else { return }
             image = loaded
         }
-        .task(id: fallbackRequest?.url) {
+        .task(id: "\(fallbackRequest?.url?.absoluteString ?? "")|\(logoWidth)") {
             serverImage = nil
-            guard let request = fallbackRequest, let url = request.url else { return }
-            let key = "logo|\(url.absoluteString)"
-            if let cached = ArtworkImageDecoder.cachedImage(key: key, maximumPixelSize: 1000) { serverImage = cached; return }
-            let loaded = await Self.load(request, key: key)
+            guard var request = fallbackRequest, let url = request.url else { return }
+            if var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+               let items = components.queryItems, items.contains(where: { $0.name == "maxWidth" }) {
+                components.queryItems = items.map { $0.name == "maxWidth" ? URLQueryItem(name: "maxWidth", value: String(logoWidth)) : $0 }
+                request.url = components.url
+            }
+            let key = sourceID.map { "logo|w\(logoWidth)|\($0)|\(url.pathComponents.suffix(4).joined(separator: "/"))" }
+                ?? "logo|w\(logoWidth)|\(url.absoluteString)"
+            if let cached = ArtworkImageDecoder.cachedImage(key: key, maximumPixelSize: logoWidth) { serverImage = cached; return }
+            let loaded = await load(request, key: key)
             guard !Task.isCancelled else { return }
             serverImage = loaded
         }
     }
-    private static func load(_ request: URLRequest, key: String) async -> LucentPlatformImage? {
+    private func load(_ request: URLRequest, key: String) async -> LucentPlatformImage? {
         guard let data = try? await LocalMediaCache.shared.imageData(key: key, fetch: {
             let (data, response) = try await URLSession.shared.data(for: request)
             guard (response as? HTTPURLResponse)?.statusCode == 200, data.count < 5_000_000 else { throw URLError(.badServerResponse) }
             return data
         }), !Task.isCancelled else { return nil }
-        return await ArtworkImageDecoder.image(data: data, key: key, maximumPixelSize: 1000)
+        return await ArtworkImageDecoder.image(data: data, key: key, maximumPixelSize: logoWidth)
     }
 }
 
@@ -246,7 +258,7 @@ struct SeriesDetailView: View {
     private var featuredArtwork: TVHomeArtworkSeed? {
         homeArtworkSeed?.localizationID == contentLocalizationID ? homeArtworkSeed : nil
     }
-    @State private var posterScrollOffset: CGFloat = 0
+    @State private var posterPosition = TVArtworkScrollPosition()
     #elseif !os(macOS)
     @State private var posterLightColor = Color(red: 0.98, green: 0.95, blue: 0.96)
     private var detailBackground: Color { colorScheme == .dark ? Color(red: 0.25, green: 0.19, blue: 0.22) : posterLightColor }
@@ -254,6 +266,9 @@ struct SeriesDetailView: View {
 
     private func updatePosterColors(_ image: LucentPlatformImage) {
         #if os(tvOS) || os(macOS)
+        #if os(tvOS)
+        if let seed = featuredArtwork?.backdrop, (seed.cgImage?.width ?? 0) >= (image.cgImage?.width ?? 0) { return }
+        #endif
         backgroundArtwork = image
         #else
         posterLightColor = DetailPosterPalette.lightColor(from: image)
@@ -266,7 +281,45 @@ struct SeriesDetailView: View {
         colorScheme == .dark ? .white : .black
         #endif
     }
-    @State private var page: ServerEpisodeClient.SeriesPage?
+    // Keep episode order and parsed timestamps tied to the loaded page, not focus changes.
+    private struct EpisodeIndex: Sendable {
+        let page: ServerEpisodeClient.SeriesPage?
+        var byID: [String: Int] = [:]
+        var bySeason: [Int: [JellyfinItem]] = [:]
+        var seasons: [Int] = []
+        var remoteDates: [String: Date] = [:]
+
+        nonisolated init(_ page: ServerEpisodeClient.SeriesPage? = nil) {
+            self.page = page
+            guard let page else { return }
+            for (index, episode) in page.episodes.enumerated() {
+                if byID[episode.id] == nil { byID[episode.id] = index }
+                if let season = episode.parentIndexNumber {
+                    bySeason[season, default: []].append(episode)
+                }
+                remoteDates[episode.id] = episode.remoteStateDate
+            }
+            seasons = bySeason.keys.sorted()
+        }
+
+        func episode(_ id: String) -> JellyfinItem? {
+            guard let index = byID[id] else { return nil }
+            return page?.episodes[index]
+        }
+    }
+
+    private struct EpisodeProgress {
+        var watched: Set<String> = []
+        var positions: [String: Double] = [:]
+        var resumeID: String?
+        var firstUnwatchedID: String?
+    }
+
+    @State private var episodeIndex = EpisodeIndex()
+    @State private var progress = EpisodeProgress()
+    @AppStorage(PlaybackProgressPolicy.minimumKey) private var minimumResumePercent = 5.0
+    @AppStorage(PlaybackProgressPolicy.completionKey) private var completedPercent = 90.0
+    private var page: ServerEpisodeClient.SeriesPage? { episodeIndex.page }
     @State private var season = 1
     private var episodePage: Int? {
         seasonEpisodes.firstIndex { $0.id == activeEpisode?.id }.map { $0 / episodeRangeSize }
@@ -330,8 +383,8 @@ struct SeriesDetailView: View {
         }
     }
     private var episodes: [JellyfinItem] { page?.episodes ?? [] }
-    private var seasons: [Int] { Array(Set(episodes.compactMap(\.parentIndexNumber))).sorted() }
-    private var seasonEpisodes: [JellyfinItem] { episodes.filter { $0.parentIndexNumber == season } }
+    private var seasons: [Int] { episodeIndex.seasons }
+    private var seasonEpisodes: [JellyfinItem] { episodeIndex.bySeason[season] ?? [] }
     private var episodeRangeSize: Int {
         #if os(macOS)
         5
@@ -340,21 +393,12 @@ struct SeriesDetailView: View {
         #endif
     }
     private var activeEpisode: JellyfinItem? {
-        if let selectedEpisodeID, let selected = episodes.first(where: { $0.id == selectedEpisodeID }) {
-            return selected
-        }
-        let entryID = remoteID ?? item.id.uuidString
-        if !isSeriesEntry, let entered = episodes.first(where: { $0.id == entryID }) { return entered }
-        let unfinished = episodes.filter { !episodeWatched($0) && episodeProgressSeconds($0) > 0 }
-        if let local = unfinished.max(by: {
-            (localItem(for: $0)?.lastPlayedAt ?? .distantPast) <
-            (localItem(for: $1)?.lastPlayedAt ?? .distantPast)
-        }), localItem(for: local)?.lastPlayedAt != nil { return local }
-        if let remote = unfinished.max(by: { episodeProgressSeconds($0) < episodeProgressSeconds($1) }) {
-            return remote
-        }
-        return episodes.first { $0.id == remoteID } ??
-            episodes.first { !episodeWatched($0) } ?? episodes.first
+        if let selectedEpisodeID, let selected = episodeIndex.episode(selectedEpisodeID) { return selected }
+        if !isSeriesEntry, let entered = episodeIndex.episode(remoteID ?? item.id.uuidString) { return entered }
+        if let id = progress.resumeID { return episodeIndex.episode(id) }
+        if let remoteID, let entered = episodeIndex.episode(remoteID) { return entered }
+        if let id = progress.firstUnwatchedID { return episodeIndex.episode(id) }
+        return episodes.first
     }
     private var activeLocalItem: MediaItem? {
         guard let activeEpisode else { return nil }
@@ -392,7 +436,7 @@ struct SeriesDetailView: View {
     }
 
     private var isSeriesWatched: Bool {
-        !episodes.isEmpty && episodes.allSatisfy(episodeWatched)
+        !episodes.isEmpty && progress.firstUnwatchedID == nil
     }
 
     private func toggleSeriesWatched() {
@@ -502,13 +546,15 @@ struct SeriesDetailView: View {
             .onScrollGeometryChange(for: CGFloat.self) { geometry in
                 max(0, geometry.contentOffset.y + geometry.contentInsets.top)
             } action: { _, offset in
-                posterScrollOffset = offset
+                posterPosition.offset = offset
             }
             .background {
                 let artworkHeight = max(550, geometry.size.height * detailHeroFraction)
-                TVPinnedDetailArtwork(image: featuredArtwork?.backdrop ?? backgroundArtwork,
-                                      scrollOffset: posterScrollOffset, foregroundFadeHeight: artworkHeight) {
-                    if featuredArtwork?.backdrop == nil {
+                let seed = featuredArtwork?.backdrop
+                let requiredWidth = ArtworkSize.hero(width: geometry.size.width, height: artworkHeight, scale: posterDisplayScale)
+                TVPinnedDetailArtwork(image: backgroundArtwork ?? seed,
+                                      foregroundFadeHeight: artworkHeight, artworkPosition: posterPosition) {
+                    if (seed?.cgImage?.width ?? 0) < requiredWidth {
                         heroArtwork(width: geometry.size.width, height: artworkHeight, pull: 0)
                     }
                 }
@@ -571,6 +617,8 @@ struct SeriesDetailView: View {
             revealActiveEpisode()
         }
         .onChange(of: activeEpisode?.id) { _, _ in revealActiveEpisode() }
+        .onChange(of: minimumResumePercent) { _, _ in refreshEpisodeProgress() }
+        .onChange(of: completedPercent) { _, _ in refreshEpisodeProgress() }
         .onReceive(library.$items) { items in
             let sourceID: UUID
             switch item.location {
@@ -588,6 +636,7 @@ struct SeriesDetailView: View {
                 }
             }
             localEpisodesByID = indexed
+            refreshEpisodeProgress()
         }
         .task(id: "\(item.id)|\(item.metadata?.providerID ?? 0)|\(contentLocalizationID)") {
             #if os(tvOS)
@@ -713,7 +762,7 @@ struct SeriesDetailView: View {
         }
         .frame(width: width, height: height)
         #if os(tvOS)
-        .mask { TVDetailArtworkFade(scrollOffset: posterScrollOffset, artworkHeight: height) }
+        .mask { TVDetailArtworkFade(artworkHeight: height, artworkPosition: posterPosition) }
         #elseif os(macOS)
         .pinnedHeroArtworkWithShortFade(fadeFraction: 0.30)
         #else
@@ -725,12 +774,12 @@ struct SeriesDetailView: View {
                                                 width: CGFloat, height: CGFloat, pull: CGFloat,
                                                 fitPortraitArtwork: Bool) -> some View {
         if artworkResolved || seriesArtworkID != nil {
-            SeriesArtwork(baseAddress: server?.base, token: server?.token,
+            SeriesArtwork(baseAddress: server?.base, sourceID: server?.sourceID, token: server?.token,
                           itemID: seriesArtworkID, backdrop: preferredPoster == nil,
                           fallback: fallbackArtwork,
                           preferredURL: preferredPoster,
-                          maximumWidth: min(4096, Int((max(width, (height - pull) * 16 / 9) * posterDisplayScale).rounded(.up))), fallbackToBackdrop: true,
-                          targetPixelSize: CGSize(width: (width * posterDisplayScale).rounded(), height: ((height - pull) * posterDisplayScale).rounded()),
+                          maximumWidth: ArtworkSize.hero(width: width, height: height - pull, scale: posterDisplayScale), fallbackToBackdrop: true,
+                          targetPixelSize: ArtworkSize.backdropTarget(width: width, height: height - pull, scale: posterDisplayScale),
                           fitPortraitArtwork: fitPortraitArtwork, onImage: updatePosterColors)
         } else { DetailSkeletonBlock(cornerRadius: 0) }
     }
@@ -780,7 +829,7 @@ struct SeriesDetailView: View {
                                rating: page?.series.communityRating ?? item.metadata?.rating, ink: detailInk,
                                showSynopsis: { synopsisSheet = .init(title: "剧集简介", text: page?.series.overview ?? item.metadata?.summary ?? item.serverSummary ?? "") }) {
                 DetailTitleArtwork(url: artwork?.logoURL, title: artwork?.localizedTitle ?? seriesName,
-                                   fallbackRequest: titleLogoRequest, maximumWidth: LucentUI.detailTitleWidth,
+                                   fallbackRequest: titleLogoRequest, sourceID: server?.sourceID, maximumWidth: LucentUI.detailTitleWidth,
                                    maximumHeight: LucentUI.detailTitleHeight, foreground: detailInk)
             } actions: {
                 VStack(spacing: 8) {
@@ -812,7 +861,7 @@ struct SeriesDetailView: View {
                 if artworkResolved {
                     DetailTitleArtwork(url: artwork?.logoURL,
                                        title: artwork?.localizedTitle ?? seriesName,
-                                       fallbackRequest: titleLogoRequest, maximumWidth: LucentUI.detailTitleWidth, maximumHeight: LucentUI.detailTitleHeight, foreground: detailInk)
+                                       fallbackRequest: titleLogoRequest, sourceID: server?.sourceID, maximumWidth: LucentUI.detailTitleWidth, maximumHeight: LucentUI.detailTitleHeight, foreground: detailInk)
                 } else {
                     Color.clear.frame(height: 100)
                 }
@@ -1158,8 +1207,9 @@ struct SeriesDetailView: View {
         return VStack(alignment: .leading, spacing: titleSpacing) {
             Button { selectOrPlay(episode) } label: {
                 VStack(alignment: .leading, spacing: 7) {
-                    SeriesArtwork(baseAddress: server?.base, token: server?.token,
-                                  itemID: episode.id, backdrop: false, fallback: nil, preferredURL: episodeArtworkURL(episode))
+                    SeriesArtwork(baseAddress: server?.base, sourceID: server?.sourceID, token: server?.token,
+                                  itemID: episode.id, backdrop: false, fallback: nil, preferredURL: episodeArtworkURL(episode),
+                                  maximumWidth: episodeImageWidth)
                         .frame(width: LucentUI.detailEpisodeImageWidth, height: LucentUI.detailEpisodeImageHeight).clipShape(RoundedRectangle(cornerRadius: 14))
                         .overlay {
                             if episode.id == activeEpisode?.id {
@@ -1244,7 +1294,7 @@ struct SeriesDetailView: View {
                         VStack(alignment: .leading, spacing: 5) {
                             Group {
                                 if person.primaryImageTag != nil {
-                                    SeriesArtwork(baseAddress: server?.base, token: server?.token,
+                                    SeriesArtwork(baseAddress: server?.base, sourceID: server?.sourceID, token: server?.token,
                                                   itemID: person.id, backdrop: false, fallback: nil,
                                                   preferredURL: server == nil ? person.primaryImageTag.flatMap { URL(string: "https://image.tmdb.org/t/p/w185\($0)") } : nil)
                                 } else {
@@ -1288,16 +1338,74 @@ struct SeriesDetailView: View {
     #endif
 
     private var allEpisodesColumns: [GridItem] {
-        #if os(macOS)
+        #if os(tvOS)
+        Array(repeating: GridItem(.flexible(), spacing: 42), count: 4)
+        #elseif os(macOS)
         [GridItem(.adaptive(minimum: 200), spacing: 20)]
         #else
         Array(repeating: GridItem(.flexible(), spacing: 20), count: LucentUI.libraryColumnCount == 6 ? 4 : 2)
         #endif
     }
 
+    #if os(tvOS)
+    private var televisionEpisodeHeader: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text(seriesName).font(.title2.bold()).lineLimit(1)
+            HStack(spacing: 24) {
+                Menu {
+                    Picker("季", selection: Binding(get: { season }, set: {
+                        season = $0
+                        selectedEpisodeIDs.removeAll()
+                    })) {
+                        ForEach(seasons, id: \.self) { number in
+                            Text(MediaIdentity.seasonTitle(number)).tag(number)
+                        }
+                    }.pickerStyle(.inline)
+                } label: {
+                    Label(MediaIdentity.seasonTitle(season), systemImage: "rectangle.stack")
+                }
+                Text("\(seasonEpisodes.count) 集").font(.callout).foregroundStyle(.secondary)
+                Spacer()
+                if editingEpisodes {
+                    Text("已选择 \(selectedEpisodeIDs.count) 项").font(.callout).monospacedDigit()
+                    Button(selectedEpisodeIDs.count == seasonEpisodes.count ? "取消全选" : "全选") {
+                        if selectedEpisodeIDs.count == seasonEpisodes.count { selectedEpisodeIDs.removeAll() }
+                        else { selectedEpisodeIDs = Set(seasonEpisodes.map(\.id)) }
+                    }
+                    Menu {
+                        episodeBatchActions
+                    } label: {
+                        Label("操作", systemImage: "ellipsis.circle")
+                    }
+                    .disabled(selectedEpisodeIDs.isEmpty)
+                    Button("完成") { editingEpisodes = false; selectedEpisodeIDs.removeAll() }
+                } else {
+                    Button("多选", systemImage: "checkmark.circle") { editingEpisodes = true }
+                        .disabled(seasonEpisodes.isEmpty)
+                }
+            }
+            .labelStyle(.titleAndIcon)
+            .lucentNativeGlassButton()
+            .focusSection()
+        }
+        .padding(.top, 24)
+        .padding(.bottom, 42)
+    }
+    #endif
+
+    private var episodeGridSpacing: CGFloat {
+        #if os(tvOS)
+        48
+        #else
+        26
+        #endif
+    }
+
     private func allEpisodesPage(onBack: @escaping () -> Void) -> some View {
         ScrollView {
-            #if !os(macOS)
+            #if os(tvOS)
+            televisionEpisodeHeader
+            #elseif !os(macOS)
             HStack {
                 Menu {
                     Picker("季", selection: Binding(
@@ -1329,7 +1437,7 @@ struct SeriesDetailView: View {
             .padding(.horizontal, 20).padding(.top, 16)
             #endif
             LazyVGrid(columns: allEpisodesColumns,
-                      alignment: .center, spacing: 26) {
+                      alignment: .center, spacing: episodeGridSpacing) {
                 ForEach(seasonEpisodes, id: \.id) { episode in
                     Button {
                         if editingEpisodes {
@@ -1346,10 +1454,19 @@ struct SeriesDetailView: View {
                     .id(episode.id)
                 }
             }
+            #if os(tvOS)
+            .padding(.bottom, 56)
+            #else
             .padding(.horizontal, 20)
             .padding(.top, 18)
             .padding(.bottom, editingEpisodes ? 100 : 26)
+            #endif
         }
+        #if os(tvOS)
+        .tvPageMargins()
+        .background { TVAmbientBackground() }
+        .toolbar(.hidden, for: .navigationBar)
+        #else
         .background(LucentUI.page.ignoresSafeArea())
         #if !os(macOS)
         .navigationTitle("\(seriesName) \(MediaIdentity.seasonTitle(season))")
@@ -1366,6 +1483,7 @@ struct SeriesDetailView: View {
         .overlay(alignment: .bottom) {
             if editingEpisodes { episodeBatchBar }
         }
+        #endif
         .onDisappear { editingEpisodes = false; selectedEpisodeIDs.removeAll() }
     }
 
@@ -1380,6 +1498,13 @@ struct SeriesDetailView: View {
             Button("编辑剧集", systemImage: "ellipsis") { editingEpisodes = true }
             #endif
         }
+    }
+
+    @ViewBuilder private var episodeBatchActions: some View {
+        Button("添加到收藏夹", systemImage: "star.fill") { batchEpisodes(.favorite) }
+        Button("从收藏夹中移除", systemImage: "star") { batchEpisodes(.unfavorite) }
+        Button("标记为已观看", systemImage: "flag.fill") { batchEpisodes(.watched) }
+        Button("标记为未观看", systemImage: "flag") { batchEpisodes(.unwatched) }
     }
 
     private var episodeBatchBar: some View {
@@ -1399,11 +1524,10 @@ struct SeriesDetailView: View {
                 .modifier(LucentGlass(shape: Capsule()))
             Spacer(minLength: 0)
             Menu {
-                Button("添加到收藏夹", systemImage: "star.fill") { batchEpisodes(.favorite) }
-                Button("从收藏夹中移除", systemImage: "star") { batchEpisodes(.unfavorite) }
-                Button("标记为已观看", systemImage: "flag.fill") { batchEpisodes(.watched) }
-                Button("标记为未观看", systemImage: "flag") { batchEpisodes(.unwatched) }
+                episodeBatchActions
+                #if !os(tvOS)
                 Button("下载", systemImage: "arrow.down") { batchEpisodes(.download) }
+                #endif
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.title3.weight(.semibold))
@@ -1423,28 +1547,40 @@ struct SeriesDetailView: View {
 
     private func fullEpisodeCard(_ episode: JellyfinItem) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            SeriesArtwork(baseAddress: server?.base, token: server?.token,
-                          itemID: episode.id, backdrop: false, fallback: nil, preferredURL: episodeArtworkURL(episode))
+            SeriesArtwork(baseAddress: server?.base, sourceID: server?.sourceID, token: server?.token,
+                          itemID: episode.id, backdrop: false, fallback: nil, preferredURL: episodeArtworkURL(episode),
+                                  maximumWidth: episodeImageWidth)
                 .frame(maxWidth: .infinity)
                 .aspectRatio(16.0 / 9, contentMode: .fit)
                 .clipShape(RoundedRectangle(cornerRadius: 13))
                 .overlay(alignment: .topLeading) {
                     if editingEpisodes {
+                        #if os(tvOS)
+                        Image(systemName: selectedEpisodeIDs.contains(episode.id) ? "checkmark.circle.fill" : "circle")
+                            .font(.system(size: 32, weight: .semibold))
+                            .padding(6).background(.regularMaterial, in: Circle()).padding(12)
+                        #else
                         Image(systemName: selectedEpisodeIDs.contains(episode.id) ? "checkmark.square.fill" : "square")
                             .font(.title3.weight(.medium))
                             .foregroundStyle(selectedEpisodeIDs.contains(episode.id) ? LucentUI.selectionTint : .white)
                             .padding(10)
+                        #endif
                     }
                 }
                 .overlay(alignment: .topTrailing) {
                     if episodeWatched(episode) {
+                        #if os(tvOS)
+                        Image(systemName: "checkmark").font(.caption.bold())
+                            .padding(8).background(.regularMaterial, in: Circle()).padding(12)
+                        #else
                         Image(systemName: "checkmark").font(.caption.bold())
                             .foregroundStyle(.black).padding(5).background(.white.opacity(0.85), in: Circle())
                             .padding(8)
+                        #endif
                     }
                 }
                 .overlay(alignment: .bottomTrailing) {
-                    #if os(macOS)
+                    #if os(macOS) || os(tvOS)
                     let position = episodeProgressSeconds(episode)
                     let duration = localItem(for: episode)?.duration ?? episode.runTimeTicks.map { Double($0) / 10_000_000 }
                     if position > 0 && !episodeWatched(episode) {
@@ -1463,7 +1599,12 @@ struct SeriesDetailView: View {
                                   episode.id == activeEpisode?.id ? Color.primary : Color.primary.opacity(0.12),
                                   lineWidth: selectedEpisodeIDs.contains(episode.id) ||
                                   episode.id == activeEpisode?.id ? 2 : 0.5))
-            #if os(macOS)
+            #if os(tvOS)
+            Text("E\(String(format: "%02d", episode.indexNumber ?? 0)) · \(episode.name)")
+                .font(.system(size: 27, weight: .semibold)).lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 8).padding(.bottom, 8)
+            #elseif os(macOS)
             Text("E\(String(format: "%02d", episode.indexNumber ?? 0)) · \(episode.name)")
                 .font(.system(size: 13, weight: .semibold)).lineLimit(1)
                 .foregroundStyle(.primary)
@@ -1475,24 +1616,51 @@ struct SeriesDetailView: View {
         }
     }
 
-    private func episodeWatched(_ episode: JellyfinItem) -> Bool {
-        if let local = localItem(for: episode),
-           (local.stateUpdatedAt ?? .distantPast) >= (episode.remoteStateDate ?? .distantPast) {
-            return local.watched || PlaybackProgressPolicy.current.isCompleted(position: local.position, duration: local.duration)
+    private func refreshEpisodeProgress() {
+        let policy = PlaybackProgressPolicy(minimumPercent: minimumResumePercent, completedPercent: completedPercent)
+        var result = EpisodeProgress()
+        var latestPlay: Date?
+        var longestPosition: Double = 0
+        for episode in episodes {
+            let local = localItem(for: episode)
+            let position: Double
+            let duration: Double?
+            let played: Bool
+            if let local, (local.stateUpdatedAt ?? .distantPast) >= (episodeIndex.remoteDates[episode.id] ?? .distantPast) {
+                position = local.position
+                duration = local.duration
+                played = local.watched
+            } else {
+                position = Double(episode.userData?.playbackPositionTicks ?? 0) / 10_000_000
+                duration = episode.runTimeTicks.map { Double($0) / 10_000_000 }
+                played = episode.userData?.played == true
+            }
+            if played || policy.isCompleted(position: position, duration: duration) {
+                result.watched.insert(episode.id)
+                continue
+            }
+            if result.firstUnwatchedID == nil { result.firstUnwatchedID = episode.id }
+            let resume = policy.resumePosition(position: position, duration: duration, watched: false)
+            guard resume > 0 else { continue }
+            result.positions[episode.id] = resume
+            // Prefer the most recently played local entry, then the furthest remote progress.
+            if let date = local?.lastPlayedAt, date > (latestPlay ?? .distantPast) {
+                latestPlay = date
+                result.resumeID = episode.id
+            } else if latestPlay == nil && resume > longestPosition {
+                longestPosition = resume
+                result.resumeID = episode.id
+            }
         }
-        return episode.userData?.played == true || PlaybackProgressPolicy.current.isCompleted(
-            position: Double(episode.userData?.playbackPositionTicks ?? 0) / 10_000_000,
-            duration: episode.runTimeTicks.map { Double($0) / 10_000_000 })
+        progress = result
+    }
+
+    private func episodeWatched(_ episode: JellyfinItem) -> Bool {
+        progress.watched.contains(episode.id)
     }
 
     private func episodeProgressSeconds(_ episode: JellyfinItem) -> Double {
-        let serverPosition = Double(episode.userData?.playbackPositionTicks ?? 0) / 10_000_000
-        if let local = localItem(for: episode),
-           (local.stateUpdatedAt ?? .distantPast) >= (episode.remoteStateDate ?? .distantPast) {
-            return local.resumePosition
-        }
-        return PlaybackProgressPolicy.current.resumePosition(position: serverPosition,
-            duration: episode.runTimeTicks.map { Double($0) / 10_000_000 }, watched: episode.userData?.played == true)
+        progress.positions[episode.id] ?? 0
     }
 
     private enum EpisodeBatchAction { case favorite, unfavorite, watched, unwatched, download }
@@ -1571,8 +1739,13 @@ struct SeriesDetailView: View {
         }.sorted { ($0.identity?.episodeSortOrder ?? 0) < ($1.identity?.episodeSortOrder ?? 0) }
         localEpisodesByID = Dictionary(uniqueKeysWithValues: group.map { ($0.id.uuidString, $0) })
         if let series = (group.first(where: { $0.metadata != nil }) ?? item).localDetailItem(asSeries: true) {
-            page = .init(series: series, episodes: group.compactMap { $0.localDetailItem() })
+            episodeIndex = EpisodeIndex(.init(series: series, episodes: group.compactMap { $0.localDetailItem() }))
+            refreshEpisodeProgress()
         }
+    }
+
+    private var episodeImageWidth: Int {
+        ArtworkSize.card(LucentUI.detailEpisodeImageWidth, scale: posterDisplayScale)
     }
 
     private func episodeArtworkURL(_ episode: JellyfinItem) -> URL? {
@@ -1601,7 +1774,10 @@ struct SeriesDetailView: View {
             let loaded = try await ServerEpisodeClient.seriesPage(baseAddress: server.base,
                 userID: server.user, itemID: remoteID, token: server.token)
             try Task.checkCancellation()
-            page = loaded
+            let index = await Task.detached(priority: .userInitiated) { EpisodeIndex(loaded) }.value
+            try Task.checkCancellation()
+            episodeIndex = index
+            refreshEpisodeProgress()
             if let loaded { library.mergeServerCards([loaded.series], sourceID: server.sourceID, requestedAt: requestedAt) }
             if let currentSeason = activeEpisode?.parentIndexNumber { season = currentSeason }
             let currentIndex = seasonEpisodes.firstIndex { $0.id == activeEpisode?.id } ?? 0

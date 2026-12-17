@@ -4,12 +4,61 @@ import UniformTypeIdentifiers
 #if os(iOS)
 import UIKit
 
+struct MobileSourceChooser<Rows: View>: View {
+    @Environment(\.dismiss) private var dismiss
+    let title: LocalizedStringKey
+    var showsDone = true
+    @ViewBuilder let rows: () -> Rows
+
+    var body: some View {
+        NavigationStack {
+            Form { rows() }
+                .listSectionSpacing(.compact)
+                .background(LucentUI.page)
+                .navigationTitle(title)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    if showsDone {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("完成") { dismiss() }
+                        }
+                    }
+                }
+        }
+        .presentationDetents([.medium, .large])
+    }
+}
+
+struct MobileSourceChoice: View {
+    let title: Text
+    var brand: String? = nil
+    let icon: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 14) {
+                Group {
+                    if let brand { Image(brand).resizable().scaledToFit() }
+                    else { Image(systemName: icon).font(.system(size: 22, weight: .medium)) }
+                }.frame(width: 26, height: 26)
+                title.font(.body)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+            }.contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+}
+
 private struct ServerBrandIcon: View {
     let kind: String
 
     var body: some View {
         ZStack {
             switch kind {
+            case "library":
+                Image("LibraryIcon").renderingMode(.original)
+                    .resizable().scaledToFit().frame(width: 25, height: 25)
             case "emby":
                 Image("EmbyBrand")
                     .resizable()
@@ -73,6 +122,7 @@ struct LibraryView: View {
     @AppStorage("lucent.home.selectedCatalog") private var selectedHomeCatalog = "auto"
     #if os(iOS)
     private enum MobileTab: Hashable { case home, sources, settings, search }
+    @State private var serverVisits = UserDefaults.standard.dictionary(forKey: "lucent.serverVisits") as? [String: Date] ?? [:]
     @State private var mobileTab: MobileTab = .home
     @AppStorage("lucent.home.collapseDock") private var collapseHomeDock = true
     @State private var mobileSearchText = ""
@@ -82,11 +132,13 @@ struct LibraryView: View {
     @State private var serverSaving = false
     @AppStorage("lucent.library.displayName") private var libraryDisplayName = ""
     @State private var showLibraryConfig = false
+    @State private var renamingLibrary = false
+    @State private var libraryNameDraft = ""
     @State private var showLibraryStorageManager = false
     @State private var showFolderBrowser = false
     @State private var homeRefreshID = UUID()
     private enum SourceChooserScope: Identifiable {
-        case all, servers, library, storage
+        case all, storage
         var id: Self { self }
     }
     @State private var sourceChooserScope: SourceChooserScope?
@@ -94,11 +146,7 @@ struct LibraryView: View {
     @State private var pendingSourceRemoval: SourceRemoval?
     @State private var serverChecks: [UUID: ServerCheck] = [:]
     @State private var checkingServers: Set<UUID> = []
-    private enum SourceAddition { case folder, smb, webDAV, cloud, dlna, emby, fnos, zspace, ugreen, jellyfin, plex, importDirectories, libraryConfig }
-    @State private var showStorageManager = false
-    @State private var mobileStorageBrowsing = false
-    @State private var pendingStorageEdit: UUID?
-    @State private var addStorageAfterDismiss = false
+    private enum SourceAddition { case folder, smb, webDAV, cloud, dlna, emby, fnos, zspace, ugreen, jellyfin, plex, libraryConfig }
     private struct SourceRemoval: Identifiable {
         let id: UUID
         let name: String
@@ -457,6 +505,11 @@ struct LibraryView: View {
             }
         }
         .tint(.primary)
+        .onChange(of: mobileTab == .home ? effectiveHomeCatalog : nil, initial: true) { _, catalog in
+            guard let catalog, let key = catalog.split(separator: ":").last,
+                  let id = UUID(uuidString: String(key)) else { return }
+            updateServerVisit(id, date: Date())
+        }
         .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.movie, .video, .audiovisualContent, .item]) { result in
             switch result {
             case .success(let url): library.addFile(url)
@@ -557,12 +610,7 @@ struct LibraryView: View {
             Group {
                 let catalog = effectiveHomeCatalog
                 if catalog == "library" && isAggregateHomeEmpty {
-                    EmptyAggregateHome(configure: {
-                        mobileTab = .sources
-                        showLibraryConfig = true
-                    }, addServer: { sourceChooserScope = .servers })
-                    .navigationTitle("首页")
-                    .navigationBarTitleDisplayMode(.large)
+                    EmptyAggregateHome { mobileTab = .sources }
                 } else if catalog == "library" {
                     MobileHomeView(showSources: { showLibraryConfig = true; mobileTab = .sources }, localLibrary: true,
                                    onCollectionChange: { mobileLibraryCollectionPresented = $0 },
@@ -600,7 +648,7 @@ struct LibraryView: View {
                     Menu {
                         Picker("首页内容", selection: Binding(get: { effectiveHomeCatalog },
                                                         set: { selectedHomeCatalog = $0 })) {
-                            Label(displayLibraryName, systemImage: LucentUI.aggregateLibrarySymbol).tag("library")
+                            Label(displayLibraryName, image: "LibraryIcon").tag("library")
                         if !library.embySources.isEmpty || !library.jellyfinSources.isEmpty || !library.plexSources.isEmpty {
                             ForEach(library.embySources) { source in
                                 Label(source.name, image: source.kind.assetName)
@@ -618,15 +666,11 @@ struct LibraryView: View {
                         }
                         if homeCatalogKind != "library" {
                             Divider()
+                            HomeLineMenu(catalogID: effectiveHomeCatalog)
                             Button("刷新首页", systemImage: "arrow.clockwise") { homeRefreshID = UUID() }
                         }
                     } label: {
-                        if homeCatalogKind == "library" {
-                            Label(displayLibraryName, systemImage: LucentUI.aggregateLibrarySymbol)
-                                .labelStyle(.iconOnly)
-                        } else {
-                            ServerBrandIcon(kind: homeCatalogKind)
-                        }
+                        ServerBrandIcon(kind: homeCatalogKind)
                     }
                     .buttonStyle(.automatic)
                     .menuIndicator(.hidden)
@@ -735,147 +779,119 @@ struct LibraryView: View {
     private var librarySeriesCount: Int {
         library.localCatalogCards.filter { $0.identity?.seriesName != nil }.count
     }
-    private var libraryBadgeIcon: some View {
-        RoundedRectangle(cornerRadius: 12)
-            .fill(LinearGradient(colors: [Color(red: 0.36, green: 0.56, blue: 1.00),
-                                          Color(red: 0.62, green: 0.40, blue: 0.98)],
-                                 startPoint: .topLeading, endPoint: .bottomTrailing))
-            .frame(width: 52, height: 52)
-            .overlay {
-                Image(systemName: LucentUI.aggregateLibrarySymbol)
-                    .font(.system(size: 22, weight: .semibold))
-                    .foregroundStyle(.white)
-            }
-            .accessibilityHidden(true)
-    }
-
     private var libraryBannerCard: some View {
-        let libraryIsConfigured = library.aggregateLibraryConfigured
-        return Button { showLibraryConfig = true } label: {
-            HStack(spacing: 14) {
-                libraryBadgeIcon
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(displayLibraryName).font(.headline).lineLimit(1)
-                    // Same plain-text count style as the server cards.
-                    Text("电影 \(libraryMovieCount) · 剧集 \(librarySeriesCount)")
-                        .font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+        Button {
+            selectedHomeCatalog = "library"
+            mobileTab = .home
+        } label: {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 6) {
+                        Text(displayLibraryName).font(.headline).lineLimit(1)
+                        Circle().fill(library.aggregateLibraryConfigured ? Color.green : Color.secondary)
+                            .frame(width: 7, height: 7)
+                            .accessibilityLabel(library.aggregateLibraryConfigured ? "已配置" : "未配置")
+                    }
+                    SourceCardStatistics(counts: (libraryMovieCount, librarySeriesCount))
+                    Label("浏览媒体库", systemImage: "arrow.right")
+                        .font(.caption.weight(.medium)).foregroundStyle(.secondary)
                 }
-                Spacer(minLength: 8)
-                Text(libraryIsConfigured ? "已配置" : "未配置")
-                    .font(libraryIsConfigured ? nil : .caption)
-                    .foregroundStyle(libraryIsConfigured ? AnyShapeStyle(Color.green) : AnyShapeStyle(.secondary))
+                Spacer(minLength: 0)
+                LibraryCardArtwork().scaleEffect(0.34).frame(width: 100, height: 74)
             }
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(LucentUI.panel, in: RoundedRectangle(cornerRadius: LucentUI.sectionRadius))
-            .foregroundStyle(.primary)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .contextMenu {
+            if library.activeProfile?.isChild != true {
+                Button("配置聚合媒体库", systemImage: "rectangle.stack.badge.plus") { showLibraryConfig = true }
+                Button("重命名", systemImage: "pencil") {
+                    libraryNameDraft = displayLibraryName
+                    renamingLibrary = true
+                }
+                Button("刷新媒体库", systemImage: "arrow.clockwise") {
+                    for id in library.fileSourceIDs where library.isFileSourceIncluded(id) {
+                        library.refreshFileSource(id)
+                    }
+                }
+                .disabled(library.fileSourceIDs.contains(where: library.isScanningFileSource))
+                Button("重试待匹配", systemImage: "arrow.triangle.2.circlepath") {
+                    library.retryLocalLibraryProcessing()
+                }
+            }
+        }
+        .alert("重命名聚合媒体库", isPresented: $renamingLibrary) {
+            TextField("名称", text: $libraryNameDraft, prompt: lucentFieldPrompt("名称", required: true))
+            Button("保存") { libraryDisplayName = libraryNameDraft.trimmingCharacters(in: .whitespacesAndNewlines) }
+            Button("取消", role: .cancel) {}
+        }
     }
 
     private var libraryConfigPage: some View {
         AggregateLibraryConfigurationView(showLibraryStorageManager: $showLibraryStorageManager,
                           addStorage: { sourceChooserScope = .storage },
                           libraryDisplayName: $libraryDisplayName,
-                          editStorage: { pendingStorageEdit = $0; finishStorageManagement() })
+                          editStorage: editLibraryStorage)
     }
 
     private var mobileAddSourceMenu: some View {
         Button { sourceChooserScope = .all } label: {
-            Image(systemName: "plus").font(.system(size: 19, weight: .semibold))
+            Image(systemName: "slider.horizontal.3").font(.system(size: 19, weight: .semibold))
                 .frame(width: 44, height: 44)
                 .modifier(LucentGlass(shape: Circle()))
                 .clipShape(Circle())
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("添加片源")
+        .accessibilityLabel("配置/添加")
     }
 
     private func sourceChooser(_ scope: SourceChooserScope) -> some View {
-        NavigationStack {
-            Form {
-                    if scope == .all {
-                        Section {
-                            additionRow("配置媒体库", detail: "导入目录、管理文件源与存储连接",
-                                        icon: "rectangle.stack.badge.plus", choice: .libraryConfig)
-                        }
-                    }
-                    if scope == .servers || scope == .all {
-                        additionSection("影视服务器", detail: "直接使用服务器中的海报、分类和观看记录") {
-                            additionRow("Emby", detail: "账户密码或访问令牌", brand: "EmbyBrand", icon: "server.rack", choice: .emby)
-                            additionRow("Jellyfin", detail: "连接自己的影音服务器", brand: "JellyfinBrand", icon: "server.rack", choice: .jellyfin)
-                            additionRow("Plex", detail: "账户授权或访问令牌", brand: "PlexBrand", icon: "server.rack", choice: .plex)
-                            additionRow("飞牛私有云", detail: "连接飞牛影视媒体库", brand: "FnOSBrand", icon: "server.rack", choice: .fnos)
-                            additionRow("极空间影视", detail: "连接极影视媒体库", brand: "ZSpaceBrand", icon: "server.rack", choice: .zspace)
-                            additionRow("绿联云影视", detail: "连接绿联影视中心", brand: "UGREENBrand", icon: "server.rack", choice: .ugreen)
-                        }
-                    }
-                    if scope == .storage {
-                        // 添加存储入口：只保留存储类型，无标题行、无文件源与局域网模块。
-                        Section {
-                            additionRow("本地文件夹", detail: "选择“文件”App 中的目录", icon: "folder", choice: .folder)
-                            additionRow("SMB 共享", detail: "NAS、电脑与局域网共享", icon: "externaldrive", choice: .smb)
-                            additionRow("WebDAV", detail: "连接 WebDAV 存储服务", icon: "network", choice: .webDAV)
-                            additionRow("网盘", detail: "115、123、百度及其他已支持的网盘", icon: "cloud", choice: .cloud)
-                        } footer: {
-                            Text("仅建立连接，导入目录后才扫描入库。")
-                        }
-                    }
-                    if scope == .library {
-                        additionSection("添加文件源", detail: "从已连接的存储选择目录，独立命名并扫描入库") {
-                            additionRow("从存储导入目录", detail: "支持跨目录多选与批量命名", icon: "folder.badge.plus", choice: .importDirectories)
-                        }
-                        additionSection("添加存储", detail: "仅建立连接，导入目录后才扫描入库") {
-                            additionRow("本地文件夹", detail: "选择“文件”App 中的目录", icon: "folder", choice: .folder)
-                            additionRow("SMB 共享", detail: "NAS、电脑与局域网共享", icon: "externaldrive", choice: .smb)
-                            additionRow("WebDAV", detail: "连接 WebDAV 存储服务", icon: "network", choice: .webDAV)
-                            additionRow("网盘", detail: "115、123、百度及其他已支持的网盘", icon: "cloud", choice: .cloud)
-                        }
-                        additionSection("局域网设备", detail: "连接 DLNA 设备并浏览真实目录") {
-                            additionRow("DLNA", detail: "发现或手动连接媒体设备", icon: "dot.radiowaves.left.and.right", choice: .dlna)
-                        }
-                    }
-            }
-            .background(LucentUI.page)
-            .navigationTitle(LocalizedStringKey(scope == .servers ? "连接影视服务器" : scope == .storage ? "添加存储" : scope == .all ? "添加" : "配置媒体库")).navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { sourceChooserScope = nil } } }
-        }
-    }
-
-    private func additionSection<Content: View>(_ title: String, detail: String,
-                                                @ViewBuilder content: () -> Content) -> some View {
-        Section(content: content) {
-            Text(LocalizedStringKey(title))
-        } footer: {
-            Text(LocalizedStringKey(detail))
-        }
-    }
-
-    private func additionRow(_ title: String, detail: String, brand: String? = nil,
-                             icon: String, choice: SourceAddition) -> some View {
-        Button { pendingSourceAddition = choice; sourceChooserScope = nil } label: {
-            HStack(spacing: 14) {
-                Group {
-                    if let brand { Image(brand).resizable().scaledToFit() }
-                    else { Image(systemName: icon).font(.system(size: 22, weight: .medium)) }
-                }.frame(width: 32, height: 32).padding(8)
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(LocalizedStringKey(title)).font(.system(size: 16, weight: .semibold))
-                    Text(LocalizedStringKey(detail)).font(.system(size: 12)).foregroundStyle(.secondary)
+        MobileSourceChooser(title: scope == .storage ? "添加存储" : "配置/添加", showsDone: scope == .storage) {
+            if scope == .all {
+                Section {
+                    additionRow("聚合媒体库",
+                                icon: "rectangle.stack.badge.plus", choice: .libraryConfig)
                 }
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
-            }.padding(8).frame(minHeight: 64).contentShape(Rectangle())
-        }.buttonStyle(.plain).foregroundStyle(.primary)
+                Section("影视服务器") {
+                    additionRow("Emby", brand: "EmbyBrand", icon: "server.rack", choice: .emby)
+                    additionRow("Jellyfin", brand: "JellyfinBrand", icon: "server.rack", choice: .jellyfin)
+                    additionRow("Plex", brand: "PlexBrand", icon: "server.rack", choice: .plex)
+                    additionRow("飞牛私有云", brand: "FnOSBrand", icon: "server.rack", choice: .fnos)
+                    additionRow("极空间影视", brand: "ZSpaceBrand", icon: "server.rack", choice: .zspace)
+                    additionRow("绿联云影视", brand: "UGREENBrand", icon: "server.rack", choice: .ugreen)
+                }
+            }
+            if scope == .storage {
+                // 添加存储入口：只保留存储类型，无标题行、无文件源与局域网模块。
+                Section {
+                    additionRow("本地文件夹", icon: "folder", choice: .folder)
+                    additionRow("SMB 共享", icon: "externaldrive", choice: .smb)
+                    additionRow("WebDAV", icon: "network", choice: .webDAV)
+                    additionRow("网盘", icon: "cloud", choice: .cloud)
+                }
+            }
+        }
+    }
+
+    private func additionRow(_ title: String, brand: String? = nil,
+                             icon: String, choice: SourceAddition) -> some View {
+        MobileSourceChoice(title: Text(LocalizedStringKey(title)), brand: brand, icon: icon) {
+            pendingSourceAddition = choice
+            sourceChooserScope = nil
+        }
     }
 
     private func performSourceAddition() {
         guard let choice = pendingSourceAddition else { return }
         pendingSourceAddition = nil
         switch choice {
-        case .libraryConfig: showLibraryConfig = true
-        case .importDirectories: showStorageManager = true
+        case .libraryConfig:
+            mobileTab = .sources
+            showLibraryConfig = true
         case .folder: showFolderImporter = true
         case .smb: showSMB = true
         case .webDAV: showWebDAV = true
@@ -893,14 +909,7 @@ struct LibraryView: View {
         }
     }
 
-    private func finishStorageManagement() {
-        if addStorageAfterDismiss {
-            addStorageAfterDismiss = false
-            sourceChooserScope = .storage
-            return
-        }
-        guard let id = pendingStorageEdit else { return }
-        pendingStorageEdit = nil
+    private func editLibraryStorage(_ id: UUID) {
         if let source = library.folders.first(where: { $0.id == id }) { editedFolderName = source.name; editingFolder = source }
         else if let source = library.smbSources.first(where: { $0.id == id }) {
             editedSMBUsername = source.username; editedSMBPassword = ""; replaceSMBPassword = false; editingSMB = source
@@ -922,9 +931,15 @@ struct LibraryView: View {
         case "plex": library.removePlex(id: source.id)
         default: break
         }
+        updateServerVisit(source.id, date: nil)
         serverChecks[source.id] = nil; serverMediaCounts[source.id] = nil
         if selectedHomeCatalog.hasSuffix(source.id.uuidString) { selectedHomeCatalog = "auto" }
         pendingSourceRemoval = nil
+    }
+
+    private func updateServerVisit(_ id: UUID, date: Date?) {
+        serverVisits[id.uuidString] = date
+        UserDefaults.standard.set(serverVisits, forKey: "lucent.serverVisits")
     }
 
     private var serverGrid: some View {
@@ -944,7 +959,7 @@ struct LibraryView: View {
                             Task { await loadMediaCounts(source, force: true) }
                         }.disabled(checkingServers.contains(source.id))
                         Button("编辑服务器", systemImage: "pencil") {
-                            serverDraft = ServerAddressDraft(address: source.baseAddress,
+                            serverDraft = ServerAddressDraft(address: source.primaryAddress,
                                                              name: source.displayName ?? "")
                             if serverDraft.path == "/emby/" { serverDraft.path = "" }
                             replacementToken = ""; embyReplacementUsername = source.username ?? ""
@@ -973,7 +988,7 @@ struct LibraryView: View {
                             Task { await loadMediaCounts(source, force: true) }
                         }.disabled(checkingServers.contains(source.id))
                         Button("编辑服务器", systemImage: "pencil") {
-                            serverDraft = ServerAddressDraft(address: source.baseAddress,
+                            serverDraft = ServerAddressDraft(address: source.primaryAddress,
                                                              name: source.displayName ?? "")
                             replacementToken = ""; jellyfinUsername = source.username ?? ""; jellyfinPassword = ""
                             jellyfinUsesToken = source.usesTokenLogin ?? false; editingJellyfin = source
@@ -1000,7 +1015,7 @@ struct LibraryView: View {
                             Task { await loadMediaCounts(source, force: true) }
                         }.disabled(checkingServers.contains(source.id))
                         Button("编辑服务器", systemImage: "pencil") {
-                            serverDraft = ServerAddressDraft(address: source.baseAddress,
+                            serverDraft = ServerAddressDraft(address: source.primaryAddress,
                                                              name: source.displayName ?? "", defaultPort: "32400")
                             replacementToken = ""; editingPlex = source
                         }
@@ -1037,7 +1052,8 @@ struct LibraryView: View {
         let asset = brandAsset ?? (kind == "jellyfin" ? "JellyfinBrand" : "PlexBrand")
         return ServerSourceCard(name: name, asset: asset,
                                 accent: kind == "emby" ? .green : kind == "jellyfin" ? .purple : .orange,
-                                connection: connection, counts: counts, username: username, action: action)
+                                connection: connection, counts: counts, username: username,
+                                lastVisit: serverVisits[id.uuidString], action: action)
     }
 
     @MainActor
@@ -1347,6 +1363,7 @@ struct LibraryView: View {
                 TextField("名称", text: $serverNameDraft, prompt: lucentFieldPrompt("名称", required: true))
             }
             .navigationTitle("编辑服务器名称")
+            .lucentNavigationTitleStyle()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { renamingServerID = nil }
@@ -1391,13 +1408,13 @@ struct LibraryView: View {
         #else
         ScrollView {
             nativeSources
-                .frame(maxWidth: LucentUI.sourceContentWidth, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, NativeLayout.pageInset)
                 .padding(.bottom, 24)
                 .padding(.top, NativeLayout.sourceActionTop)
                 .frame(maxWidth: .infinity)
         }
-        .ignoresSafeArea(.container, edges: .top)
+        .ignoresSafeArea(.container, edges: [.top, .horizontal])
         #endif
     }
     #endif
@@ -1414,7 +1431,7 @@ struct LibraryView: View {
                     .lucentSecondaryPage()
             }
             .navigationTitle(sourcePageTitle)
-            .toolbar(showStorageManager || showLibraryConfig || showLibraryStorageManager || mobileStorageBrowsing || showFolderBrowser || browsingFileSource != nil ? .hidden : .visible, for: .tabBar)
+            .toolbar(showLibraryConfig || showFolderBrowser || browsingFileSource != nil ? .hidden : .visible, for: .tabBar)
             .navigationDestination(isPresented: $showLibraryConfig) { libraryConfigPage }
             .navigationDestination(isPresented: $showFolderBrowser) {
                 if let id = browsingFolderID {
@@ -1426,16 +1443,6 @@ struct LibraryView: View {
                     MobileScannedSourceBrowserView(sourceID: source.id, sourceName: source.name, embedded: true)
                         .environmentObject(library).lucentSecondaryPage()
                 }
-            }
-            .navigationDestination(isPresented: $showStorageManager) {
-                StorageManagementView(add: {
-                    sourceChooserScope = .storage
-                }, edit: {
-                    pendingStorageEdit = $0
-                    finishStorageManagement()
-                }, onBack: { withAnimation { showStorageManager = false } })
-                    .environmentObject(library)
-                    .lucentSecondaryPage()
             }
             .navigationDestination(item: $selectedItemID) { id in
                 Group {
@@ -1450,7 +1457,7 @@ struct LibraryView: View {
                 for source in library.jellyfinSources { await loadMediaCounts(source, force: true) }
                 for source in library.plexSources { await loadMediaCounts(source, force: true) }
             }
-            .navigationBarTitleDisplayMode(.large)
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 if library.activeProfile?.isChild != true {
                     if #available(iOS 26.0, *) {
@@ -1478,8 +1485,6 @@ struct LibraryView: View {
             .fullScreenCover(item: $editingCloud) { source in
                 NavigationStack { cloudTokenSheet(source) }
             }
-            #else
-            .navigationTitle(sourcePageTitle)
             #endif
             .navigationDestination(item: $selectedItemID) { id in
                 Group {
@@ -1507,12 +1512,6 @@ struct LibraryView: View {
             .sheet(isPresented: $showSMB) { smbSheet }
             #if os(iOS)
             .sheet(item: $sourceChooserScope, onDismiss: performSourceAddition) { scope in sourceChooser(scope) }
-            .sheet(isPresented: $showStorageManager, onDismiss: finishStorageManagement) {
-                NavigationStack {
-                    StorageManagementView(add: { addStorageAfterDismiss = true; showStorageManager = false },
-                        edit: { pendingStorageEdit = $0; showStorageManager = false })
-                }.environmentObject(library)
-            }
             .confirmationDialog("移除 \(pendingSourceRemoval?.name ?? "片源")？",
                                 isPresented: Binding(get: { pendingSourceRemoval != nil },
                                                      set: { if !$0 { pendingSourceRemoval = nil } }),
@@ -1658,6 +1657,7 @@ struct LibraryView: View {
             .padding(24)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .navigationTitle("浏览器上传")
+            .lucentNavigationTitleStyle()
             .toolbar { Button("完成") { showBrowserUpload = false } }
             .task { await startBrowserUpload() }
         }
@@ -1715,6 +1715,7 @@ struct LibraryView: View {
                 }
             }
             .navigationTitle("Trakt")
+            .lucentNavigationTitleStyle()
             .toolbar { Button("完成") { showTrakt = false } }
         }
     }
@@ -1898,6 +1899,7 @@ struct LibraryView: View {
         NavigationStack {
             Form { fields() }
                 .navigationTitle(title)
+                .lucentNavigationTitleStyle()
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button(cancelTitle, action: cancel).disabled(cancelDisabled)
@@ -2387,6 +2389,7 @@ struct LibraryView: View {
         NavigationStack {
             Form { TextField("名称", text: $editedFolderName, prompt: lucentFieldPrompt("名称", required: true)) }
                 .navigationTitle("编辑文件夹")
+                .lucentNavigationTitleStyle()
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("取消") { editingFolder = nil } }
                     ToolbarItem(placement: .confirmationAction) {
@@ -2508,6 +2511,7 @@ struct LibraryView: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .navigationTitle("添加 SMB 共享")
+            .lucentNavigationTitleStyle()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { showSMB = false } }
                 ToolbarItem(placement: .confirmationAction) {
@@ -2549,6 +2553,7 @@ struct LibraryView: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .navigationTitle("添加 WebDAV")
+            .lucentNavigationTitleStyle()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { showWebDAV = false } }
                 ToolbarItem(placement: .confirmationAction) {
@@ -2582,6 +2587,7 @@ struct LibraryView: View {
                 }
             }
             .navigationTitle("WebDAV 登录凭据")
+            .lucentNavigationTitleStyle()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { editingWebDAV = nil }
@@ -2615,6 +2621,7 @@ struct LibraryView: View {
                 }
             }
             .navigationTitle("SMB 登录凭据")
+            .lucentNavigationTitleStyle()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { editingSMB = nil }
@@ -2642,6 +2649,7 @@ struct LibraryView: View {
                 if replacingToken { ProgressView() }
             }
             .navigationTitle("更新 Jellyfin 令牌")
+            .lucentNavigationTitleStyle()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { editingJellyfin = nil } }
                 ToolbarItem(placement: .confirmationAction) {
@@ -2676,6 +2684,7 @@ struct LibraryView: View {
                 if replacingToken { ProgressView() }
             }
             .navigationTitle("更新 Emby 登录")
+            .lucentNavigationTitleStyle()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { editingEmby = nil } }
                 ToolbarItem(placement: .confirmationAction) {
@@ -2713,6 +2722,7 @@ struct LibraryView: View {
                 if replacingToken { ProgressView() }
             }
             .navigationTitle("更新 Plex 令牌")
+            .lucentNavigationTitleStyle()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { editingPlex = nil } }
                 ToolbarItem(placement: .confirmationAction) {
@@ -2747,6 +2757,7 @@ struct LibraryView: View {
                 if addingJellyfin { ProgressView() }
             }
             .navigationTitle("连接 Jellyfin")
+            .lucentNavigationTitleStyle()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { showJellyfin = false } }
                 ToolbarItem(placement: .confirmationAction) {
@@ -2796,6 +2807,7 @@ struct LibraryView: View {
                 if addingEmby { ProgressView() }
             }
             .navigationTitle("连接 Emby")
+            .lucentNavigationTitleStyle()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { showEmby = false } }
                 ToolbarItem(placement: .confirmationAction) {
@@ -2848,6 +2860,7 @@ struct LibraryView: View {
                 if addingPlex { ProgressView() }
             }
             .navigationTitle("连接 Plex")
+            .lucentNavigationTitleStyle()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { showPlex = false } }
                 ToolbarItem(placement: .confirmationAction) {
@@ -2907,6 +2920,7 @@ struct LibraryView: View {
         NavigationStack {
             Form { TextField("合集名称", text: $collectionName, prompt: lucentFieldPrompt("合集名称", required: true)) }
                 .navigationTitle("新建合集")
+                .lucentNavigationTitleStyle()
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button("取消") { showAddCollection = false }
@@ -2946,6 +2960,7 @@ struct LibraryView: View {
                 }
             }
             .navigationTitle("新建智能播放列表")
+            .lucentNavigationTitleStyle()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { showAddSmartPlaylist = false }
@@ -3010,6 +3025,7 @@ struct LibraryView: View {
                 }
             }
             .navigationTitle("管理观看资料")
+            .lucentNavigationTitleStyle()
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") { showProfiles = false }
@@ -3025,6 +3041,7 @@ struct LibraryView: View {
                 SecureField("家长 PIN", text: $profileUnlockPIN, prompt: lucentFieldPrompt("家长 PIN", required: true))
             }
             .navigationTitle("切换成人资料")
+            .lucentNavigationTitleStyle()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { pendingProfileID = nil; showProfileUnlock = false }
@@ -3056,6 +3073,7 @@ struct LibraryView: View {
                     .foregroundStyle(.secondary)
             }
             .navigationTitle("添加网络视频")
+            .lucentNavigationTitleStyle()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { showAddAddress = false }

@@ -69,7 +69,12 @@ import SwiftUI
     }
     private struct Saved: Codable, Sendable { let comments: [DanmakuComment]; let source: String }
     private static func url(_ id: UUID) -> URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        #if os(tvOS)
+        let directory: FileManager.SearchPathDirectory = .cachesDirectory
+        #else
+        let directory: FileManager.SearchPathDirectory = .applicationSupportDirectory
+        #endif
+        return FileManager.default.urls(for: directory, in: .userDomainMask)[0]
             .appendingPathComponent("Danmaku", isDirectory: true).appendingPathComponent(id.uuidString + ".json")
     }
     func restore(for id: UUID) async {
@@ -88,9 +93,9 @@ import SwiftUI
         let values = try await Task.detached(priority: .userInitiated) {
             let values = try DanmakuParser.parse(data)
             guard !values.isEmpty else { throw DanmakuError.noComments }
-            let encoded = try JSONEncoder().encode(Saved(comments: values, source: source))
-            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try encoded.write(to: url, options: .atomic)
+            if let encoded = try? JSONEncoder().encode(Saved(comments: values, source: source)) {
+                DanmakuCache.store(encoded, at: url)
+            }
             return values
         }.value
         guard generation == request, !Task.isCancelled else { throw CancellationError() }
@@ -239,6 +244,7 @@ struct DanmakuSettingsView: View {
     let close: () -> Void
     #if os(tvOS)
     var panelFocus: FocusState<String?>.Binding? = nil
+    var onContentHeight: ((CGFloat) -> Void)? = nil
     static let toggleFocusID = "danmaku-enabled"
     #endif
     @AppStorage("lucent.danmaku.enabled") private var enabled = false
@@ -264,12 +270,12 @@ struct DanmakuSettingsView: View {
     @State private var status: String?
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
+            VStack(alignment: .leading, spacing: sectionSpacing) {
                 settingsSection("弹幕状态") {
                     #if os(tvOS)
                     if let panelFocus {
                         Toggle("显示弹幕", isOn: $enabled)
-                            .focused(panelFocus, equals: Self.toggleFocusID)
+                            .televisionOption(panelFocus, id: Self.toggleFocusID)
                     } else {
                         Toggle("显示弹幕", isOn: $enabled)
                     }
@@ -277,24 +283,46 @@ struct DanmakuSettingsView: View {
                     Toggle("显示弹幕", isOn: $enabled)
                         .tint(.gray)
                     #endif
-                    LabeledContent("当前来源", value: model.source == "未选择弹幕" ? "未选择弹幕".lucentLocalized : model.source)
-                    if !model.comments.isEmpty { Button("移除此影片弹幕", role: .destructive) { model.clear(for: item.id) } }
+                    if !model.comments.isEmpty { PlayerSettingAction("移除此影片弹幕", role: .destructive) { model.clear(for: item.id) } }
                 }
+                #if os(tvOS)
+                Divider()
+                #endif
                 settingsSection("手动匹配") {
+                    #if os(tvOS)
+                    let sources = servers
+                    TelevisionSettingMenu(title: "来源", selection: $selectedServerID,
+                                          choices: sources.map(\.id)) { id in
+                        sources.first { $0.id == id }?.name ?? "未配置".lucentLocalized
+                    }
+                    .equatable()
+                    .disabled(busy || sources.isEmpty)
+                    #else
                     settingsMenu("来源", value: servers.isEmpty ? "未配置" : selectedServer?.name ?? "未配置") {
                         Picker("来源", selection: $selectedServerID) {
                             ForEach(servers) { server in Text(server.name).tag(server.id) }
                         }
                     }.disabled(busy || servers.isEmpty)
+                    #endif
                     TextField("影片或剧集名称", text: $query)
                         .submitLabel(.search)
                         .onSubmit { if query.count >= 2 && !busy { search() } }
-                    Button("搜索弹幕", systemImage: "magnifyingglass") { search() }.disabled(query.count < 2 || busy)
+                    Button("搜索弹幕", systemImage: "magnifyingglass") { search() }.playerSettingRow().disabled(query.count < 2 || busy)
                     if item.metadata != nil {
-                        Button("按影片资料匹配当前集", systemImage: "sparkles") { search(precise: true) }.disabled(busy)
+                        Button("按影片资料匹配当前集", systemImage: "sparkles") { search(precise: true) }.playerSettingRow().disabled(busy)
                     }
                     if busy { ProgressView() }
-                    if let status { Text(LocalizedStringKey(status)).font(.footnote).foregroundStyle(.secondary) }
+                    if let status {
+                        Text(LocalizedStringKey(status))
+                            #if os(tvOS)
+                            .font(.system(size: 18))
+                            .padding(.horizontal, 22).padding(.vertical, 6)
+                            .fixedSize(horizontal: false, vertical: true)
+                            #else
+                            .font(.footnote)
+                            #endif
+                            .foregroundStyle(.secondary)
+                    }
                     if searched && !busy && matches.isEmpty { Text("没有匹配结果，请尝试原文名称。 ").foregroundStyle(.secondary) }
                     ForEach(matches) { match in
                         Button {
@@ -312,10 +340,13 @@ struct DanmakuSettingsView: View {
                                 Text(match.anime).font(.system(size: PlayerControlStyle.scaled(14)))
                                 Text(match.title).font(.caption).foregroundStyle(.secondary)
                             }
-                        }.disabled(busy)
+                        }.playerSettingRow().disabled(busy)
                     }
 
                 }
+                #if os(tvOS)
+                Divider()
+                #endif
                 settingsSection("显示") {
                     displayPicker("不透明度", selection: $opacity, values: [0.2, 0.4, 0.6, 0.8, 1]) {
                         $0.formatted(.percent.precision(.fractionLength(0)))
@@ -333,17 +364,16 @@ struct DanmakuSettingsView: View {
                         $0.formatted(.number.precision(.fractionLength(0...2))) + " s"
                     }
                 }
+                #if os(tvOS)
+                Divider()
+                #endif
                 settingsSection("时间同步") {
                     #if os(tvOS)
                     televisionAdjustment("时间偏移", value: "\(offset.formatted(.number.precision(.fractionLength(1)))) 秒",
                                          decreaseLabel: "提前半秒", increaseLabel: "延后半秒",
                                          decrease: { offset = max(-120, offset - 0.5) },
                                          increase: { offset = min(120, offset + 0.5) })
-                    Text("正值延后，负值提前。").font(.caption).foregroundStyle(.secondary)
-                    Button { offset = 0 } label: {
-                        Text("重置偏移").frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .focusSection()
+                    PlayerSettingAction("重置偏移") { offset = 0 }
                     #else
                     LabeledContent("时间偏移") {
                         HStack {
@@ -360,13 +390,17 @@ struct DanmakuSettingsView: View {
                             .disabled(offset >= 120)
                         }
                     }
-                    Text("正值延后，负值提前。").font(.caption).foregroundStyle(.secondary)
                     Button("重置偏移") { offset = 0 }.disabled(offset == 0)
                     #endif
                 }
             }
             .font(.system(size: PlayerControlStyle.scaled(13)))
+            #if os(tvOS)
+            .padding(10)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded(.up) } action: { onContentHeight?($0) }
+            #else
             .padding(16)
+            #endif
         }
             .task {
                 query = item.identity?.seriesName ?? item.metadata?.localizedTitle ?? item.title
@@ -379,7 +413,19 @@ struct DanmakuSettingsView: View {
             }
     }
 
+    private var sectionSpacing: CGFloat {
+        #if os(tvOS)
+        0
+        #else
+        22
+        #endif
+    }
+
     private func settingsSection<Content: View>(_ title: String?, @ViewBuilder content: () -> Content) -> some View {
+        #if os(tvOS)
+        VStack(alignment: .leading, spacing: 0, content: content)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        #else
         VStack(alignment: .leading, spacing: 8) {
             if let title { Text(LocalizedStringKey(title)).font(.system(size: PlayerControlStyle.scaled(12), weight: .semibold)).foregroundStyle(.secondary) }
             VStack(alignment: .leading, spacing: 12, content: content)
@@ -387,6 +433,7 @@ struct DanmakuSettingsView: View {
                 .padding(14)
                 .background(PlayerControlStyle.rowFill, in: RoundedRectangle(cornerRadius: 14))
         }
+        #endif
     }
     private func search(precise: Bool = false) {
         guard let endpoint = selectedServer else {
@@ -413,14 +460,11 @@ struct DanmakuSettingsView: View {
     private func displayPicker(_ title: LocalizedStringKey, selection: Binding<Double>,
                                values: [Double], format: @escaping (Double) -> String) -> some View {
         let current = selection.wrappedValue
-        #if os(tvOS)
-        return televisionAdjustment(title, value: format(current), decreaseLabel: "减小", increaseLabel: "增大") {
-            if let previous = values.last(where: { $0 < current }) { selection.wrappedValue = previous }
-        } increase: {
-            if let next = values.first(where: { $0 > current }) { selection.wrappedValue = next }
-        }
-        #else
         let options = values.contains(current) ? values : (values + [current]).sorted()
+        #if os(tvOS)
+        return TelevisionSettingMenu(title: title, selection: selection, choices: options, format: format)
+            .equatable()
+        #else
         return settingsMenu(title, value: format(current)) {
             Picker(title, selection: selection) {
                 ForEach(options, id: \.self) { value in
@@ -441,8 +485,9 @@ struct DanmakuSettingsView: View {
     }
     #endif
 
+    #if !os(tvOS)
     private func settingsMenu<Content: View>(_ title: LocalizedStringKey, value: String,
-                                              @ViewBuilder content: () -> Content) -> some View {
+                                              @ViewBuilder content: @escaping () -> Content) -> some View {
         LabeledContent(title) {
             Menu(content: content) {
                 Text(value)
@@ -453,4 +498,5 @@ struct DanmakuSettingsView: View {
             .accessibilityValue(Text(value))
         }
     }
+    #endif
 }

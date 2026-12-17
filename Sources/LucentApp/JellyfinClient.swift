@@ -392,12 +392,12 @@ enum JellyfinClient {
         return request
     }
 
-    static func posterRequest(source: JellyfinSource, token: String, itemID: String) -> URLRequest? {
+    static func posterRequest(source: JellyfinSource, token: String, itemID: String, maxWidth: Int = 500) -> URLRequest? {
         guard let base = URL(string: source.baseAddress) else { return nil }
         let url = base.appendingPathComponent("Items").appendingPathComponent(itemID)
             .appendingPathComponent("Images").appendingPathComponent("Primary")
         var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
-        components?.queryItems = [URLQueryItem(name: "maxWidth", value: "500")]
+        components?.queryItems = [URLQueryItem(name: "maxWidth", value: String(maxWidth))]
         guard let finalURL = components?.url else { return nil }
         var request = URLRequest(url: finalURL)
         request.setValue(token, forHTTPHeaderField: "X-Emby-Token")

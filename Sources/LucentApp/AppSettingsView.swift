@@ -28,6 +28,8 @@ struct AppSettingsView: View {
     @AppStorage("lucent.playback.atmosLayout") private var atmosLayout = "5.1.2"
     @AppStorage("lucent.autoSkipSegments") private var autoSkipSegments = true
     @AppStorage("lucent.player.controlsAutoHideDelay") private var controlsAutoHideDelay = 3.0
+    @AppStorage("lucent.player.preciseSeek") private var preciseSeek = false
+    @AppStorage(PlaybackBufferPolicy.key) private var bufferPolicy = PlaybackBufferPolicy.automatic
     @AppStorage("lucent.player.seekPreview") private var seekPreviewEnabled = true
     @AppStorage("lucent.player.seekInterval") private var seekInterval = 10.0
     @AppStorage("lucent.player.showRemainingTime") private var showRemainingTime = false
@@ -53,12 +55,12 @@ struct AppSettingsView: View {
     #if os(macOS)
     private enum MacCategory: String, CaseIterable {
         case language = "语言与地区", appearance = "外观与首页"
-        case playback = "播放", subtitles = "字幕", danmaku = "弹幕"
+        case playback = "播放", danmaku = "弹幕"
         case library = "聚合媒体库", storage = "缓存与存储"
         case profiles = "观看资料", sync = "同步与服务"
 
         static let general: [Self] = [.language, .appearance]
-        static let viewing: [Self] = [.playback, .subtitles, .danmaku]
+        static let viewing: [Self] = [.playback, .danmaku]
         static let content: [Self] = [.library, .storage]
         static let account: [Self] = [.profiles, .sync]
     }
@@ -82,6 +84,7 @@ struct AppSettingsView: View {
             NavigationStack {
                 macCategoryContent.id(category)
                     .navigationTitle(LocalizedStringKey(category.rawValue))
+                    .lucentNavigationTitleStyle()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .background(LucentUI.page)
@@ -98,8 +101,7 @@ struct AppSettingsView: View {
         case .language: LocalizationSettingsView()
         case .library: libraryPage
         case .playback: playbackPage
-        case .subtitles: subtitlePage
-        case .danmaku: PlaybackServicesView(scope: .danmaku)
+        case .danmaku: PlaybackServicesView()
         case .storage: CacheSettingsView(embedded: true)
         case .profiles: profilesPage
         case .sync: if library.activeProfile?.isChild != true { syncPage }
@@ -129,10 +131,7 @@ struct AppSettingsView: View {
                 NavigationLink { settingsDestination("播放", symbol: "play.rectangle", help: "调整播放控制、画面和音频输出。") { playbackPage } } label: {
                     settingsRow("播放", icon: "play.rectangle")
                 }
-                NavigationLink { settingsDestination("字幕", symbol: "captions.bubble", help: "配置 OpenSubtitles 账户和 API Key。") { subtitlePage } } label: {
-                    settingsRow("字幕", icon: "captions.bubble")
-                }
-                NavigationLink { settingsDestination("弹幕", symbol: "list.bullet.rectangle", help: "管理弹幕服务器与屏蔽词。") { PlaybackServicesView(scope: .danmaku) } } label: {
+                NavigationLink { settingsDestination("弹幕", symbol: "list.bullet.rectangle", help: "管理弹幕服务器与屏蔽词。") { PlaybackServicesView() } } label: {
                     // Matches the player's danmaku tool button.
                     settingsRow("弹幕", icon: "list.bullet.rectangle")
                 }
@@ -170,7 +169,7 @@ struct AppSettingsView: View {
         #endif
         .lucentTabRoot()
         #if os(iOS)
-        .navigationBarTitleDisplayMode(.large)
+        .navigationBarTitleDisplayMode(.inline)
         #endif
         #endif
         }
@@ -261,6 +260,15 @@ struct AppSettingsView: View {
                     .tvFirstSetting()
                     #endif
                     .tvSettingHelp("拖动进度预览", "调整播放进度时，显示目标时间附近的画面预览。")
+                Toggle("精确跳转", isOn: $preciseSeek)
+                    .tvSettingHelp("精确跳转", "快进、快退和拖动时优先定位到目标时间，可能增加等待。适用于 MPV 和系统播放器。")
+                LucentSettingsPicker("缓冲策略", selection: $bufferPolicy, value: Text(LocalizedStringKey(bufferPolicy.title))) {
+                    ForEach(PlaybackBufferPolicy.allCases, id: \.self) { policy in
+                        Text(LocalizedStringKey(policy.title)).tag(policy)
+                    }
+                }
+                .tvSettingHelp("缓冲策略", "控制远程文件预读和 MPV 点播缓冲。移动网络限制预读，切换影片后生效。")
+                .pickerStyle(.menu)
                 LucentSettingsPicker("自动隐藏控制栏", selection: $controlsAutoHideDelay, value: controlsAutoHideDelay == 0 ? Text("不自动隐藏") : Text("\(Int(controlsAutoHideDelay)) 秒")) {
                     Text("3 秒").tag(3.0)
                     Text("5 秒").tag(5.0)
@@ -302,20 +310,6 @@ struct AppSettingsView: View {
                 .pickerStyle(.menu)
             } header: { Text("音频输出") } footer: {
                 TVSettingsFormFooter("需片源与音频设备支持。")
-            }
-        }
-    }
-
-    private var subtitlePage: some View {
-        settingsPage("字幕") {
-            Section("在线字幕") {
-                #if os(macOS)
-                MacSettingsSheetLink("字幕服务配置", showsDone: false) { PlaybackServicesView(scope: .subtitles) }
-                #else
-                NavigationLink("字幕服务配置") { settingsDestination("字幕服务配置", symbol: "captions.bubble", help: "配置 OpenSubtitles 账户和 API Key。") { PlaybackServicesView(scope: .subtitles) } }
-                    .tvSettingHelp("字幕服务配置", "管理 OpenSubtitles API Key 和账户登录。")
-                    .tvFirstSetting()
-                #endif
             }
         }
     }
@@ -748,6 +742,7 @@ private struct MacSettingsSheetLink<Destination: View>: View {
             NavigationStack {
                 destination()
                     .navigationTitle(title)
+                    .lucentNavigationTitleStyle()
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if showsDone { MacSettingsDoneBar { presented = false } }

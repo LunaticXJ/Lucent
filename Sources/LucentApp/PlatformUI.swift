@@ -43,7 +43,7 @@ extension View {
                 }
             }
         #else
-        navigationTitle(LocalizedStringKey(title))
+        navigationTitle(LocalizedStringKey(title)).lucentNavigationTitleStyle()
         #endif
     }
     @ViewBuilder func lucentHideTopScrollEdge() -> some View {

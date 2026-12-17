@@ -75,7 +75,45 @@ final class PlaybackSession: ObservableObject {
     @Published private(set) var completionReached = false
     @Published var isBuffering = false
     @Published private(set) var isSeekingPlayback = false
+    #if os(tvOS)
+    @Published private(set) var awaitingSeekProgress = false
+    // An earlier seek can finish after the user has already started a new scan.
+    private var televisionSeekTarget: Double?
+    var televisionSeekPosition: Double {
+        if pendingSkip != nil, let skipTarget { return skipTarget }
+        if isSeekingPlayback || awaitingSeekProgress, let televisionSeekTarget { return televisionSeekTarget }
+        return currentTime
+    }
+
+    private func monitorSeekProgress(generation: UUID) {
+        awaitingSeekProgress = true
+        Task { [weak self] in
+            var landed: Double?
+            for _ in 0..<100 {
+                try? await Task.sleep(for: .milliseconds(100))
+                guard let self, self.seekGeneration == generation, !self.isClosed else { return }
+                if self.message != nil || self.didFinish { break }
+                // Fast seeks can land before or after the requested time.
+                if self.isSeekingPlayback { landed = nil; continue }
+                if !self.playbackRequested { break }
+                if let landed, self.currentTime > landed + 0.05 { break }
+                if landed == nil { landed = self.currentTime }
+            }
+            if self?.seekGeneration == generation { self?.awaitingSeekProgress = false }
+        }
+    }
+    #endif
     private var seekGeneration = UUID()
+    private var lastSkipAt: ContinuousClock.Instant?
+    private var skipTarget: Double?
+    private var pendingSkip: Task<Void, Never>?
+
+    private func cancelPendingSkip() {
+        pendingSkip?.cancel()
+        pendingSkip = nil
+        lastSkipAt = nil
+        skipTarget = nil
+    }
     private var mpvSeekResumeGeneration: UUID?
     @Published private(set) var isPreparing = true
     @Published var stallCount = 0
@@ -164,7 +202,7 @@ final class PlaybackSession: ObservableObject {
     private var mpvResumePosition: Double = 0
     private var mpvAttachedSubtitle = false
     private var mpvAttachedAudio = false
-    private var activePlaybackURL: URL?
+    private(set) var activePlaybackURL: URL?
     private var embyAetherProxyURL: URL?
     private var retriedEmbyAetherProxy = false
     private var activeDolbyVisionProfile: Int?
@@ -278,11 +316,10 @@ final class PlaybackSession: ObservableObject {
         sourceLoadGeneration = UUID()
         isPreparing = true
         self.library = library
-        if let latest = library.items.first(where: { $0.id == item.id }) {
-            manualIntroEnd = latest.skipIntroEnd
-            manualCreditsStart = latest.skipCreditsStart
-            manualCreditsDuration = latest.skipCreditsDuration
-        }
+        let skipItem = library.resolvedSkipItem(item)
+        manualIntroEnd = skipItem.skipIntroEnd
+        manualCreditsStart = skipItem.skipCreditsStart
+        manualCreditsDuration = skipItem.skipCreditsDuration
         // A detail view can retain an old item snapshot after returning from
         // playback. Honor the newer local state, including an intentional rewind.
         if let latest = library.items.first(where: { $0.id == item.id }),
@@ -994,8 +1031,13 @@ final class PlaybackSession: ObservableObject {
         nativeDiagnosticsItemID = nil
         nativeDiagnosticsAudioIndex = nil
         subtitleBitmap = nil
+        cancelPendingSkip()
         seekGeneration = UUID()
         isSeekingPlayback = false
+        #if os(tvOS)
+        televisionSeekTarget = nil
+        awaitingSeekProgress = false
+        #endif
         isBuffering = false
         playerItemStatusObservation = nil
         resetPreview()
@@ -1050,6 +1092,7 @@ final class PlaybackSession: ObservableObject {
 
     func preview(at seconds: Double, force: Bool = false) {
         guard seconds.isFinite, seconds >= 0, !isClosed else { return }
+        cancelPendingSkip()
         userIsScrubbing = true
         guard force || (UserDefaults.standard.object(forKey: "lucent.player.seekPreview") as? Bool ?? true) else { return }
         let target = duration > 0 ? min(seconds, max(0, duration - 0.1)) : seconds
@@ -1117,11 +1160,6 @@ final class PlaybackSession: ObservableObject {
             } else { previewExtractor = FrameExtractor(url: previewURL) }
         }
         return await previewExtractor?.thumbnail(at: seconds, maxWidth: 320)
-    }
-
-    func beginLiveScan() {
-        clearPreview()
-        userIsScrubbing = true
     }
 
     func clearPreview() {
@@ -1804,7 +1842,7 @@ final class PlaybackSession: ObservableObject {
         if useAether && !switchingToAether { return }
         if mpvSeekResumeGeneration == seekGeneration, videoReady, !mpvEngine.isSeeking {
             mpvSeekResumeGeneration = nil
-            setSystemPlayback(true, explicit: true)
+            resumeCompletedSeek()
         }
         if videoReady { persistPlaybackMedia(mpvEngine.mediaInfo, streams:mpvEngine.persistentStreams) }
         updateDiagnostics(mpvEngine.mediaInfo, observed: videoReady || mediaDuration > 0,
@@ -1816,7 +1854,7 @@ final class PlaybackSession: ObservableObject {
             if segments.isEmpty { segments = PlaybackSegmentClient.fromChapters(chapters, duration: duration) }
         }
         currentTime = seconds
-        bufferedTime = seconds + mpvEngine.bufferedAhead
+        bufferedTime = max(seconds, mpvEngine.bufferedEnd)
         isBuffering = mpvEngine.isBuffering
         isSeekingPlayback = mpvEngine.isSeeking
         if abs(seconds - lastMPVPosition) > 0.1 {
@@ -1907,31 +1945,69 @@ final class PlaybackSession: ObservableObject {
     }
 
     func skip(by seconds: Double) {
-        if useAether { seek(to: (aetherEngineStorage?.currentTime ?? currentTime) + seconds); return }
-        if useMPV { seek(to: (mpvEngine?.time ?? currentTime) + seconds); return }
-        let current = player.currentTime().seconds
-        guard current.isFinite else { return }
-        let duration = player.currentItem?.duration.seconds
-        let target = max(0, current + seconds)
-        let clamped = duration.flatMap { $0.isFinite && $0 > 0 ? min(target, $0) : nil } ?? target
-        seek(to: clamped)
+        guard seconds.isFinite, !isClosed else { return }
+        let now = ContinuousClock.now
+        let rapid = lastSkipAt.map { now - $0 < .milliseconds(180) } ?? false
+        let base: Double
+        if let skipTarget, rapid || isSeekingPlayback || pendingSkip != nil {
+            base = skipTarget
+        } else if useAether {
+            base = aetherEngineStorage?.currentTime ?? currentTime
+        } else if useMPV {
+            base = mpvEngine?.time ?? currentTime
+        } else {
+            base = player.currentTime().seconds
+        }
+        guard base.isFinite else { return }
+        let target = max(0, duration > 0 ? min(base + seconds, duration) : base + seconds)
+        pendingSkip?.cancel()
+        lastSkipAt = now
+        skipTarget = target
+        // Send a single press immediately. Collapse a burst to its accumulated destination.
+        if rapid {
+            pendingSkip = Task { [weak self] in
+                do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+                guard let self, !Task.isCancelled else { return }
+                self.pendingSkip = nil
+                self.performSeek(to: target, resumeAfterSeek: false, interactive: true)
+            }
+        } else {
+            pendingSkip = nil
+            performSeek(to: target, resumeAfterSeek: false, interactive: true)
+        }
     }
 
-    func seek(to seconds: Double, resumeAfterSeek: Bool = false) {
+    func seek(to seconds: Double, resumeAfterSeek: Bool = false, interactive: Bool = false) {
+        cancelPendingSkip()
+        performSeek(to: seconds, resumeAfterSeek: resumeAfterSeek, interactive: interactive)
+    }
+
+    private func performSeek(to seconds: Double, resumeAfterSeek: Bool, interactive: Bool) {
         guard seconds.isFinite, !isClosed else { return }
+        let precise = !interactive || UserDefaults.standard.bool(forKey: "lucent.player.preciseSeek")
         let generation = UUID()
         seekGeneration = generation
+        smbServer?.cancelPreload()
+        bufferedTime = 0
         mpvSeekResumeGeneration = nil
         clearPreview()
         let target = max(0, duration > 0 ? min(seconds, duration) : seconds)
         isSeekingPlayback = true
+        #if os(tvOS)
+        televisionSeekTarget = target
+        if resumeAfterSeek || playbackRequested {
+            monitorSeekProgress(generation: generation)
+        } else {
+            awaitingSeekProgress = false
+        }
+        #endif
         if useAether {
             Task { [weak self] in
                 guard let self, self.seekGeneration == generation, !self.isClosed else { return }
                 await self.aetherEngineStorage?.seek(to: target)
                 guard self.seekGeneration == generation, !self.isClosed else { return }
                 self.isSeekingPlayback = false
-                if resumeAfterSeek { self.setSystemPlayback(true, explicit: true) }
+                if resumeAfterSeek { self.resumeCompletedSeek() }
             }
             currentTime = target
             return
@@ -1944,17 +2020,18 @@ final class PlaybackSession: ObservableObject {
                                 startPosition: target, paused: !playbackRequested)
                 mpvResumePosition = 0
             } else {
-                mpvEngine?.seek(to: target)
+                mpvEngine?.seek(to: target, precise: precise)
             }
             currentTime = target
             return
         }
+        let tolerance = precise ? CMTime.zero : CMTime(seconds: 1, preferredTimescale: 600)
         player.seek(to: CMTime(seconds: target, preferredTimescale: 600),
-                    toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
+                    toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak self] finished in
             Task { @MainActor [weak self] in
                 guard let self, self.seekGeneration == generation, !self.isClosed else { return }
                 self.isSeekingPlayback = false
-                if finished && resumeAfterSeek { self.setSystemPlayback(true, explicit: true) }
+                if finished && resumeAfterSeek { self.resumeCompletedSeek() }
                 self.isBuffering = self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate
                 if !finished { self.message = "播放跳转未完成，请重试。" }
             }
@@ -2062,6 +2139,13 @@ final class PlaybackSession: ObservableObject {
         aetherEngineStorage?.pictureInPictureActive = active
     }
 
+    private func resumeCompletedSeek() {
+        #if os(tvOS)
+        guard !userIsScrubbing else { return }
+        #endif
+        setSystemPlayback(true, explicit: true)
+    }
+
     func setSystemPlayback(_ playing: Bool, explicit: Bool = false) {
         guard !isClosed, !didFinish, !currentEngineHasFailed else { return }
         if !explicit {
@@ -2161,8 +2245,13 @@ final class PlaybackSession: ObservableObject {
         nativeDiagnosticsTask = nil
         nativeDiagnosticsItemID = nil
         nativeDiagnosticsAudioIndex = nil
+        cancelPendingSkip()
         seekGeneration = UUID()
         isSeekingPlayback = false
+        #if os(tvOS)
+        televisionSeekTarget = nil
+        awaitingSeekProgress = false
+        #endif
         isBuffering = false
         isPreparing = false
         playerItemStatusObservation = nil
@@ -2350,7 +2439,7 @@ final class PlaybackSession: ObservableObject {
         guard observeProgress(seconds, ready: player.currentItem?.status == .readyToPlay && !isSeekingPlayback) else { return }
         if seconds > 0.05 { isPreparing = false }
         currentTime = seconds
-        bufferedTime = Self.bufferedEnd(of: player.currentItem)
+        bufferedTime = Self.bufferedEnd(of: player.currentItem, at: seconds)
         applyAutomaticSkip(at: seconds)
         if player.timeControlStatus == .playing { isBuffering = false }
         else if player.timeControlStatus == .waitingToPlayAtSpecifiedRate { isBuffering = true }
@@ -2364,13 +2453,14 @@ final class PlaybackSession: ObservableObject {
         }
     }
 
-    private static func bufferedEnd(of item: AVPlayerItem?) -> Double {
-        guard let ranges = item?.loadedTimeRanges else { return 0 }
-        return ranges.compactMap { range -> Double? in
-            let value = range.timeRangeValue
-            let end = CMTimeAdd(value.start, value.duration).seconds
-            return end.isFinite ? end : nil
-        }.max() ?? 0
+    private static func bufferedEnd(of item: AVPlayerItem?, at seconds: Double) -> Double {
+        var end = seconds
+        for range in (item?.loadedTimeRanges ?? []).map(\.timeRangeValue).sorted(by: { $0.start < $1.start }) {
+            guard range.start.seconds <= end + 0.001 else { break }
+            let next = CMTimeRangeGetEnd(range).seconds
+            if next.isFinite { end = max(end, next) }
+        }
+        return end
     }
 
     func toggleSidecarSubtitle() {

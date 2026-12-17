@@ -17437,24 +17437,24 @@
         }
       }
     },
-    "应用到已入库的本季剧集": {
+    "应用到整季": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "应用到已入库的本季剧集"
+            "value": "应用到整季"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "應用到已入庫的本季劇集"
+            "value": "套用到整季"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Apply to Imported Episodes in This Season"
+            "value": "Apply to Entire Season"
           }
         }
       }

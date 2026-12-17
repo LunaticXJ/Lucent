@@ -200,7 +200,6 @@ struct StorageConnectionEditor: View {
         }
         #if os(tvOS)
         .scrollClipDisabled()
-        .padding(.horizontal, 24)
         #endif
         .background(LucentUI.page)
         #endif
@@ -333,6 +332,33 @@ struct ServerLineRoute: Identifiable, Hashable {
     let id: UUID
 }
 
+#if !os(tvOS)
+struct HomeLineMenu: View {
+    @EnvironmentObject private var library: LibraryStore
+    let catalogID: String
+
+    var body: some View {
+        if let lines = library.lineSelection(for: catalogID) {
+            Menu("切换线路", systemImage: "arrow.triangle.swap") {
+                Picker("切换线路", selection: Binding<UUID?>(
+                    get: { lines.selected },
+                    set: { id in
+                        if id != lines.selected { library.switchLine(id, for: lines.serverID) }
+                    }
+                )) {
+                    Text("主线路").tag(nil as UUID?)
+                    ForEach(lines.backups) { line in
+                        Text(line.name).tag(Optional(line.id))
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.inline)
+            }
+        }
+    }
+}
+#endif
+
 struct ServerLineManagementView: View {
     @EnvironmentObject private var library: LibraryStore
     @Environment(\.dismiss) private var dismiss
@@ -368,7 +394,7 @@ struct ServerLineManagementView: View {
             set: { if !$0 { deleting = nil } }
         ), presenting: deleting) { line in
             Button("删除", role: .destructive) {
-                guard var lines = configuration?.backups else { return }
+                guard canEdit, var lines = configuration?.backups else { return }
                 lines.removeAll { $0.id == line.id }
                 library.setServerBackupLines(lines, for: serverID)
             }
@@ -380,23 +406,20 @@ struct ServerLineManagementView: View {
 
     @ViewBuilder private var page: some View {
         #if os(tvOS)
-        ScrollView {
+        VStack(spacing: 0) {
             TVSecondaryPageHeader(title: "线路管理", horizontalInset: 0) { EmptyView() }
-            VStack(alignment: .leading, spacing: 24) { sections }
-                .padding(.bottom, 24)
-        }
-        .scrollClipDisabled()
-        .tvPinnedPageAction(horizontalInset: 0) {
-            addLink.buttonStyle(.bordered).buttonBorderShape(.circle).controlSize(.regular)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 40) { sections }
+                    .padding(.vertical, 28)
+            }
+            .scrollClipDisabled()
         }
         .ignoresSafeArea(edges: .top)
         .background(TVAmbientBackground())
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
-        .frame(maxWidth: LucentUI.sourceContentWidth)
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, NativeLayout.pageInset)
+        .tvPageMargins()
         #elseif os(macOS)
         ScrollView {
             VStack(alignment: .leading, spacing: 24) { sections }
@@ -406,31 +429,14 @@ struct ServerLineManagementView: View {
         .navigationTitle("线路管理")
         .toolbar {
             ToolbarItem(placement: .cancellationAction) { Button("完成") { dismiss() } }
-            ToolbarItem(placement: .primaryAction) {
-                Button { editing = EditorRoute() } label: { addLabel }
-                    .disabled(!canEdit)
-            }
         }
         #else
         List { sections }
             .listStyle(.insetGrouped)
             .modifier(LucentSettingsPageStyle())
             .navigationTitle("线路管理")
-            .toolbar { ToolbarItem(placement: .primaryAction) { addLink } }
+            .lucentNavigationTitleStyle()
         #endif
-    }
-
-    private var addLabel: some View {
-        Label("新增线路", systemImage: "plus").labelStyle(.iconOnly)
-    }
-
-    private var addLink: some View {
-        NavigationLink {
-            editor(line: nil).lucentSecondaryPage()
-        } label: {
-            addLabel
-        }
-        .disabled(!canEdit)
     }
 
     @ViewBuilder private var sections: some View {
@@ -439,10 +445,8 @@ struct ServerLineManagementView: View {
                 lineLabel(name: configuration.name, address: configuration.primary, symbol: "server.rack")
             }
             lineSection("备用线路") {
-                if configuration.backups.isEmpty {
-                    #if os(tvOS)
-                    TVSourceEmptySection(title: "尚未添加备用线路")
-                    #elseif os(macOS)
+                if configuration.backups.isEmpty && !canEdit {
+                    #if os(macOS)
                     MacSourceEmptyRow("尚未添加备用线路")
                     #else
                     Text("尚未添加备用线路").foregroundStyle(.secondary)
@@ -452,6 +456,18 @@ struct ServerLineManagementView: View {
                     backupRow(line, index: index, count: configuration.backups.count)
                     #if os(macOS)
                     if index < configuration.backups.count - 1 { Divider() }
+                    #endif
+                }
+                if canEdit {
+                    Button { editing = EditorRoute() } label: {
+                        Label("新增备用线路", systemImage: "plus.circle")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 10)
+                            .contentShape(Rectangle())
+                    }
+                    #if os(tvOS)
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.roundedRectangle(radius: 20))
                     #endif
                 }
             }
@@ -488,7 +504,7 @@ struct ServerLineManagementView: View {
 
     private func backupRow(_ line: ServerConnectionLine, index: Int, count: Int) -> some View {
         Button { editing = EditorRoute(line: line) } label: {
-            lineLabel(name: line.name, address: line.address, symbol: "point.3.connected.trianglepath.dotted")
+            lineLabel(name: line.name, address: line.address, symbol: "\(index + 1).circle", editable: canEdit)
         }
         #if os(tvOS)
         .buttonStyle(.borderless)
@@ -505,18 +521,23 @@ struct ServerLineManagementView: View {
         }
     }
 
-    private func lineLabel(name: String, address: String, symbol: String) -> some View {
-        HStack(spacing: 12) {
+    private func lineLabel(name: String, address: String, symbol: String, editable: Bool = false) -> some View {
+        HStack(spacing: 16) {
             #if os(tvOS)
-            TVSourceCardLabel.icon(symbol)
+            Image(systemName: symbol)
+                .font(.system(size: 42, weight: .medium))
+                .frame(width: 88, height: 88)
+                .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 18))
             #else
             Image(systemName: symbol).font(.title2).frame(width: 28).foregroundStyle(.secondary)
             #endif
             VStack(alignment: .leading, spacing: 4) {
-                Text(name).font(.subheadline.weight(.semibold)).lineLimit(1)
-                Text(address).font(.caption).foregroundStyle(.secondary)
+                Text(name).font(.headline).lineLimit(1)
+                Text(address).font(.subheadline).foregroundStyle(.secondary)
                     .lineLimit(1).truncationMode(.middle)
             }
+            Spacer(minLength: 0)
+            if editable { Image(systemName: "pencil").accessibilityLabel("编辑线路") }
         }
         #if os(tvOS)
         .tvFileSourceRowSurface()
@@ -540,7 +561,7 @@ struct ServerLineManagementView: View {
     }
 
     private func move(_ line: ServerConnectionLine, by offset: Int) {
-        guard var lines = configuration?.backups,
+        guard canEdit, var lines = configuration?.backups,
               let index = lines.firstIndex(where: { $0.id == line.id }),
               lines.indices.contains(index + offset) else { return }
         lines.swapAt(index, index + offset)
@@ -569,11 +590,11 @@ private struct ServerLineEditor: View {
             #if os(macOS)
             MacConnectionSheet(title: title, height: 400, cancel: { dismiss() }) {
                 Section {
-                    nameField
-                    ServerProtocolControl(selection: $draft.usesHTTPS)
-                    addressField
-                    pathField
-                    portField
+                    LabeledContent("名称") { nameField }
+                    LabeledContent("协议") { ServerProtocolControl(selection: $draft.usesHTTPS) }
+                    LabeledContent("服务器地址") { addressField }
+                    LabeledContent("路径") { pathField }
+                    LabeledContent("端口号") { portField }
                 }
             } action: { saveButton }
             #elseif os(tvOS)
@@ -588,7 +609,6 @@ private struct ServerLineEditor: View {
                     .padding(.bottom, 30)
                 }
                 .scrollClipDisabled()
-                .padding(.horizontal, 24)
             }
             #else
             ScrollView {
@@ -598,7 +618,6 @@ private struct ServerLineEditor: View {
             .navigationTitle(title)
             .lucentNavigationTitleStyle()
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) { saveButton }
             }
             #endif

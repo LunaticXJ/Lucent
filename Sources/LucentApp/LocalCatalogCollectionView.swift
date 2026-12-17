@@ -98,18 +98,22 @@ struct LocalCatalogArtwork: View {
     let item: MediaItem
     var landscape = false
     var backdropOnly = false
-    private var url: URL? {
-        let hasBackdrop = landscape && item.metadata?.backdropPath != nil
-        let path = hasBackdrop || backdropOnly ? item.metadata?.backdropPath : item.metadata?.posterPath
-        return path.flatMap { URL(string: "https://image.tmdb.org/t/p/\(hasBackdrop ? "w780" : "w500")\($0)") }
-    }
+    @Environment(\.displayScale) private var displayScale
+
     var body: some View {
-        let file = backdropOnly ? nil : library.posterURL(for: item)
-        let target = file ?? url
-        LucentRemoteArtwork(request: target.map { URLRequest(url: $0) },
-            cacheKey: file.map { "local|\(item.id)|\($0.lastPathComponent)" } ?? "tmdb|\(url?.absoluteString ?? "")",
-            maximumPixels: landscape ? 780 : 750,
-            symbol: item.identity?.seriesName == nil ? "film" : "tv")
+        GeometryReader { proxy in
+            let width = ArtworkSize.card(proxy.size.width, scale: displayScale)
+            let file = backdropOnly ? nil : library.posterURL(for: item)
+            let backdrop = landscape || backdropOnly ? item.metadata?.backdropPath : nil
+            let path = backdrop ?? (backdropOnly ? nil : item.metadata?.posterPath)
+            let url = path.flatMap {
+                URL(string: "https://image.tmdb.org/t/p/\(ArtworkSize.tmdb(width, backdrop: backdrop != nil))\($0)")
+            }
+            LucentRemoteArtwork(request: (file ?? url).map { URLRequest(url: $0) },
+                cacheKey: file.map { "local|\(item.id)|\($0.lastPathComponent)" } ?? "tmdb|\(url?.absoluteString ?? "")",
+                maximumPixels: landscape ? width : width * 3 / 2,
+                symbol: item.identity?.seriesName == nil ? "film" : "tv")
+        }
     }
 }
 
@@ -187,6 +191,17 @@ struct LocalCatalogCollectionView: View {
         }
         return reversedSort ? Array(sorted.reversed()) : sorted
     }
+    private func chooseSort(_ option: Sort) {
+        reversedSort = sort == option ? !reversedSort : false
+        sort = option
+    }
+
+    #if os(tvOS)
+    @State private var showSort = false
+    @State private var showWatched = false
+    @State private var showGenres = false
+    private var filterMenu: some View { TVSortHint() }
+    #else
     private var filterMenu: some View {
         Menu {
             Section {
@@ -196,10 +211,7 @@ struct LocalCatalogCollectionView: View {
                     let direction = selected ? (ascending ? " ↑" : " ↓") : ""
                     Toggle(isOn: Binding(
                         get: { sort == option },
-                        set: { _ in
-                            reversedSort = sort == option ? !reversedSort : false
-                            sort = option
-                        }
+                        set: { _ in chooseSort(option) }
                     )) {
                         Text(option.title.lucentLocalized + direction)
                     }
@@ -221,6 +233,7 @@ struct LocalCatalogCollectionView: View {
         .buttonStyle(.automatic)
         .accessibilityLabel("排序与筛选")
     }
+    #endif
 
     private var gridInset: CGFloat {
         #if os(tvOS)
@@ -352,6 +365,34 @@ struct LocalCatalogCollectionView: View {
             #endif
         }
         .lucentCollectionChrome(title: collection.title, televisionMorePage: true) { if selectedCollection == nil && selectedItemID == nil { filterMenu } }
+        #if os(tvOS)
+        .onPlayPauseCommand {
+            if selectedCollection == nil && selectedItemID == nil { showSort = true }
+        }
+        .alert("排序", isPresented: $showSort) {
+            ForEach(Sort.allCases) { option in
+                let ascending = (option == .title) != reversedSort
+                let direction = sort == option ? (ascending ? " ↑" : " ↓") : ""
+                Button((sort == option ? "✓ " : "") + option.title.lucentLocalized + direction) { chooseSort(option) }
+            }
+            Button("观看状态") { showWatched = true }
+            if !genres.isEmpty { Button("题材") { showGenres = true } }
+            Button("取消", role: .cancel) {}
+        }
+        .alert("观看状态", isPresented: $showWatched) {
+            ForEach(["all", "unwatched", "watched"], id: \.self) { value in
+                let title = value == "all" ? "全部" : (value == "unwatched" ? "未观看" : "已观看")
+                Button((watched == value ? "✓ " : "") + title.lucentLocalized) { watched = value }
+            }
+            Button("取消", role: .cancel) {}
+        }
+        .alert("题材", isPresented: $showGenres) {
+            ForEach(["全部题材"] + genres, id: \.self) { value in
+                Button((genre == value ? "✓ " : "") + value.lucentLocalized) { genre = value }
+            }
+            Button("取消", role: .cancel) {}
+        }
+        #endif
         .navigationDestination(item: $selectedCollection) { destination in
             Group {
                 LocalCatalogCollectionView(collection: destination, detailPresented: $detailPresented,
@@ -550,17 +591,26 @@ private struct LucentFavoriteCard: View {
 
     private var metadata: LibraryStore.CardMetadata? { metadataKey.flatMap { library.cardMetadata[$0] } }
 
+    @Environment(\.displayScale) private var posterScale
+    private var posterPixels: Int {
+        #if os(iOS)
+        LucentUI.catalogPosterRequestWidth
+        #else
+        ArtworkSize.card(NativeLayout.gridMaximum, scale: posterScale)
+        #endif
+    }
+
     private var request: URLRequest? {
         switch item.location {
         case .embyItem(let id, let remoteID):
             if let source = library.embySources.first(where: { $0.id == id }),
                let token = try? KeychainPasswordStore.embyToken(for: id) {
-                return EmbyClient.posterRequest(source: source, token: token, itemID: remoteID)
+                return EmbyClient.posterRequest(source: source, token: token, itemID: remoteID, maxWidth: posterPixels)
             }
         case .jellyfinItem(let id, let remoteID):
             if let source = library.jellyfinSources.first(where: { $0.id == id }),
                let token = try? KeychainPasswordStore.jellyfinToken(for: id) {
-                return JellyfinClient.posterRequest(source: source, token: token, itemID: remoteID)
+                return JellyfinClient.posterRequest(source: source, token: token, itemID: remoteID, maxWidth: posterPixels)
             }
         case .plexItem(let id, _, _):
             if let source = library.plexSources.first(where: { $0.id == id }),
@@ -579,7 +629,7 @@ private struct LucentFavoriteCard: View {
         case .plexItem(let source, let id, _): key = "plex|\(source)|\(id)"
         default: key = "favorites|\(item.id)|\(item.metadata?.posterPath ?? "")"
         }
-        return LucentRemoteArtwork(request: request, cacheKey: key)
+        return LucentRemoteArtwork(request: request, cacheKey: "\(key)|w\(posterPixels)", maximumPixels: posterPixels * 3 / 2)
     }
 
     @ViewBuilder private var artwork: some View {

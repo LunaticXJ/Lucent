@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="320" height="208" viewBox="0 0 320 208">
+  <defs>
+    <linearGradient id="film" x2="0%" y2="100%">
+      <stop stop-color="#529ED6"/><stop offset="1" stop-color="#203E61"/>
+    </linearGradient>
+    <linearGradient id="slate" x2="0%" y2="100%">
+      <stop stop-color="#8CD9E8"/><stop offset="1" stop-color="#397DBD"/>
+    </linearGradient>
+    <linearGradient id="play" x2="80%" y2="100%">
+      <stop stop-color="#A2F5D9"/><stop offset="1" stop-color="#46BEAD"/>
+    </linearGradient>
+  </defs>
+  <g transform="rotate(-10 80 104)">
+    <rect x="15" y="13" width="130" height="182" rx="14" fill="url(#film)"/>
+    <path fill="#152D46" d="M43 30H130V96H43ZM43 111H130V178H43Z"/>
+    <path fill="#C0E5F7" d="M23 30h12v14H23zM23 57h12v14H23zM23 84h12v14H23zM23 111h12v14H23zM23 138h12v14H23zM23 165h12v14H23z"/>
+  </g>
+  <g transform="rotate(-2 160 104)">
+    <rect x="95" y="13" width="130" height="182" rx="14" fill="url(#slate)"/>
+    <path fill="#203F60" d="M95 27Q95 13 109 13H211Q225 13 225 27V51H95Z"/>
+    <path fill="#E1F2FF" d="M98 44l18-26h18l-18 26zM135 44l18-26h18l-18 26zM172 44l18-26h18l-18 26z"/>
+    <path stroke="#D4EBFF" stroke-width="6" stroke-linecap="round" d="M113 79h48M113 100h31"/>
+  </g>
+  <g transform="rotate(9 240 104)">
+    <rect x="175" y="13" width="130" height="182" rx="14" fill="url(#play)"/>
+    <circle cx="240" cy="104" r="48" fill="#063849" fill-opacity=".34"/>
+    <path fill="#FFFFFF" d="M224 78Q224 71 231 75L270 99Q278 104 270 109L231 133Q224 137 224 130Z"/>
+  </g>
+</svg>

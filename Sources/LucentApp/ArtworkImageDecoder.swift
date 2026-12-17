@@ -1,8 +1,35 @@
 import Foundation
 import ImageIO
-#if os(iOS) || os(tvOS)
 import CoreImage
-#endif
+
+/// Bucket requests by rendered pixels so resizing a window doesn't create a cache entry per point.
+enum ArtworkSize {
+    static let pixelBudget = 4096 * 2304
+
+    static func card(_ points: CGFloat, scale: CGFloat) -> Int {
+        let pixels = points * scale
+        return [240, 350, 500, 600, 780, 960, 1280].first { CGFloat($0) >= pixels } ?? 1280
+    }
+
+    static func hero(width: CGFloat, height: CGFloat, scale: CGFloat) -> Int {
+        let pixels = max(width, height * 16 / 9) * scale
+        return [780, 1280, 1600, 1920, 2560, 3200, 3840].first { CGFloat($0) >= pixels } ?? 4096
+    }
+
+    static func backdropTarget(width: CGFloat, height: CGFloat, scale: CGFloat) -> CGSize {
+        #if os(iOS)
+        return CGSize(width: (width * scale).rounded(), height: (height * scale).rounded())
+        #else
+        let pixels = CGFloat(hero(width: width, height: height, scale: scale))
+        return CGSize(width: pixels, height: pixels * 9 / 16)
+        #endif
+    }
+
+    static func tmdb(_ width: Int, backdrop: Bool) -> String {
+        if backdrop { return width <= 780 ? "w780" : width <= 1280 ? "w1280" : "original" }
+        return width <= 342 ? "w342" : width <= 500 ? "w500" : width <= 780 ? "w780" : "original"
+    }
+}
 
 @MainActor
 enum ArtworkImageDecoder {
@@ -21,10 +48,10 @@ enum ArtworkImageDecoder {
         guard let target else { return "\(key)|\(maximumPixelSize)" }
         return "\(key)|fill|\(Int(target.width.rounded(.up)))x\(Int(target.height.rounded(.up)))|\(budget)|\(maximumPixelSize)"
     }
-    static func cachedImage(key: String, maximumPixelSize: Int, targetPixelSize: CGSize? = nil, maximumDecodedPixels: Int = 8_000_000) -> LucentPlatformImage? {
+    static func cachedImage(key: String, maximumPixelSize: Int, targetPixelSize: CGSize? = nil, maximumDecodedPixels: Int = ArtworkSize.pixelBudget) -> LucentPlatformImage? {
         cache.object(forKey: variantKey(key, maximumPixelSize, targetPixelSize, maximumDecodedPixels) as NSString)
     }
-    static func image(data: Data, key: String, maximumPixelSize: Int, targetPixelSize: CGSize? = nil, maximumDecodedPixels: Int = 8_000_000) async -> LucentPlatformImage? {
+    static func image(data: Data, key: String, maximumPixelSize: Int, targetPixelSize: CGSize? = nil, maximumDecodedPixels: Int = ArtworkSize.pixelBudget) async -> LucentPlatformImage? {
         let cacheKey = variantKey(key, maximumPixelSize, targetPixelSize, maximumDecodedPixels) as NSString
         if let image = cache.object(forKey: cacheKey) { return image }
         let taskKey = cacheKey as String
@@ -69,19 +96,25 @@ enum ArtworkImageDecoder {
         if generation == epoch { cache.setObject(image, forKey: cacheKey, cost: decoded.bytesPerRow * decoded.height) }
         return image
     }
-    #if os(iOS) || os(tvOS)
     private static let blurContext = CIContext(options: [.cacheIntermediates: false])
     private static let softened = NSMapTable<LucentPlatformImage, LucentPlatformImage>(keyOptions: [.weakMemory, .objectPointerPersonality], valueOptions: .strongMemory)
     /// Prepare the decorative blur once at thumbnail resolution, outside the render loop.
     static func softenedImage(_ image: LucentPlatformImage) async -> LucentPlatformImage? {
         if let cached = softened.object(forKey: image) { return cached }
+        #if os(macOS)
+        guard let original = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        #else
         guard let original = image.cgImage else { return nil }
+        #endif
         let context = blurContext
         let epoch = generation
         let result = await Task.detached(priority: .utility) {
             #if os(tvOS)
             let thumbnailLimit: CGFloat = 320
             let blurFraction: CGFloat = 42 / 1920
+            #elseif os(macOS)
+            let thumbnailLimit: CGFloat = 320
+            let blurFraction: CGFloat = 42 / 1280
             #else
             let thumbnailLimit: CGFloat = 192
             let blurFraction: CGFloat = 0.068
@@ -94,18 +127,19 @@ enum ArtworkImageDecoder {
         }.value
         guard !Task.isCancelled, let result else { return nil }
         if let cached = softened.object(forKey: image) { return cached }
+        #if os(macOS)
+        let prepared = LucentPlatformImage(cgImage: result, size: image.size)
+        #else
         let prepared = LucentPlatformImage(cgImage: result)
+        #endif
         if generation == epoch { softened.setObject(prepared, forKey: image) }
         return prepared
     }
-    #endif
     static func clear() {
         generation &+= 1
         cache.removeAllObjects()
         decoding.removeAll()
-        #if os(iOS) || os(tvOS)
         softened.removeAllObjects()
         blurContext.clearCaches()
-        #endif
     }
 }

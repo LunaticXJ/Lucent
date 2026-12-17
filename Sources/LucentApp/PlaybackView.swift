@@ -11,20 +11,20 @@ private struct EpisodeCardArtwork: View {
     let itemID: String
     let storedItem: MediaItem?
     let currentLocation: MediaLocation
-    private var server: (base: String, token: String)? {
+    private var server: (base: String, token: String, sourceID: UUID)? {
         switch currentLocation {
         case .embyItem(let id, _):
             if let source = library.embySources.first(where: { $0.id == id }),
-               let token = try? KeychainPasswordStore.embyToken(for: id) { return (source.baseAddress, token) }
+               let token = try? KeychainPasswordStore.embyToken(for: id) { return (source.baseAddress, token, id) }
         case .jellyfinItem(let id, _):
             if let source = library.jellyfinSources.first(where: { $0.id == id }),
-               let token = try? KeychainPasswordStore.jellyfinToken(for: id) { return (source.baseAddress, token) }
+               let token = try? KeychainPasswordStore.jellyfinToken(for: id) { return (source.baseAddress, token, id) }
         default: break
         }
         return nil
     }
     var body: some View {
-        SeriesArtwork(baseAddress: server?.base, token: server?.token, itemID: itemID, backdrop: true,
+        SeriesArtwork(baseAddress: server?.base, sourceID: server?.sourceID, token: server?.token, itemID: itemID, backdrop: true,
             fallback: storedItem.flatMap { library.posterURL(for: $0) },
             preferredURL: storedItem?.catalogEpisode?.stillPath.flatMap { URL(string: "https://image.tmdb.org/t/p/w780\($0)") },
             maximumWidth: 500)
@@ -66,51 +66,15 @@ enum PlayerControlStyle {
 }
 
 #if os(tvOS)
-// Swiftfin's SupplementTabView isolates player options in a UIKit hosting
-// controller and hands off focus after presentation. Keep the same boundary
-// here while hosting Lucent's own options and shared playback session.
-private struct TelevisionPlayerPanelHost<Content: View>: UIViewControllerRepresentable {
-    let content: Content
-    let onPresented: () -> Void
-
-    func makeUIViewController(context: Context) -> Controller {
-        let controller = Controller(rootView: content)
-        controller.onPresented = onPresented
-        controller.safeAreaRegions = []
-        controller.view.backgroundColor = .clear
-        return controller
-    }
-
-    func updateUIViewController(_ controller: Controller, context: Context) {
-        controller.rootView = content
-        controller.onPresented = onPresented
-    }
-
-    final class Controller: UIHostingController<Content> {
-        var onPresented: (() -> Void)?
-
-        override func viewDidAppear(_ animated: Bool) {
-            super.viewDidAppear(animated)
-            UIFocusSystem(for: self)?.requestFocusUpdate(to: self)
-            setNeedsFocusUpdate()
-            updateFocusIfNeeded()
-            onPresented?()
-        }
-
-
-    }
-}
-
 private struct TelevisionPlayerOverlayBackHandler: UIViewRepresentable {
     let enabled: Bool
     let seekingEnabled: Bool
-    let seekingWithTapEnabled: Bool
     let autoScanning: Bool
     let verticalNavigationEnabled: Bool
     let moveVertically: (Bool) -> Void
     let action: () -> Void
     let seek: (Int) -> Void
-    let tap: (Int) -> Void
+    let release: () -> Void
 
     func makeUIView(context: Context) -> ObserverView {
         ObserverView()
@@ -120,15 +84,14 @@ private struct TelevisionPlayerOverlayBackHandler: UIViewRepresentable {
         view.action = action
         view.recognizer.isEnabled = enabled
         view.seek = seek
-        view.tap = tap
+        view.release = release
         view.moveVertically = moveVertically
         view.upTap.isEnabled = verticalNavigationEnabled
         view.downTap.isEnabled = verticalNavigationEnabled
         view.autoScanning = autoScanning
-        view.backward.isEnabled = seekingEnabled
-        view.forward.isEnabled = seekingEnabled
-        view.backwardTap.isEnabled = seekingWithTapEnabled && !autoScanning
-        view.forwardTap.isEnabled = seekingWithTapEnabled && !autoScanning
+        for direction in [view.backward, view.forward] where direction.isEnabled != seekingEnabled {
+            direction.isEnabled = seekingEnabled
+        }
         view.updateDirectionalPressMode()
     }
 
@@ -139,14 +102,12 @@ private struct TelevisionPlayerOverlayBackHandler: UIViewRepresentable {
     final class ObserverView: UIView {
         var action: (() -> Void)?
         var seek: ((Int) -> Void)?
-        var tap: ((Int) -> Void)?
+        var release: (() -> Void)?
         var moveVertically: ((Bool) -> Void)?
         var autoScanning = false
         private let holdDuration: TimeInterval = 0.35
         lazy var backward = makeDirectionRecognizer(.leftArrow)
         lazy var forward = makeDirectionRecognizer(.rightArrow)
-        lazy var backwardTap = makeDirectionTap(.leftArrow, requiring: backward)
-        lazy var forwardTap = makeDirectionTap(.rightArrow, requiring: forward)
 
         lazy var upTap = makeVerticalTap(.upArrow)
         lazy var downTap = makeVerticalTap(.downArrow)
@@ -160,18 +121,6 @@ private struct TelevisionPlayerOverlayBackHandler: UIViewRepresentable {
 
         @objc private func handleVerticalTap(_ recognizer: UITapGestureRecognizer) {
             moveVertically?(recognizer === upTap)
-        }
-
-        private func makeDirectionTap(_ direction: UIPress.PressType, requiring hold: UILongPressGestureRecognizer) -> UITapGestureRecognizer {
-            let recognizer = UITapGestureRecognizer(target: self, action: #selector(handleDirectionTap))
-            recognizer.allowedPressTypes = [NSNumber(value: direction.rawValue)]
-            recognizer.allowedTouchTypes = []
-            recognizer.require(toFail: hold)
-            return recognizer
-        }
-
-        @objc private func handleDirectionTap(_ recognizer: UITapGestureRecognizer) {
-            tap?(recognizer === backwardTap ? -1 : 1)
         }
 
         private func makeDirectionRecognizer(_ direction: UIPress.PressType) -> UILongPressGestureRecognizer {
@@ -201,8 +150,10 @@ private struct TelevisionPlayerOverlayBackHandler: UIViewRepresentable {
                 // A scan adjustment owns the press from key-down and fires once
                 // on release. The hold that started scanning must not also adjust it.
                 if adjustsScan && autoScanning { seek?(direction) }
+                release?()
                 recognizer.minimumPressDuration = autoScanning ? 0 : holdDuration
             case .cancelled:
+                release?()
                 recognizer.minimumPressDuration = autoScanning ? 0 : holdDuration
             default:
                 break
@@ -220,14 +171,137 @@ private struct TelevisionPlayerOverlayBackHandler: UIViewRepresentable {
         override func didMoveToWindow() {
             super.didMoveToWindow()
             detachRecognizer()
-            for recognizer in [recognizer, backward, forward, backwardTap, forwardTap, upTap, downTap] { window?.addGestureRecognizer(recognizer) }
+            for recognizer in [recognizer, backward, forward, upTap, downTap] { window?.addGestureRecognizer(recognizer) }
         }
 
         func detachRecognizer() {
-            for recognizer in [recognizer, backward, forward, backwardTap, forwardTap, upTap, downTap] { recognizer.view?.removeGestureRecognizer(recognizer) }
+            for recognizer in [recognizer, backward, forward, upTap, downTap] { recognizer.view?.removeGestureRecognizer(recognizer) }
         }
 
         @objc private func handleBack() { action?() }
+    }
+}
+
+extension View {
+    func televisionOption(_ focus: FocusState<String?>.Binding, id: String) -> some View {
+        focused(focus, equals: id).playerSettingRow()
+    }
+
+    var televisionPickerIndicator: some View {
+        Image(systemName: "chevron.up.chevron.down")
+            .imageScale(.small)
+            .accessibilityHidden(true)
+    }
+}
+
+// Compare snapshots, never live bindings: old and new bindings read the same
+// storage. Playback clock ticks must not refresh an open native menu.
+struct TelevisionSettingMenu<Value: Hashable & Sendable>: View, Equatable {
+    let title: LocalizedStringKey
+    let value: String
+    let current: Value
+    let choices: [Value]
+    let labels: [String]
+    let select: (Value) -> Void
+
+    init(title: LocalizedStringKey, selection: Binding<Value>, choices: [Value],
+         format: (Value) -> String) {
+        self.title = title
+        self.current = selection.wrappedValue
+        self.value = format(selection.wrappedValue)
+        self.choices = choices
+        self.labels = choices.map(format)
+        self.select = { selection.wrappedValue = $0 }
+    }
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.title == rhs.title && lhs.current == rhs.current && lhs.value == rhs.value
+            && lhs.choices == rhs.choices && lhs.labels == rhs.labels
+    }
+
+    var body: some View {
+        Menu {
+            Picker(title, selection: Binding(get: { current }, set: select)) {
+                ForEach(choices.indices, id: \.self) { index in
+                    Text(labels[index]).tag(choices[index])
+                }
+            }.pickerStyle(.inline)
+        } label: {
+            HStack {
+                Text(title)
+                Spacer(minLength: 6)
+                HStack(spacing: 6) {
+                    Text(value).lineLimit(1)
+                    televisionPickerIndicator
+                }.fixedSize(horizontal: true, vertical: false)
+            }
+            .frame(maxWidth: .infinity, minHeight: 36)
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .playerSettingRow()
+        .accessibilityLabel(Text(title))
+        .accessibilityValue(Text(value))
+    }
+}
+
+// A single persistent glass surface follows focus. Rows never animate their
+// own glass material out while the next row is gaining focus.
+private struct TelevisionHighlightBounds: PreferenceKey {
+    static var defaultValue: Anchor<CGRect>? { nil }
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        if let next = nextValue() { value = next }
+    }
+}
+
+private struct TelevisionOptionStyle: ButtonStyle {
+    let expands: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        LabelBody(label: configuration.label, expands: expands)
+    }
+
+    private struct LabelBody: View {
+        @Environment(\.isFocused) private var focused
+        let label: ButtonStyleConfiguration.Label
+        let expands: Bool
+
+        var body: some View {
+            label
+                .padding(.horizontal, expands ? 22 : 0)
+                .frame(maxWidth: expands ? .infinity : nil, minHeight: 56,
+                       alignment: expands ? .leading : .center)
+                .contentShape(Rectangle())
+                .anchorPreference(key: TelevisionHighlightBounds.self, value: .bounds) {
+                    focused ? $0 : nil
+                }
+        }
+    }
+}
+
+private struct TelevisionPanelHighlight: ViewModifier {
+    func body(content: Content) -> some View {
+        content.backgroundPreferenceValue(TelevisionHighlightBounds.self) { anchor in
+            GeometryReader { proxy in
+                let rect = anchor.map { proxy[$0] } ?? .zero
+                Group {
+                    if #available(tvOS 26, *) {
+                        Color.clear.glassEffect(.regular.tint(.white.opacity(0.28)), in: Capsule())
+                    } else {
+                        Capsule().fill(.regularMaterial)
+                    }
+                }
+                .frame(width: rect.width, height: rect.height)
+                .position(x: rect.midX, y: rect.midY)
+                .opacity(anchor == nil ? 0 : 1)
+            }
+            .clipped()
+            .allowsHitTesting(false)
+            .transaction { transaction in
+                transaction.animation = nil
+                transaction.disablesAnimations = true
+            }
+        }
     }
 }
 
@@ -240,29 +314,23 @@ private struct TelevisionSeekButtonStyle: ButtonStyle {
 struct TelevisionPlaybackAdjustmentRow: View {
     let title: LocalizedStringKey
     let value: String
-    var detail: LocalizedStringKey? = nil
     let decreaseLabel: LocalizedStringKey
     let increaseLabel: LocalizedStringKey
     let decrease: () -> Void
     let increase: () -> Void
 
     var body: some View {
-        HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.system(size: 22, weight: .medium))
-                if let detail {
-                    Text(detail).font(.system(size: 18)).foregroundStyle(.secondary)
-                }
-            }
-            .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 4)
+        HStack(spacing: 0) {
+            Text(title).font(.system(size: 22, weight: .medium))
+                .lineLimit(1).minimumScaleFactor(0.85)
+                .padding(.leading, 22)
+                .frame(maxWidth: .infinity, alignment: .leading)
             adjustmentButton(decreaseLabel, symbol: "minus", action: decrease)
             Text(value)
                 .font(.system(size: 20, weight: .semibold))
                 .lineLimit(1)
                 .minimumScaleFactor(0.85)
-                .frame(width: 104)
-                .layoutPriority(1)
+                .frame(width: 96)
             adjustmentButton(increaseLabel, symbol: "plus", action: increase)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -274,11 +342,46 @@ struct TelevisionPlaybackAdjustmentRow: View {
             Label(title, systemImage: symbol)
                 .labelStyle(.iconOnly)
                 .font(.system(size: 20, weight: .semibold))
-                .frame(width: 28)
+                .frame(width: 68, height: 56)
         }
+        .playerSettingRow(expands: false)
+        .frame(width: 68, height: 56)
     }
 }
 #endif
+
+extension View {
+    @ViewBuilder func playerSettingRow(expands: Bool = true) -> some View {
+        #if os(tvOS)
+        buttonStyle(TelevisionOptionStyle(expands: expands)).focusEffectDisabled()
+        #else
+        self
+        #endif
+    }
+}
+
+struct PlayerSettingAction: View {
+    let title: LocalizedStringKey
+    let role: ButtonRole?
+    let action: () -> Void
+
+    init(_ title: LocalizedStringKey, role: ButtonRole? = nil, action: @escaping () -> Void) {
+        self.title = title
+        self.role = role
+        self.action = action
+    }
+
+    var body: some View {
+        Button(role: role, action: action) {
+            Text(title)
+                #if os(tvOS)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                #endif
+        }
+        .playerSettingRow()
+    }
+}
 
 private struct PlayerOptionRow: View {
     let title: String
@@ -288,6 +391,21 @@ private struct PlayerOptionRow: View {
     var compactText = false
 
     var body: some View {
+        #if os(tvOS)
+        HStack(spacing: 16) {
+            Image(systemName: "checkmark")
+                .opacity(selected ? 1 : 0)
+                .accessibilityHidden(true)
+            Text(title).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            if let detail { Text(detail).monospacedDigit() }
+            if pending { LucentLoadingView().controlSize(.small) }
+        }
+        .font(.system(size: 23, weight: .medium))
+        .frame(minHeight: 36)
+        .contentShape(Rectangle())
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        #else
         HStack(spacing: 12) {
             Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                 .font(.system(size: PlayerControlStyle.scaled(19), weight: .medium))
@@ -305,7 +423,6 @@ private struct PlayerOptionRow: View {
         }
         .padding(.horizontal, 14).padding(.vertical, 12)
         .frame(maxWidth: .infinity, minHeight: PlayerControlStyle.rowHeight, alignment: .leading)
-        #if !os(tvOS)
         .background(selected ? PlayerControlStyle.selectedFill : .clear,
                     in: RoundedRectangle(cornerRadius: 15))
         .overlay(RoundedRectangle(cornerRadius: 15)
@@ -405,17 +522,20 @@ struct PlaybackView: View {
     @State private var televisionInitialFocusPending = true
     @Namespace private var playerFocusScope
     @Namespace private var televisionPanelFocusScope
+    @State private var pendingScanDirection: Int?
+    @State private var loadingTapTarget: Double?
     @State private var televisionScanRate = 0
-    @State private var televisionScanOrigin: (time: Double, rate: Float, playing: Bool)?
-    @State private var televisionUsesLiveScan = false
+    @State private var televisionScanOrigin: (time: Double, playing: Bool)?
     @State private var televisionBackHandledAt = Date.distantPast
     @FocusState private var focusedTelevisionPanelOption: String?
     @State private var televisionPanelReturnButton: ControlPanel?
     @State private var televisionPanelContentHeights: [ControlPanel: CGFloat] = [:]
     @State private var televisionPanelAnchors: [ControlPanel: CGRect] = [:]
     #endif
+    #if !os(tvOS)
     @State private var nextPromptDismissed = false
     @AppStorage("lucent.player.nextEpisodePrompt") private var nextEpisodePrompt = true
+    #endif
     #if os(macOS)
     @FocusState private var macPlaybackFocused: Bool
     @Environment(\.closeMacPlayback) private var closeMacPlayback
@@ -617,7 +737,7 @@ struct PlaybackView: View {
                         .id(danmaku.revision)
                         .zIndex(3.5)
                 }
-                if !isPreviewScanningForPlayback, !session.subtitleText.isEmpty {
+                if !isScanningForPlayback, !session.subtitleText.isEmpty {
                     Text(session.subtitleText)
                         .font(.system(size: PlayerControlStyle.scaled(22) * subtitleFontScale, weight: .semibold))
                         .multilineTextAlignment(.center)
@@ -654,6 +774,7 @@ struct PlaybackView: View {
             #endif
             #if os(iOS)
             playbackGestureSurface
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             PlaybackSystemVolume(control: gestureVolume)
                 .frame(width: 120, height: 20).offset(x: -10000).allowsHitTesting(false)
                 .onReceive(gestureVolume.changes) { level in
@@ -707,18 +828,16 @@ struct PlaybackView: View {
                 if !controlsLocked && primaryControlsVisible { playbackHeader }
                 #endif
                 Spacer(minLength: 0)
-                #if !os(tvOS)
+                #if os(macOS)
                 if primaryControlsVisible {
                     HStack {
-                        roundControl("锁定或解锁控制", systemImage: controlsLocked ? "lock.fill" : "lock.open") {
-                            controlsLocked.toggle()
-                        }
+                        playbackLockButton
                         Spacer()
                     }
                     .padding(.horizontal, 28)
                 }
-                #endif
                 Spacer(minLength: 0)
+                #endif
                 #if os(tvOS)
                 if !controlsLocked && controlsVisible && !showEpisodeList && secondaryPanel != .synopsis && secondaryPanel != .playlist {
                     televisionFooter.disabled(secondaryPanel != nil)
@@ -731,8 +850,18 @@ struct PlaybackView: View {
             #if os(tvOS)
             .ignoresSafeArea(.container, edges: .horizontal)
             .focusSection()
+            #elseif os(iOS)
+            .overlay(alignment: .leading) {
+                if primaryControlsVisible {
+                    playbackLockButton.padding(.leading, 28)
+                }
+            }
             #endif
             .simultaneousGesture(TapGesture().onEnded { lastControlInteraction = Date() })
+            #if os(iOS)
+            // Keep the full-screen control layer out of the touch path while hidden.
+            .allowsHitTesting(primaryControlsVisible)
+            #endif
             if !controlsVisible, !controlsLocked, secondaryPanel == nil, !showEpisodeList,
                !session.autoSkipSegments, let segment = session.activeSkipSegment {
                 VStack {
@@ -741,8 +870,14 @@ struct PlaybackView: View {
                         Spacer()
                         skipButton("跳过\(segment.title)") { session.skipSegment(segment) }
                     }.padding(.horizontal, 28)
-                }.padding(.bottom, session.completionReached && nextEpisodePrompt && !nextPromptDismissed && nextItem != nil ? 140 : 28)
+                }
+                #if os(tvOS)
+                .padding(.bottom, 28)
+                #else
+                .padding(.bottom, session.completionReached && nextEpisodePrompt && !nextPromptDismissed && nextItem != nil ? 140 : 28)
+                #endif
             }
+            #if !os(tvOS)
             if session.completionReached, nextEpisodePrompt, !nextPromptDismissed,
                let nextItem, !controlsLocked, secondaryPanel == nil, !showEpisodeList {
                 VStack {
@@ -766,6 +901,7 @@ struct PlaybackView: View {
                 .padding(.bottom, primaryControlsVisible ? 165 : 28)
                 .transition(.opacity)
             }
+            #endif
             #if os(tvOS)
             if let secondaryPanel, !isTelevisionBottomPanel(secondaryPanel) {
                 controlPanel(secondaryPanel)
@@ -778,14 +914,14 @@ struct PlaybackView: View {
             }
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: showEpisodeList)
             #endif
-            if session.isPreparing || session.isBuffering || session.isSeekingPlayback, session.message == nil,
+            if showsPlaybackLoading, session.message == nil,
                secondaryPanel == nil, !showEpisodeList {
                 loadingOverlay
                     .transition(.opacity)
                     .zIndex(10)
             }
         }
-        .animation(.easeInOut(duration: 0.2), value: session.isPreparing || session.isBuffering || session.isSeekingPlayback)
+        .animation(.easeInOut(duration: 0.2), value: showsPlaybackLoading)
         .ignoresSafeArea(edges: .vertical)
         .background(.black)
         #if !os(tvOS)
@@ -793,11 +929,14 @@ struct PlaybackView: View {
         .tint(.white)
         #endif
         .preferredColorScheme(.dark)
-        .sheet(isPresented: $showSubtitleSearch) {
-            SubtitleSearchView(item: library.items.first { $0.id == item.id } ?? item) { data, filename in
-                session.installExternalSubtitle(data, filename: filename)
-            }.environmentObject(library)
-        }
+        #if os(tvOS)
+        .fullScreenCover(isPresented: $showSubtitleSearch, onDismiss: {
+            revealTelevisionControls()
+            televisionPlaybackFocus = .panel(.subtitles)
+        }) { subtitleSearchPage }
+        #else
+        .sheet(isPresented: $showSubtitleSearch) { subtitleSearchPage }
+        #endif
         .task(id: "\(item.id)|\(danmakuEnabled)") {
             // 弹弹play 官方源仅在代码内置凭据已配置时可用。
             await danmaku.load(for: item, enabled: danmakuEnabled,
@@ -890,31 +1029,52 @@ struct PlaybackView: View {
                 televisionPlaybackFocus = .reveal
             }
         }
-        .onMoveCommand(perform: controlsVisible ? nil : { _ in revealTelevisionControls() })
-        .onChange(of: televisionPlaybackFocus) { _, _ in lastControlInteraction = Date() }
+        .onMoveCommand(perform: controlsVisible ? nil : { direction in
+            revealTelevisionControls()
+            guard session.isPreparing else { return }
+            if direction == .left { televisionTapSeek(direction: -1) }
+            if direction == .right { televisionTapSeek(direction: 1) }
+        })
+        .onChange(of: televisionPlaybackFocus) { _, focus in
+            lastControlInteraction = Date()
+            if isSeeking, case .panel = focus { finishTelevisionSeek(commit: false) }
+        }
         .onPlayPauseCommand {
             revealTelevisionControls()
             televisionSelectSeekTrack()
+            if !session.playbackRequested && primaryControlsVisible && !showSubtitleSearch && !controlsLocked {
+                televisionPlaybackFocus = .seek
+            }
         }
         .background {
             TelevisionPlayerOverlayBackHandler(
                 enabled: (secondaryPanel != nil || showEpisodeList || isSeeking) && !showSubtitleSearch,
-                seekingEnabled: canStartTelevisionScan,
-                seekingWithTapEnabled: canStartTelevisionScan && seekTrackFocused,
+                seekingEnabled: acceptsTelevisionScanPress,
                 autoScanning: isScanningForPlayback,
                 verticalNavigationEnabled: seekTrackFocused && primaryControlsVisible,
                 moveVertically: moveFocusFromTelevisionSeekTrack,
                 action: handleTelevisionBack,
                 seek: startTelevisionScan,
-                tap: { direction in
-                    guard !isScanningForPlayback else { return }
-                    shiftTelevisionSeek(by: Double(direction) * seekInterval)
-                }
+                release: { pendingScanDirection = nil }
             )
             .frame(width: 0, height: 0)
             .accessibilityHidden(true)
         }
         .onExitCommand(perform: handleTelevisionBack)
+        .onChange(of: acceptsTelevisionScanPress) { _, accepts in
+            if !accepts { pendingScanDirection = nil }
+        }
+        .onChange(of: televisionSeekAvailable) { _, available in
+            if available, let direction = pendingScanDirection {
+                pendingScanDirection = nil
+                startTelevisionScan(direction: direction)
+            }
+        }
+        .onChange(of: canCommitTelevisionTap) { _, ready in
+            guard ready, let target = loadingTapTarget else { return }
+            loadingTapTarget = nil
+            session.seek(to: target, interactive: true)
+        }
         .task(id: televisionScanRate) {
             guard televisionScanRate != 0 else { return }
             let clock = ContinuousClock()
@@ -925,16 +1085,12 @@ struct PlaybackView: View {
                 let now = clock.now
                 let elapsed = last.duration(to: now).components
                 last = now
-                if televisionUsesLiveScan {
-                    seekPosition = session.currentTime
-                } else {
-                    let seconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
-                    let direction = Double(televisionScanRate.signum())
-                    seekPosition = min(session.duration, max(0, seekPosition + direction * televisionScanMultiplier * seconds))
-                    session.preview(at: seekPosition, force: true)
-                }
+                let seconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
+                let direction = Double(televisionScanRate.signum())
+                seekPosition = min(session.duration, max(0, seekPosition + direction * televisionScanMultiplier * seconds))
+                session.preview(at: seekPosition, force: true)
                 let reachedStart = televisionScanRate < 0 && seekPosition <= 0
-                let reachedEnd = televisionScanRate > 0 && seekPosition >= max(0, session.duration - 0.3)
+                let reachedEnd = televisionScanRate > 0 && seekPosition >= session.duration
                 if reachedStart || reachedEnd { finishTelevisionSeek(commit: true) }
             }
         }
@@ -1017,6 +1173,13 @@ struct PlaybackView: View {
         }
     }
 
+    private var showsPlaybackLoading: Bool {
+        #if os(tvOS)
+        if session.awaitingSeekProgress && !isSeeking { return true }
+        #endif
+        return session.isPreparing || session.isBuffering || session.isSeekingPlayback
+    }
+
     private var loadingOverlay: some View {
         LucentLoadingView()
             .progressViewStyle(.circular)
@@ -1036,12 +1199,25 @@ struct PlaybackView: View {
         GeometryReader { geometry in
             ZStack(alignment: .bottom) {
                 Color.clear.allowsHitTesting(false).accessibilityHidden(true)
-                if showEpisodeList {
-                    televisionBottomDrawer(bottomInset: 12) {
-                        episodeCarouselContent
-                            .focusSection()
-                            .accessibilityAction(.escape, closeTelevisionPlayerOverlay)
+                if showEpisodeList || secondaryPanel == .synopsis {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if showEpisodeList {
+                            episodeCarouselContent.focusSection()
+                        } else {
+                            televisionSynopsis
+                                .padding(.horizontal, 28)
+                        }
                     }
+                    .padding(.horizontal, PlayerControlStyle.outerInset)
+                    .padding(.bottom, 54)
+                    .background {
+                        LinearGradient(colors: [.clear, .black.opacity(0.5), .black.opacity(0.82)],
+                                       startPoint: .top, endPoint: .bottom)
+                            .padding(.top, -130).padding(.bottom, -54)
+                            .allowsHitTesting(false)
+                    }
+                    .accessibilityAction(.escape, closeTelevisionPlayerOverlay)
+                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                 } else if let secondaryPanel, isTelevisionBottomPanel(secondaryPanel) {
                     let maximum = min(260, max(0, geometry.size.height - 110))
                     let optionsHeight = min(maximum, televisionPanelContentHeights[secondaryPanel] ?? 180)
@@ -1055,6 +1231,74 @@ struct PlaybackView: View {
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: showEpisodeList)
         }
         .ignoresSafeArea(.container, edges: [.horizontal, .bottom])
+    }
+
+    @FocusState private var focusedEpisodeID: String?
+
+    @State private var synopsisVideoStream: JellyfinItem.MediaSource.Stream?
+
+    private func synopsisSpecs(_ choice: EpisodeChoice?) -> String {
+        let report = session.diagnostics
+        let source = choice?.remote?.mediaSources?.first
+        let video = source?.mediaStreams?.first { $0.type?.lowercased() == "video" } ?? synopsisVideoStream
+        var values = [report.resolution, report.dynamicRange].compactMap { MediaInfoLabels.known($0) }
+        if let fps = video?.averageFrameRate, fps.isFinite, fps > 0 {
+            values.append("\(fps.formatted(.number.precision(.fractionLength(0...2)))) FPS")
+        } else if let codec = MediaInfoLabels.known(report.videoCodec) {
+            values.append(codec)
+        }
+        if let bits = source?.bitrate ?? video?.bitRate, bits > 0 {
+            values.append("\((Double(bits) / 1_000_000).formatted(.number.precision(.fractionLength(1)))) Mbps")
+        } else if let codec = MediaInfoLabels.known(report.audioCodec) {
+            values.append(codec)
+        }
+        return values.joined(separator: "  ·  ")
+    }
+
+    private var televisionSynopsis: some View {
+        let choice = episodeChoices.first { $0.id == currentEpisodeID || $0.item?.id == item.id }
+        let title = MediaInfoLabels.known(item.catalogEpisode?.name) ?? choice?.title ?? item.title
+        let summary = [item.catalogEpisode?.overview, choice?.remote?.overview, item.serverSummary, item.metadata?.summary]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty }
+        let specs = synopsisSpecs(choice)
+        return HStack(spacing: 28) {
+            EpisodeCardArtwork(itemID: currentEpisodeID, storedItem: item, currentLocation: item.location)
+                .frame(width: 384, height: 216)
+                .clipShape(RoundedRectangle(cornerRadius: 16))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 10) {
+                    if case .episode(_, let season, let number, _) = item.identity {
+                        Text("第\(season)季 第\(number)集")
+                    }
+                    if session.duration > 0 { Text(Self.timeLabel(session.duration)).monospacedDigit() }
+                }
+                .font(.system(size: 19, weight: .semibold))
+                Text(title).font(.system(size: 34, weight: .bold)).lineLimit(1)
+                Text(summary ?? "暂无简介".lucentLocalized)
+                    .font(.system(size: 22)).lineSpacing(3)
+                    .lineLimit(3...4).truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .lucentReadableFocus()
+                    .focusEffectDisabled()
+                if !specs.isEmpty {
+                    Text(specs).font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(height: 216)
+        .padding(26)
+        .lucentVideoGlass(radius: 26)
+        .overlay { RoundedRectangle(cornerRadius: 26).strokeBorder(.white.opacity(0.16)) }
+        .task(id: item.id) {
+            synopsisVideoStream = item.technicalInfo?.streams.first { $0.type?.lowercased() == "video" }
+        }
+    }
+
+    private static func televisionEpisodeCode(_ season: Int, _ episode: Int) -> String {
+        String(format: "S%d · E%02d", season, episode)
     }
 
     private func televisionBottomDrawer<Content: View>(bottomInset: CGFloat = 28,
@@ -1087,17 +1331,23 @@ struct PlaybackView: View {
     private var episodeCarouselContent: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 14) {
-                Text("选集")
+                #if !os(tvOS)
+                Text("播放列表")
                     .font(.system(size: PlayerControlStyle.scaled(16), weight: .semibold))
+                #endif
                 PlayerSeasonMenu(seasons: Array(Set(episodeChoices.map(\.season))).sorted(),
                                  selection: selectedEpisodeSeason) { selectedEpisodeSeason = $0 }
                     .equatable()
+                #if !os(tvOS)
                 Spacer()
+                #endif
                 if episodeLoading { LucentLoadingView().tint(.white) }
                 Text("\(filteredEpisodeChoices.count) 集")
                     .font(.caption).foregroundStyle(.white.opacity(0.65))
-                #if !os(tvOS)
-                Button("关闭选集", systemImage: "xmark") { showEpisodeList = false }
+                #if os(tvOS)
+                Spacer()
+                #else
+                Button("关闭播放列表", systemImage: "xmark") { showEpisodeList = false }
                     .labelStyle(.iconOnly)
                     .font(.system(size: PlayerControlStyle.scaled(14), weight: .semibold))
                     .frame(width: 44, height: 44)
@@ -1124,7 +1374,15 @@ struct PlaybackView: View {
                 }
                 #if os(tvOS)
                 .scrollClipDisabled()
-                #endif
+                .task(id: selectedEpisodeChoiceID) {
+                    let target = selectedEpisodeChoiceID
+                    guard filteredEpisodeChoices.contains(where: { $0.id == target }) else { return }
+                    proxy.scrollTo(target, anchor: .center)
+                    await Task.yield()
+                    guard !Task.isCancelled, showEpisodeList else { return }
+                    focusedEpisodeID = target
+                }
+                #else
                 .onAppear { proxy.scrollTo(selectedEpisodeChoiceID, anchor: .center) }
                 .onChange(of: episodeChoices.map(\.id)) { _, _ in
                     proxy.scrollTo(selectedEpisodeChoiceID, anchor: .center)
@@ -1134,20 +1392,19 @@ struct PlaybackView: View {
                         proxy.scrollTo(first.id, anchor: .leading)
                     }
                 }
+                #endif
             }
             .frame(height: episodeCarouselRowHeight, alignment: .top)
         }
+        #if !os(tvOS)
         .padding(.top, 18)
-        #if os(tvOS)
-        .padding(.bottom, 12)
-        #else
         .padding(.bottom, 20)
         #endif
     }
 
     private var episodeCardWidth: CGFloat {
         #if os(tvOS)
-        284
+        360
         #else
         190
         #endif
@@ -1156,7 +1413,7 @@ struct PlaybackView: View {
     // Horizontal ScrollView otherwise expands vertically to the player viewport.
     private var episodeCarouselRowHeight: CGFloat {
         #if os(tvOS)
-        236
+        286
         #else
         148
         #endif
@@ -1179,17 +1436,25 @@ struct PlaybackView: View {
             }
             .lucentContentButtonStyle()
             #if os(tvOS)
+            .focused($focusedEpisodeID, equals: choice.id)
             .prefersDefaultFocus(choice.id == selectedEpisodeChoiceID, in: playerFocusScope)
             #endif
             .accessibilityLabel(caption)
             .accessibilityValue(Text(choice.watched ? "已观看" : "未观看"))
             .accessibilityAddTraits(current ? .isSelected : [])
 
+            #if os(tvOS)
+            Text(choice.item?.catalogEpisode?.name ?? choice.title)
+                .font(.system(size: 24, weight: .semibold))
+                .lineLimit(1)
+                .accessibilityHidden(true)
+            #else
             caption
                 .font(.system(size: PlayerControlStyle.scaled(13), weight: current ? .semibold : .medium))
                 .foregroundStyle(current ? .white : .white.opacity(0.82))
                 .lineLimit(1)
                 .accessibilityHidden(true)
+            #endif
         }
         .frame(width: episodeCardWidth, alignment: .leading)
     }
@@ -1202,12 +1467,29 @@ struct PlaybackView: View {
             .overlay {
                 if current {
                     Color.black.opacity(0.22)
+                    #if os(tvOS)
+                    Image(systemName: "waveform")
+                        .font(.system(size: 40, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .shadow(radius: 4)
+                        .accessibilityHidden(true)
+                    #else
                     Image(systemName: "waveform")
                         .font(.system(size: PlayerControlStyle.scaled(24), weight: .semibold))
                         .foregroundStyle(.white)
                         .shadow(color: .black.opacity(0.6), radius: 3, y: 1)
+                    #endif
                 }
             }
+            #if os(tvOS)
+            .overlay(alignment: .topLeading) {
+                Text(verbatim: Self.televisionEpisodeCode(choice.season, choice.number))
+                    .font(.system(size: 17, weight: .bold))
+                    .padding(.horizontal, 12).padding(.vertical, 6)
+                    .background(.black.opacity(0.62), in: Capsule())
+                    .padding(12)
+            }
+            #endif
             .overlay(alignment: .topTrailing) {
                 if choice.watched {
                     Image(systemName: "checkmark")
@@ -1237,6 +1519,11 @@ struct PlaybackView: View {
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: 12))
+            #if os(tvOS)
+            .overlay {
+                if current { RoundedRectangle(cornerRadius: 12).strokeBorder(.white, lineWidth: 4) }
+            }
+            #endif
     }
 
     private var filteredEpisodeChoices: [EpisodeChoice] {
@@ -1372,6 +1659,12 @@ struct PlaybackView: View {
 
     private static let videoScaleSymbol = "aspectratio"
 
+    private var subtitleSearchPage: some View {
+        SubtitleSearchView(item: library.items.first { $0.id == item.id } ?? item, videoURL: session.activePlaybackURL) { data, filename in
+            session.installExternalSubtitle(data, filename: filename)
+        }.environmentObject(library)
+    }
+
     private var playbackHeader: some View {
         ZStack {
             #if os(macOS)
@@ -1499,7 +1792,7 @@ struct PlaybackView: View {
             HStack(spacing: 12) {
                 HStack(spacing: 0) {
                     if item.identity?.seriesName != nil {
-                        toolButton("选集", symbol: "list.bullet") {
+                        toolButton("播放列表", symbol: "list.bullet") {
                             showEpisodeList = true
                             lastControlInteraction = Date()
                         }
@@ -1641,18 +1934,42 @@ struct PlaybackView: View {
         else { session.togglePlayback() }
     }
 
-    private var canStartTelevisionScan: Bool {
-        guard !controlsLocked, secondaryPanel == nil, !showEpisodeList, !showSubtitleSearch,
-              session.duration.isFinite, session.duration > 0, !session.didFinish,
-              session.message == nil, session.engineSwitchTarget == nil else { return false }
-        return isScanningForPlayback || (!session.isPreparing && !session.isSeekingPlayback
-            && (seekTrackFocused || !controlsVisible))
+    // Hold recognition must survive a short seek, buffering, and focus transfer
+    // from the hidden-controls button to the timeline after pausing.
+    private var acceptsTelevisionScanPress: Bool {
+        scenePhase == .active && !controlsLocked && secondaryPanel == nil
+            && !showEpisodeList && !showSubtitleSearch && focusedTelevisionPanelButton == nil
+            && !session.didFinish && session.message == nil && session.engineSwitchTarget == nil
+    }
+
+    private var televisionSeekAvailable: Bool {
+        acceptsTelevisionScanPress && session.duration.isFinite && session.duration > 0
+    }
+
+    private var canCommitTelevisionTap: Bool {
+        !session.isPreparing && session.duration.isFinite && session.duration > 0
+            && !session.didFinish && session.message == nil && session.engineSwitchTarget == nil
+    }
+
+    private func televisionTapSeek(direction: Int) {
+        guard acceptsTelevisionScanPress, !isScanningForPlayback else { return }
+        let seconds = Double(direction) * seekInterval
+        lastControlInteraction = Date()
+        if isSeeking {
+            shiftTelevisionSeek(by: seconds)
+        } else if !canCommitTelevisionTap || loadingTapTarget != nil {
+            // Show the requested position without recording it as watched before the first frame.
+            let target = max(0, (loadingTapTarget ?? session.televisionSeekPosition) + seconds)
+            loadingTapTarget = televisionSeekAvailable ? min(target, session.duration) : target
+        } else {
+            session.skip(by: seconds)
+        }
     }
 
     private var televisionScanMultiplier: Double {
         let level = abs(televisionScanRate)
-        let multiplier = [0.0, 2, 12, 45, 150][level]
-        guard level >= 3 else { return multiplier }
+        let multiplier = [0.0, 12, 45, (45 + 150) / 2.0, 150][level]
+        guard level >= 2 else { return multiplier }
         if session.duration > 7200 { return multiplier * 1.5 }
         if session.duration < 1200 { return multiplier * 0.5 }
         return multiplier
@@ -1660,23 +1977,21 @@ struct PlaybackView: View {
 
     private func finishTelevisionSeek(commit: Bool, restorePosition: Bool = true) {
         let origin = televisionScanOrigin
-        let target = televisionUsesLiveScan ? session.currentTime : seekPosition
+        let target = seekPosition
         televisionScanRate = 0
         televisionScanOrigin = nil
-        televisionUsesLiveScan = false
         isSeeking = false
         lastControlInteraction = Date()
         guard let origin else {
-            if commit { session.seek(to: target) }
+            if commit { session.seek(to: target, interactive: true) }
             else { session.clearPreview() }
             return
         }
 
         session.setSystemPlayback(false, explicit: true)
-        session.setPlaybackRate(origin.rate)
         let destination = commit ? target : origin.time
-        if restorePosition, abs(session.currentTime - destination) > 0.15 {
-            session.seek(to: destination, resumeAfterSeek: commit || origin.playing)
+        if restorePosition, session.isSeekingPlayback || abs(session.currentTime - destination) > 0.15 {
+            session.seek(to: destination, resumeAfterSeek: commit || origin.playing, interactive: commit)
         } else {
             session.clearPreview()
             session.setSystemPlayback(commit || origin.playing, explicit: true)
@@ -1695,30 +2010,28 @@ struct PlaybackView: View {
     }
 
     private func startTelevisionScan(direction: Int) {
-        guard canStartTelevisionScan else { return }
+        guard acceptsTelevisionScanPress else { return }
+        guard televisionSeekAvailable else {
+            pendingScanDirection = direction
+            return
+        }
         let nextLevel = min(4, max(-4, televisionScanRate + direction))
         if nextLevel == 0 {
             finishTelevisionSeek(commit: true)
             return
         }
         if televisionScanOrigin == nil {
-            televisionScanOrigin = (session.currentTime, session.playbackRate, session.playbackRequested)
-            seekPosition = session.currentTime
+            let position = min(session.duration, max(0, loadingTapTarget ?? session.televisionSeekPosition))
+            loadingTapTarget = nil
+            televisionScanOrigin = (position, session.playbackRequested)
+            seekPosition = position
             isSeeking = true
-        } else if televisionUsesLiveScan {
-            seekPosition = session.currentTime
-        }
-        televisionScanRate = nextLevel
-        televisionUsesLiveScan = televisionScanRate == 1 && abs(seekPosition - session.currentTime) <= 0.15
-        if televisionUsesLiveScan {
-            session.beginLiveScan()
-            session.setPlaybackRate(2)
-            session.setSystemPlayback(true, explicit: true)
-        } else {
             session.setSystemPlayback(false, explicit: true)
             session.preview(at: seekPosition, force: true)
         }
+        televisionScanRate = nextLevel
         revealTelevisionControls()
+        televisionPlaybackFocus = .seek
     }
 
     private func closeTelevisionPlayerOverlay() {
@@ -1742,22 +2055,11 @@ struct PlaybackView: View {
     private var televisionFooter: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: 36) {
-                VStack(alignment: .leading, spacing: 5) {
-                    if case .episode(_, let season, let episode, _) = item.identity {
-                        Label {
-                            Text("\(MediaIdentity.seasonTitle(season)) · 第 \(episode) 集")
-                        } icon: {
-                            Circle().fill(.mint).frame(width: 8, height: 8)
-                        }
-                        .font(.system(size: 19, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.84))
-                    }
-                    Text(item.title)
-                        .font(.system(size: 38, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                Text(item.title)
+                    .font(.system(size: 38, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 HStack(spacing: 22) {
                     televisionPanelButton(.scale)
                     televisionPanelButton(.rate)
@@ -1769,30 +2071,28 @@ struct PlaybackView: View {
             }
             .frame(maxWidth: .infinity)
             .focusSection()
-            seekTrack
-                .prefersDefaultFocus(primaryControlsVisible, in: playerFocusScope)
-                .focusSection()
+            HStack(spacing: 20) {
+                let position = displayedSeekPosition
+                Text(Self.timeLabel(position))
+                seekTrack
+                    .prefersDefaultFocus(primaryControlsVisible, in: playerFocusScope)
+                Text(showRemainingTime
+                     ? "−" + Self.timeLabel(max(0, session.duration - position))
+                     : Self.timeLabel(session.duration))
+            }
+            .font(.system(size: 22, weight: .medium).monospacedDigit())
+            .foregroundStyle(.white)
+            .focusSection()
             if isScanningForPlayback {
                 Color.clear.frame(height: 36).accessibilityHidden(true)
             }
             HStack(spacing: 32) {
-                Button("简介", systemImage: "info.circle.fill") { openPanel(.synopsis) }
-                    .lucentNativeGlassButton()
-                    .focused($televisionPlaybackFocus, equals: .panel(.synopsis))
-                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
-                        televisionPanelAnchors[.synopsis] = $0
-                    }
-                if item.identity?.seriesName != nil {
-                    Button("播放列表", systemImage: "list.bullet") { showEpisodeList = true }
-                        .lucentNativeGlassButton()
-                        .focused($televisionPlaybackFocus, equals: .panel(.playlist))
-                } else if session.playlistEntries.count > 1 {
-                    Button("播放列表", systemImage: "list.bullet") { openPanel(.playlist) }
-                        .lucentNativeGlassButton()
-                        .focused($televisionPlaybackFocus, equals: .panel(.playlist))
-                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
-                            televisionPanelAnchors[.playlist] = $0
-                        }
+                televisionPanelButton(.synopsis)
+                if item.identity?.seriesName != nil || session.playlistEntries.count > 1 {
+                    televisionPanelButton(.playlist)
+                }
+                if session.chapters.count > 1 {
+                    televisionPanelButton(.chapters)
                 }
             }
             .font(.system(size: 27, weight: .semibold))
@@ -1813,7 +2113,15 @@ struct PlaybackView: View {
         }
     }
     private func televisionPanelButton(_ panel: ControlPanel) -> some View {
-        toolButton(panel.rawValue, symbol: televisionPanelSymbol(panel)) { openPanel(panel) }
+        toolButton(panel.rawValue, symbol: televisionPanelSymbol(panel)) {
+            if panel == .playlist, case .episode(_, let season, _, _) = item.identity {
+                selectedEpisodeSeason = season
+                focusedEpisodeID = nil
+                showEpisodeList = true
+            } else {
+                openPanel(panel)
+            }
+        }
             .lucentNativeGlassButton(circle: true)
             .frame(width: PlayerControlStyle.controlSize, height: PlayerControlStyle.controlSize)
             .focused($televisionPlaybackFocus, equals: .panel(panel))
@@ -1830,7 +2138,8 @@ struct PlaybackView: View {
         case .subtitles: "captions.bubble"
         case .audio: "waveform.circle"
         case .settings: "gearshape"
-        case .playlist, .chapters: "list.bullet"
+        case .playlist: "list.bullet"
+        case .chapters: "book"
         case .danmaku: danmakuEnabled ? "list.bullet.rectangle.fill" : "list.bullet.rectangle"
         }
     }
@@ -1877,9 +2186,7 @@ struct PlaybackView: View {
             let bottom = max(0, min(frame.height - 160, (anchor?.minY ?? frame.maxY - 260) - frame.minY - 16))
             let headerHeight: CGFloat = 52
             let maxOptionsHeight = max(0, bottom - 110)
-            let optionsHeight = panel == .danmaku
-                ? maxOptionsHeight
-                : min(maxOptionsHeight, televisionPanelContentHeights[panel] ?? 180)
+            let optionsHeight = min(maxOptionsHeight, televisionPanelContentHeights[panel] ?? 180)
             televisionPanelHost(panel, headerHeight: headerHeight, optionsHeight: optionsHeight)
             .frame(width: width, height: headerHeight + 1 + optionsHeight)
             .lucentVideoGlass(radius: 22)
@@ -1891,14 +2198,12 @@ struct PlaybackView: View {
 
     private func televisionPanelHost(_ panel: ControlPanel, headerHeight: CGFloat,
                                      optionsHeight: CGFloat) -> some View {
-        TelevisionPlayerPanelHost(
-            content: televisionPanelContent(panel, headerHeight: headerHeight, optionsHeight: optionsHeight)
-                .environmentObject(library),
-            onPresented: {
-                guard secondaryPanel == panel else { return }
+        televisionPanelContent(panel, headerHeight: headerHeight, optionsHeight: optionsHeight)
+            .task(id: panel) {
+                await Task.yield()
+                guard !Task.isCancelled, secondaryPanel == panel else { return }
                 focusedTelevisionPanelOption = preferredTelevisionPanelOption(panel)
             }
-        )
     }
 
     private func televisionPanelContent(_ panel: ControlPanel, headerHeight: CGFloat,
@@ -1909,12 +2214,6 @@ struct PlaybackView: View {
                     .font(.system(size: 27, weight: .semibold))
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
-                if panel == .diagnostics {
-                    Button("关闭播放信息", systemImage: "xmark") { closePanel() }
-                        .labelStyle(.iconOnly)
-                        .focused($focusedTelevisionPanelOption, equals: "close-diagnostics")
-                        .prefersDefaultFocus(true, in: televisionPanelFocusScope)
-                }
             }
             .padding(.horizontal, 18)
             .frame(height: headerHeight, alignment: .leading)
@@ -1923,8 +2222,14 @@ struct PlaybackView: View {
 
             if panel == .danmaku {
                 DanmakuSettingsView(model: danmaku, item: item, close: closePanel,
-                                    panelFocus: $focusedTelevisionPanelOption)
+                                    panelFocus: $focusedTelevisionPanelOption,
+                                    onContentHeight: { height in
+                                        if televisionPanelContentHeights[panel] != height {
+                                            televisionPanelContentHeights[panel] = height
+                                        }
+                                    })
                     .frame(height: optionsHeight)
+                    .modifier(TelevisionPanelHighlight())
             } else {
                 ScrollView {
                     televisionPanelRows(panel)
@@ -1935,11 +2240,11 @@ struct PlaybackView: View {
                         }
                 }
                 .frame(height: optionsHeight)
+                .modifier(TelevisionPanelHighlight())
                 .scrollIndicators(.hidden)
             }
         }
         .font(.system(size: 22))
-        .lucentNativeGlassButton()
         .focusSection()
         .focusScope(televisionPanelFocusScope)
         .accessibilityElement(children: .contain)
@@ -1951,8 +2256,6 @@ struct PlaybackView: View {
         switch panel {
         case .danmaku:
             return DanmakuSettingsView.toggleFocusID
-        case .synopsis:
-            return "synopsis-text"
         case .scale:
             return "scale-\(videoScaleMode.rawValue)"
         case .rate:
@@ -1969,10 +2272,12 @@ struct PlaybackView: View {
                 return "subtitle-\(session.subtitlesEnabled ? session.selectedSubtitleIndex ?? -1 : -1)"
             }
             return "subtitle-search"
+        case .chapters:
+            return (currentChapter ?? session.chapters.first).map { "chapter-\($0.id)" }
         case .settings:
             return "auto-skip-segments"
         case .diagnostics:
-            return "close-diagnostics"
+            return nil
         default:
             break
         }
@@ -1980,7 +2285,7 @@ struct PlaybackView: View {
     }
 
     private func televisionPanelRows(_ panel: ControlPanel) -> some View {
-        VStack(alignment: .leading, spacing: 10) { panelOptions(panel) }
+        VStack(alignment: .leading, spacing: 0) { panelOptions(panel) }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(10)
     }
@@ -1994,13 +2299,10 @@ struct PlaybackView: View {
                     .accessibilityAddTraits(.isButton)
                 VStack(alignment: .leading, spacing: 0) {
                     HStack(spacing: 12) {
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(LocalizedStringKey(panel.rawValue)).font(.system(size: PlayerControlStyle.scaled(20), weight: .semibold))
-                            Text(LocalizedStringKey(panelSubtitle(panel)))
-                                .font(.system(size: PlayerControlStyle.scaled(12))).foregroundStyle(PlayerControlStyle.secondary)
-                                .lineLimit(1)
-                        }
+                        Text(LocalizedStringKey(panel.rawValue))
+                            .font(.system(size: PlayerControlStyle.scaled(20), weight: .semibold))
                         Spacer(minLength: 0)
+                        #if !os(iOS)
                         Button { closePanel() } label: {
                             Image(systemName: "xmark").font(.system(size: PlayerControlStyle.scaled(14), weight: .semibold))
                                 .frame(width: PlayerControlStyle.controlSize, height: PlayerControlStyle.controlSize)
@@ -2008,8 +2310,14 @@ struct PlaybackView: View {
                                 .contentShape(Circle())
                         }
                         .accessibilityLabel("关闭面板")
+                        #endif
                     }
+                    #if os(iOS)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 12)
+                    #else
                     .padding(20)
+                    #endif
                     Rectangle().fill(PlayerControlStyle.divider).frame(height: 0.5)
                     if panel == .danmaku {
                         DanmakuSettingsView(model: danmaku, item: item, close: closePanel)
@@ -2057,22 +2365,8 @@ struct PlaybackView: View {
                     Text("暂无简介").foregroundStyle(.secondary)
                 }
             }
-            #if os(tvOS)
-            .font(.system(size: 22))
-            #else
             .font(.callout)
-            #endif
             .frame(maxWidth: .infinity, alignment: .leading)
-            #if os(tvOS)
-            .lucentReadableFocus()
-            .focusEffectDisabled()
-            .focused($focusedTelevisionPanelOption, equals: "synopsis-text")
-            .prefersDefaultFocus(true, in: televisionPanelFocusScope)
-            .onExitCommand {
-                guard secondaryPanel == .synopsis else { return }
-                closeTelevisionPlayerOverlay()
-            }
-            #endif
         case .chapters:
             if session.chapters.isEmpty {
                 Text("当前影片没有章节信息。")
@@ -2090,6 +2384,9 @@ struct PlaybackView: View {
                                             detail: Self.timeLabel(chapter.start),
                                             selected: currentChapter?.id == chapter.id)
                         }
+                        #if os(tvOS)
+                        .televisionOption($focusedTelevisionPanelOption, id: "chapter-\(chapter.id)")
+                        #endif
                     }
                 }
             }
@@ -2100,6 +2397,9 @@ struct PlaybackView: View {
                         PlayerOptionRow(title: entry.title,
                                         selected: session.currentPlaylistIndex == entry.index)
                     }
+                    #if os(tvOS)
+                    .televisionOption($focusedTelevisionPanelOption, id: "playlist-\(entry.index)")
+                    #endif
                 }
             }
         case .diagnostics:
@@ -2126,68 +2426,47 @@ struct PlaybackView: View {
         #endif
     }
 
-    private func panelSubtitle(_ panel: ControlPanel) -> String {
-        switch panel {
-        case .danmaku: return danmaku.source
-        case .synopsis: return item.title
-        case .scale: return videoScaleMode.title.lucentLocalized
-        case .audio: return audioSummary
-        case .subtitles: return subtitleSummary
-        case .rate: return "当前 \(Double(session.playbackRate).formatted(.number.locale(LocalizationPreferences.current.displayLocale))) 倍速"
-        case .chapters: return currentChapter.map(\.title) ?? "选择要跳转的章节"
-        case .settings: return "当前使用 \(session.activeEngineTitle)"
-        case .playlist: return "选择接下来播放的内容"
-        case .diagnostics: return "当前使用 \(session.activeEngineTitle)"
-        }
-    }
-
     private func panelSection<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        #if os(tvOS)
+        VStack(alignment: .leading, spacing: 0, content: content)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        #else
         VStack(alignment: .leading, spacing: 8) {
             Text(LocalizedStringKey(title)).font(.system(size: PlayerControlStyle.scaled(12), weight: .semibold))
                 .foregroundStyle(PlayerControlStyle.secondary)
                 .padding(.horizontal, 12)
-            #if os(tvOS)
-            VStack(alignment: .leading, spacing: 4, content: content)
-            #else
-            LazyVStack(alignment: .leading, spacing: 4, content: content)
-            #endif
+            LazyVStack(alignment: .leading, spacing: 0, content: content)
         }
+        #endif
     }
 
     @ViewBuilder private var rateControls: some View {
         #if os(tvOS)
-        VStack(spacing: 2) {
+        VStack(spacing: 0) {
             ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0], id: \.self) { rate in
                 let selected = abs(Double(session.playbackRate) - rate) < 0.01
                 Button {
                     session.setPlaybackRate(Float(rate))
                     closePanel()
                 } label: {
-                    HStack(spacing: 16) {
-                        Image(systemName: "checkmark")
-                            .opacity(selected ? 1 : 0)
-                        Text("\(rate.formatted(.number.precision(.fractionLength(0...2))))×")
-                        Spacer()
-                    }.font(.system(size: 23, weight: .medium)).frame(minHeight: 36)
+                    PlayerOptionRow(title: "\(rate.formatted(.number.precision(.fractionLength(0...2))))×",
+                                    selected: selected)
                 }
-                .focused($focusedTelevisionPanelOption, equals: "rate-\(rate)")
+                .televisionOption($focusedTelevisionPanelOption, id: "rate-\(rate)")
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
-            Divider().padding(.vertical, 6)
+            Divider()
             TelevisionPlaybackAdjustmentRow(title: "自定义速度",
                 value: "\(session.playbackRate.formatted(.number.precision(.fractionLength(1...2))))×",
                 decreaseLabel: "降低速度", increaseLabel: "提高速度",
                 decrease: { session.setPlaybackRate(max(0.25, session.playbackRate - 0.05)) },
                 increase: { session.setPlaybackRate(min(4, session.playbackRate + 0.05)) })
-            .padding(.horizontal, 12)
         }
         #else
         VStack(alignment: .leading, spacing: 22) {
             VStack(alignment: .leading, spacing: 5) {
                 Text("\(Double(session.playbackRate).formatted(.number.locale(LocalizationPreferences.current.displayLocale)))×")
                     .font(.system(size: PlayerControlStyle.scaled(38), weight: .medium))
-                Text(LocalizedStringKey(session.playbackRate == 1 ? "标准速度" : "选择适合你的观看节奏"))
-                    .font(.system(size: PlayerControlStyle.scaled(13))).foregroundStyle(PlayerControlStyle.secondary)
             }
             .padding(.horizontal, 12)
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3), spacing: 10) {
@@ -2217,14 +2496,6 @@ struct PlaybackView: View {
     private var isScanningForPlayback: Bool {
         #if os(tvOS)
         televisionScanRate != 0
-        #else
-        false
-        #endif
-    }
-
-    private var isPreviewScanningForPlayback: Bool {
-        #if os(tvOS)
-        isScanningForPlayback && !televisionUsesLiveScan
         #else
         false
         #endif
@@ -2312,7 +2583,7 @@ struct PlaybackView: View {
                         showGestureHUD(message, persistent: true)
                     }
                 } else if [.ended, .cancelled, .failed].contains(state) {
-                    if horizontal && state == .ended && abs(gestureTarget - gestureStartTime) > 0.5 { session.seek(to: gestureTarget) }
+                    if horizontal && state == .ended && abs(gestureTarget - gestureStartTime) > 0.5 { session.seek(to: gestureTarget, interactive: true) }
                     session.clearPreview()
                     gestureActive = false
                     if !horizontal, gestureRightSide, state == .ended, let gestureHUD {
@@ -2367,7 +2638,7 @@ struct PlaybackView: View {
     private func seekPreviewCard(at target: Double) -> some View {
         VStack(spacing: 5) {
             #if os(tvOS)
-            let showsThumbnail = televisionScanRate == 0 ? seekPreviewEnabled : !televisionUsesLiveScan
+            let showsThumbnail = isScanningForPlayback || seekPreviewEnabled
             #else
             let showsThumbnail = seekPreviewEnabled
             #endif
@@ -2400,8 +2671,10 @@ struct PlaybackView: View {
 
     #if os(tvOS)
     private var televisionScanBadge: some View {
-        Label(abs(televisionScanRate).formatted(),
-              systemImage: televisionScanRate > 0 ? "forward.fill" : "backward.fill")
+        HStack(spacing: 5) {
+            Image(systemName: televisionScanRate > 0 ? "forward.fill" : "backward.fill")
+            Text(abs(televisionScanRate).formatted()).monospacedDigit()
+        }
             .font(.system(size: 30, weight: .semibold))
             .foregroundStyle(.white)
             .fixedSize()
@@ -2420,11 +2693,20 @@ struct PlaybackView: View {
     }
     #endif
 
+    private var displayedSeekPosition: Double {
+        if isSeeking { return seekPosition }
+        #if os(tvOS)
+        if let loadingTapTarget { return loadingTapTarget }
+        if session.isSeekingPlayback { return session.televisionSeekPosition }
+        #endif
+        return session.currentTime
+    }
+
     private var seekTrack: some View {
         GeometryReader { geometry in
             let width = max(1, geometry.size.width)
             let rawFraction = session.duration.isFinite && session.duration > 0
-                ? (isSeeking ? seekPosition : session.currentTime) / session.duration : 0
+                ? displayedSeekPosition / session.duration : 0
             let fraction = rawFraction.isFinite ? min(1, max(0, rawFraction)) : 0
             let rawBuffered = session.duration.isFinite && session.duration > 0
                 ? session.bufferedTime / session.duration : 0
@@ -2455,7 +2737,14 @@ struct PlaybackView: View {
                 }
                 Capsule()
                     #if os(tvOS)
-                    .fill(seekTrackFocused ? Color.mint : Color.white.opacity(0.88))
+                    .fill(LinearGradient(
+                        colors: seekTrackFocused ? [
+                            Color(red: 0.52, green: 0.84, blue: 1),
+                            Color(red: 0.12, green: 0.79, blue: 0.85),
+                            Color(red: 0.02, green: 0.66, blue: 0.42)
+                        ] : [.white.opacity(0.88)],
+                        startPoint: .leading, endPoint: .trailing
+                    ))
                     #else
                     .fill(.white)
                     #endif
@@ -2510,7 +2799,7 @@ struct PlaybackView: View {
                 }
                 .onEnded { _ in
                     guard isSeeking else { return }
-                    session.seek(to: seekPosition)
+                    session.seek(to: seekPosition, interactive: true)
                     session.clearPreview()
                     isSeeking = false
                 })
@@ -2520,16 +2809,15 @@ struct PlaybackView: View {
                 .buttonStyle(TelevisionSeekButtonStyle())
                 .focused($televisionPlaybackFocus, equals: .seek)
                 .onMoveCommand { direction in
-                    if direction == .up || direction == .down {
-                        moveFocusFromTelevisionSeekTrack(up: direction == .up)
+                    switch direction {
+                    case .left: televisionTapSeek(direction: -1)
+                    case .right: televisionTapSeek(direction: 1)
+                    case .up, .down: moveFocusFromTelevisionSeekTrack(up: direction == .up)
+                    @unknown default: break
                     }
                 }
-                .onChange(of: seekTrackFocused) { _, focused in
-                    lastControlInteraction = Date()
-                    if !focused && isSeeking { finishTelevisionSeek(commit: false) }
-                }
                 .focusEffectDisabled()
-                .accessibilityHint("左右键预览，按确定跳转，长按左右键快进或快退")
+                .accessibilityHint("左右键跳转，长按左右键连续快进或快退")
                 .overlay(alignment: .topLeading) {
                     if isSeeking {
                         seekPreviewCard(at: seekPosition)
@@ -2542,9 +2830,8 @@ struct PlaybackView: View {
                 .overlay(alignment: .bottomLeading) {
                     if isScanningForPlayback {
                         televisionScanBadge
-                            .frame(width: seekPreviewWidth)
-                            .frame(height: 0, alignment: .top)
-                            .offset(x: previewX, y: 4)
+                            .frame(width: 0, height: 0, alignment: .top)
+                            .offset(x: width * fraction, y: 4)
                             .allowsHitTesting(false)
                     }
                 }
@@ -2574,6 +2861,14 @@ struct PlaybackView: View {
             .shadow(color: .black.opacity(0.28), radius: 5, y: 1)
             .offset(x: min(max(0, width - size), max(0, width * fraction - size / 2)))
     }
+
+    #if !os(tvOS)
+    private var playbackLockButton: some View {
+        roundControl("锁定或解锁控制", systemImage: controlsLocked ? "lock.fill" : "lock.open") {
+            controlsLocked.toggle()
+        }
+    }
+    #endif
 
     private func roundControl(_ title: String, systemImage: String,
                               action: @escaping () -> Void) -> some View {
@@ -2605,10 +2900,10 @@ struct PlaybackView: View {
     private func audioChoice(_ title: String, index: Int) -> some View {
         let selected = session.selectedAudioIndex == index
         return Button { session.selectAudio(index) } label: {
-            PlayerOptionRow(title: title, detail: selected ? "当前使用" : "音轨 \(index + 1)", selected: selected)
+            PlayerOptionRow(title: title, selected: selected)
         }
         #if os(tvOS)
-        .focused($focusedTelevisionPanelOption, equals: "audio-\(index)")
+        .televisionOption($focusedTelevisionPanelOption, id: "audio-\(index)")
         #endif
         .accessibilityValue(selected ? "当前已选" : "未选中")
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -2621,14 +2916,12 @@ struct PlaybackView: View {
         return Button {
             session.selectEmbeddedSubtitle(index)
         } label: {
-            PlayerOptionRow(title: title,
-                            detail: selected ? "当前使用" : index.map { "字幕 \($0 + 1)" },
-                            selected: selected,
+            PlayerOptionRow(title: title, selected: selected,
                             pending: index != nil && session.pendingSubtitleIndex == index,
                             compactText: true)
         }
         #if os(tvOS)
-        .focused($focusedTelevisionPanelOption, equals: "subtitle-\(index ?? -1)")
+        .televisionOption($focusedTelevisionPanelOption, id: "subtitle-\(index ?? -1)")
         #endif
         .accessibilityValue(selected ? "当前已选" : "未选中")
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -2644,6 +2937,9 @@ struct PlaybackView: View {
                 }
             }
             if transcodeBitrate != nil, !session.serverTracks.audio.isEmpty {
+                #if os(tvOS)
+                if !session.audioOptions.isEmpty { Divider() }
+                #endif
                 panelSection("服务器音轨") {
                     ForEach(session.serverTracks.audio) { track in
                         Button {
@@ -2652,21 +2948,26 @@ struct PlaybackView: View {
                         } label: {
                             PlayerOptionRow(title: track.title, selected: session.selectedServerAudioID == track.id)
                         }
+                        #if os(tvOS)
+                        .televisionOption($focusedTelevisionPanelOption, id: "server-audio-\(track.id)")
+                        #endif
                     }
                 }
             }
             if session.audioOptions.isEmpty && session.serverTracks.audio.isEmpty {
-                emptyTrackState("waveform", title: session.isPreparing ? "正在读取音轨" : "没有可切换的音轨",
-                                detail: session.isPreparing ? "片源准备就绪后将在这里显示。" : "影片将使用当前的音频输出。")
+                emptyTrackState("waveform", title: session.isPreparing ? "正在读取音轨" : "没有可切换的音轨")
             }
         } else {
             Button { closePanel(); showSubtitleSearch = true } label: {
-                panelRow("搜索或添加字幕", symbol: "magnifyingglass")
+                panelRow("搜索字幕", symbol: "magnifyingglass")
             }.disabled(session.engineSwitchTarget != nil)
             #if os(tvOS)
-            .focused($focusedTelevisionPanelOption, equals: "subtitle-search")
+            .televisionOption($focusedTelevisionPanelOption, id: "subtitle-search")
             #endif
             if !session.subtitleOptions.isEmpty {
+                #if os(tvOS)
+                Divider()
+                #endif
                 panelSection("可用字幕 · \(session.subtitleOptions.count)") {
                     subtitleChoice("关闭字幕", index: nil)
                     ForEach(session.subtitleOptions.indices, id: \.self) { index in
@@ -2680,6 +2981,9 @@ struct PlaybackView: View {
                     .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 12)
             }
             if session.hasSidecarSubtitle {
+                #if os(tvOS)
+                Divider()
+                #endif
                 panelSection("外挂字幕") {
                     Toggle("显示外挂字幕", isOn: Binding(
                         get: { session.subtitlesEnabled },
@@ -2687,19 +2991,32 @@ struct PlaybackView: View {
                             if session.subtitlesEnabled != enabled { session.toggleSidecarSubtitle() }
                         }))
                         .font(.system(size: PlayerControlStyle.scaled(15)))
+                        #if os(tvOS)
+                        .playerSettingRow()
+                        #else
                         .tint(.gray).padding(14)
                         .background(PlayerControlStyle.rowFill, in: RoundedRectangle(cornerRadius: 15))
+                        #endif
                 }
             }
             if transcodeBitrate != nil, !session.serverTracks.subtitles.isEmpty {
+                #if os(tvOS)
+                Divider()
+                #endif
                 panelSection("服务器字幕") {
                     Button { closePanel(); session.switchServerSubtitle(0) } label: {
                         PlayerOptionRow(title: "关闭字幕", selected: session.selectedServerSubtitleID == 0, compactText: true)
                     }
+                    #if os(tvOS)
+                    .televisionOption($focusedTelevisionPanelOption, id: "server-subtitle-off")
+                    #endif
                     ForEach(session.serverTracks.subtitles) { track in
                         Button { closePanel(); session.switchServerSubtitle(track.id) } label: {
                             PlayerOptionRow(title: SubtitleLanguageDisplay.title(track.title), selected: session.selectedServerSubtitleID == track.id, compactText: true)
                         }
+                        #if os(tvOS)
+                        .televisionOption($focusedTelevisionPanelOption, id: "server-subtitle-\(track.id)")
+                        #endif
                     }
                 }
             }
@@ -2710,27 +3027,26 @@ struct PlaybackView: View {
         }
     }
 
-    private func emptyTrackState(_ icon: String, title: String, detail: String) -> some View {
+    private func emptyTrackState(_ icon: String, title: String) -> some View {
         VStack(spacing: 12) {
             Image(systemName: icon).font(.system(size: PlayerControlStyle.scaled(30), weight: .light))
                 .foregroundStyle(PlayerControlStyle.secondary)
             Text(LocalizedStringKey(title)).font(.system(size: PlayerControlStyle.scaled(16), weight: .medium))
-            Text(detail).font(.system(size: PlayerControlStyle.scaled(13)))
-                .foregroundStyle(PlayerControlStyle.secondary).multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity).padding(.vertical, 28).padding(.horizontal, 12)
     }
 
-    private var subtitleTimingControls: some View {
-        panelSection("字幕同步") {
+    @ViewBuilder private var subtitleTimingControls: some View {
+        #if os(tvOS)
+        Divider()
+        #endif
+        panelSection("字幕延迟") {
             #if os(tvOS)
             TelevisionPlaybackAdjustmentRow(title: "字幕延迟",
                 value: "\(session.subtitleDelay.formatted(.number.precision(.fractionLength(1)))) 秒",
-                detail: LocalizedStringKey(session.subtitleDelay == 0 ? "与画面同步" : session.subtitleDelay > 0 ? "延后显示" : "提前显示"),
                 decreaseLabel: "字幕提前半秒", increaseLabel: "字幕延后半秒",
                 decrease: { session.adjustSubtitleDelay(by: -0.5) },
                 increase: { session.adjustSubtitleDelay(by: 0.5) })
-                .padding(.horizontal, 12)
             #else
             HStack(spacing: 12) {
                 Button { session.adjustSubtitleDelay(by: -0.5) } label: {
@@ -2741,8 +3057,6 @@ struct PlaybackView: View {
                 VStack(spacing: 3) {
                     Text("\(session.subtitleDelay.formatted(.number.precision(.fractionLength(1)))) 秒")
                         .font(.system(size: PlayerControlStyle.scaled(18), weight: .medium))
-                    Text(LocalizedStringKey(session.subtitleDelay == 0 ? "与画面同步" : session.subtitleDelay > 0 ? "延后显示" : "提前显示"))
-                        .font(.system(size: PlayerControlStyle.scaled(11))).foregroundStyle(PlayerControlStyle.secondary)
                 }
                 .frame(maxWidth: .infinity)
                 Button { session.adjustSubtitleDelay(by: 0.5) } label: {
@@ -2753,20 +3067,24 @@ struct PlaybackView: View {
             }
             .padding(12)
             #endif
-            Button("重置同步") { session.adjustSubtitleDelay(by: -session.subtitleDelay) }
+            PlayerSettingAction("重置同步") { session.adjustSubtitleDelay(by: -session.subtitleDelay) }
                 .font(.system(size: PlayerControlStyle.scaled(13), weight: .medium))
+                #if !os(tvOS)
                 .foregroundStyle(PlayerControlStyle.secondary)
+                #endif
                 .frame(maxWidth: .infinity, minHeight: 44)
         }
     }
 
-    private var subtitleAppearanceControls: some View {
+    @ViewBuilder private var subtitleAppearanceControls: some View {
+        #if os(tvOS)
+        Divider()
+        #endif
         panelSection("文本字幕外观") {
-            subtitleAppearancePicker("字幕字号", selection: $subtitleFontScale, percentages: [75, 90, 100, 110, 125, 150])
-            subtitleAppearancePicker("字幕底色不透明度", selection: $subtitleBackgroundOpacity, percentages: [0, 20, 40, 60, 75, 85])
-            Text("外观用于 Lucent 显示的文本字幕，特效字幕保留片源样式。")
-                .font(.system(size: PlayerControlStyle.scaled(11))).foregroundStyle(PlayerControlStyle.secondary)
-                .padding(.horizontal, 12).padding(.top, 5)
+            let sizeTitle: LocalizedStringKey = "字号"
+            let opacityTitle: LocalizedStringKey = "底色不透明度"
+            subtitleAppearancePicker(sizeTitle, selection: $subtitleFontScale, percentages: [75, 90, 100, 110, 125, 150])
+            subtitleAppearancePicker(opacityTitle, selection: $subtitleBackgroundOpacity, percentages: [0, 20, 40, 60, 75, 85])
         }
     }
 
@@ -2774,17 +3092,12 @@ struct PlaybackView: View {
                                           percentages: [Int]) -> some View {
         let presets = percentages.map { Double($0) / 100 }
         let current = selection.wrappedValue
-        #if os(tvOS)
-        let previous = presets.last { $0 < current }
-        let next = presets.first { $0 > current }
-        return TelevisionPlaybackAdjustmentRow(title: title,
-            value: current.formatted(.percent.precision(.fractionLength(0))),
-            decreaseLabel: "减小", increaseLabel: "增大",
-            decrease: { if let previous { selection.wrappedValue = previous } },
-            increase: { if let next { selection.wrappedValue = next } })
-        .padding(.horizontal, 12)
-        #else
         let options = presets.contains(current) ? presets : (presets + [current]).sorted()
+        #if os(tvOS)
+        return TelevisionSettingMenu(title: title, selection: selection, choices: options) {
+            $0.formatted(.percent.precision(.fractionLength(0)))
+        }.equatable()
+        #else
         return LabeledContent(title) {
             Picker(title, selection: selection) {
                 ForEach(options, id: \.self) { value in
@@ -2800,6 +3113,14 @@ struct PlaybackView: View {
     }
 
     private func panelRow(_ title: String, symbol: String, value: String? = nil) -> some View {
+        #if os(tvOS)
+        HStack {
+            Label(LocalizedStringKey(title), systemImage: symbol)
+            Spacer()
+            Image(systemName: "chevron.right")
+        }
+        .frame(maxWidth: .infinity, minHeight: 36)
+        #else
         HStack(spacing: 12) {
             Image(systemName: symbol).font(.system(size: PlayerControlStyle.scaled(17)))
                 .foregroundStyle(PlayerControlStyle.secondary).frame(width: 22)
@@ -2816,11 +3137,12 @@ struct PlaybackView: View {
         .padding(.horizontal, 14)
         .background(PlayerControlStyle.rowFill, in: RoundedRectangle(cornerRadius: 14))
         .contentShape(RoundedRectangle(cornerRadius: 14))
+        #endif
     }
 
     @ViewBuilder private var videoScaleControls: some View {
         #if os(tvOS)
-        VStack(spacing: 4) {
+        VStack(spacing: 0) {
             ForEach(VideoScaleMode.allCases, id: \.rawValue) { mode in
                 let selected = videoScaleMode == mode
                 Button {
@@ -2829,7 +3151,7 @@ struct PlaybackView: View {
                 } label: {
                     PlayerOptionRow(title: mode.title, selected: selected, compactText: true)
                 }
-                .focused($focusedTelevisionPanelOption, equals: "scale-\(mode.rawValue)")
+                .televisionOption($focusedTelevisionPanelOption, id: "scale-\(mode.rawValue)")
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
@@ -2842,10 +3164,6 @@ struct PlaybackView: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            Text(LocalizedStringKey(videoScaleMode.explanation))
-                .font(.system(size: PlayerControlStyle.scaled(11))).foregroundStyle(PlayerControlStyle.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 12).padding(.vertical, 6)
         }
         #endif
     }
@@ -2860,27 +3178,36 @@ struct PlaybackView: View {
                     .font(.system(size: PlayerControlStyle.scaled(14), weight: .medium))
             }
             #if os(tvOS)
-            .focused($focusedTelevisionPanelOption, equals: "auto-skip-segments")
+            .televisionOption($focusedTelevisionPanelOption, id: "auto-skip-segments")
             #else
             .tint(.gray)
+            .padding(14)
+            .background(PlayerControlStyle.rowFill, in: RoundedRectangle(cornerRadius: 14))
             #endif
-            .padding(14)
-            .background(PlayerControlStyle.rowFill, in: RoundedRectangle(cornerRadius: 14))
-            LucentDisclosure {
-                PlaybackSkipSettingsView(item: item, duration: session.duration, currentTime: session.currentTime) { intro, credits in
-                    session.setManualSkipTimes(intro: intro, credits: credits)
-                }
-                .id(item.id)
-            } label: {
-                Text("设置跳过时间")
-            }
-            .font(.system(size: PlayerControlStyle.scaled(14), weight: .medium))
-            .padding(14)
-            .background(PlayerControlStyle.rowFill, in: RoundedRectangle(cornerRadius: 14))
+            #if os(tvOS)
+            Divider()
+            skipTimeSettings
+            #else
+            LucentDisclosure { skipTimeSettings } label: { Text("设置跳过时间") }
+                .font(.system(size: PlayerControlStyle.scaled(14), weight: .medium))
+                .padding(14)
+                .background(PlayerControlStyle.rowFill, in: RoundedRectangle(cornerRadius: 14))
+            #endif
         }
+        #if os(tvOS)
+        Divider()
+        #endif
         Button { openPanel(.diagnostics) } label: {
             panelRow("播放信息", symbol: "info.circle")
         }
+        .playerSettingRow()
+    }
+
+    private var skipTimeSettings: some View {
+        PlaybackSkipSettingsView(item: item, duration: session.duration, currentTime: session.currentTime) { intro, credits in
+            session.setManualSkipTimes(intro: intro, credits: credits)
+        }
+        .id(item.id)
     }
 
     private struct PlaybackDiagnosticsPanel: View {
@@ -2906,6 +3233,10 @@ struct PlaybackView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(18)
                 .background(PlayerControlStyle.rowFill, in: RoundedRectangle(cornerRadius: 20))
+                #if os(tvOS)
+                .lucentReadableFocus()
+                .focusEffectDisabled()
+                #endif
 
                 VStack(spacing: 0) {
                     detail("播放方式", report.delivery)

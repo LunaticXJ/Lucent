@@ -22,7 +22,7 @@ struct MovieDetailView: View {
     @State private var artwork: TMDBService.DetailArtwork?
     @State private var artworkResolved = false
     @State private var artworkRetriedID: Int?
-    @State private var serverConnection: (base: String, user: String, token: String, itemID: String)?
+    @State private var serverConnection: (base: String, user: String, token: String, itemID: String, sourceID: UUID)?
 
     @Environment(\.colorScheme) private var colorScheme
     #if os(tvOS) || os(macOS)
@@ -33,7 +33,7 @@ struct MovieDetailView: View {
     private var featuredArtwork: TVHomeArtworkSeed? {
         homeArtworkSeed?.localizationID == contentLocalizationID ? homeArtworkSeed : nil
     }
-    @State private var posterScrollOffset: CGFloat = 0
+    @State private var posterPosition = TVArtworkScrollPosition()
     #elseif !os(macOS)
     @State private var posterLightColor = Color(red: 0.98, green: 0.95, blue: 0.96)
     private var background: Color { colorScheme == .dark ? Color(red: 0.27, green: 0.22, blue: 0.20) : posterLightColor }
@@ -41,6 +41,9 @@ struct MovieDetailView: View {
 
     private func updatePosterColors(_ image: LucentPlatformImage) {
         #if os(tvOS) || os(macOS)
+        #if os(tvOS)
+        if let seed = featuredArtwork?.backdrop, (seed.cgImage?.width ?? 0) >= (image.cgImage?.width ?? 0) { return }
+        #endif
         backgroundArtwork = image
         #else
         posterLightColor = DetailPosterPalette.lightColor(from: image)
@@ -54,20 +57,20 @@ struct MovieDetailView: View {
         #endif
     }
 
-    private var server: (base: String, user: String, token: String, itemID: String)? {
+    private var server: (base: String, user: String, token: String, itemID: String, sourceID: UUID)? {
         serverConnection
     }
 
-    private func resolveServer() -> (base: String, user: String, token: String, itemID: String)? {
+    private func resolveServer() -> (base: String, user: String, token: String, itemID: String, sourceID: UUID)? {
         switch item.location {
         case .embyItem(let sourceID, let itemID):
             guard let source = library.embySources.first(where: { $0.id == sourceID }),
                   let token = try? KeychainPasswordStore.embyToken(for: sourceID) else { return nil }
-            return (source.baseAddress, source.userID, token, itemID)
+            return (source.baseAddress, source.userID, token, itemID, sourceID)
         case .jellyfinItem(let sourceID, let itemID):
             guard let source = library.jellyfinSources.first(where: { $0.id == sourceID }),
                   let token = try? KeychainPasswordStore.jellyfinToken(for: sourceID) else { return nil }
-            return (source.baseAddress, source.userID, token, itemID)
+            return (source.baseAddress, source.userID, token, itemID, sourceID)
         default: return nil
         }
     }
@@ -166,13 +169,15 @@ struct MovieDetailView: View {
             .onScrollGeometryChange(for: CGFloat.self) { geometry in
                 max(0, geometry.contentOffset.y + geometry.contentInsets.top)
             } action: { _, offset in
-                posterScrollOffset = offset
+                posterPosition.offset = offset
             }
             .background {
                 let artworkHeight = max(620, geometry.size.height * detailHeroFraction)
-                TVPinnedDetailArtwork(image: featuredArtwork?.backdrop ?? backgroundArtwork,
-                                      scrollOffset: posterScrollOffset, foregroundFadeHeight: artworkHeight) {
-                    if featuredArtwork?.backdrop == nil {
+                let seed = featuredArtwork?.backdrop
+                let requiredWidth = ArtworkSize.hero(width: geometry.size.width, height: artworkHeight, scale: posterDisplayScale)
+                TVPinnedDetailArtwork(image: backgroundArtwork ?? seed,
+                                      foregroundFadeHeight: artworkHeight, artworkPosition: posterPosition) {
+                    if (seed?.cgImage?.width ?? 0) < requiredWidth {
                         heroArtwork(width: geometry.size.width, height: artworkHeight, pull: 0)
                     }
                 }
@@ -316,7 +321,7 @@ struct MovieDetailView: View {
         }
         .frame(width: width, height: height)
         #if os(tvOS)
-        .mask { TVDetailArtworkFade(scrollOffset: posterScrollOffset, artworkHeight: height) }
+        .mask { TVDetailArtworkFade(artworkHeight: height, artworkPosition: posterPosition) }
         #elseif os(macOS)
         .pinnedHeroArtworkWithShortFade(fadeFraction: 0.30)
         #else
@@ -328,12 +333,12 @@ struct MovieDetailView: View {
                                                 width: CGFloat, height: CGFloat, pull: CGFloat,
                                                 fitPortraitArtwork: Bool) -> some View {
         if artworkResolved {
-            SeriesArtwork(baseAddress: server?.base, token: server?.token,
+            SeriesArtwork(baseAddress: server?.base, sourceID: server?.sourceID, token: server?.token,
                           itemID: server?.itemID, backdrop: preferredPoster == nil,
                           fallback: fallbackArtwork,
                           preferredURL: preferredPoster,
-                          maximumWidth: min(4096, Int((max(width, (height - pull) * 16 / 9) * posterDisplayScale).rounded(.up))), fallbackToBackdrop: true,
-                          targetPixelSize: CGSize(width: (width * posterDisplayScale).rounded(), height: ((height - pull) * posterDisplayScale).rounded()),
+                          maximumWidth: ArtworkSize.hero(width: width, height: height - pull, scale: posterDisplayScale), fallbackToBackdrop: true,
+                          targetPixelSize: ArtworkSize.backdropTarget(width: width, height: height - pull, scale: posterDisplayScale),
                           fitPortraitArtwork: fitPortraitArtwork, onImage: updatePosterColors)
         } else { DetailSkeletonBlock(cornerRadius: 0) }
     }
@@ -384,7 +389,7 @@ struct MovieDetailView: View {
                                rating: detail?.communityRating ?? item.metadata?.rating, ink: detailInk,
                                showSynopsis: { overviewExpanded = true }) {
                 DetailTitleArtwork(url: artwork?.logoURL, title: artwork?.localizedTitle ?? detail?.name ?? item.title,
-                                   fallbackRequest: server.flatMap { ServerDetailClient.logoRequest(baseAddress: $0.base, token: $0.token, itemID: $0.itemID) },
+                                   fallbackRequest: server.flatMap { ServerDetailClient.logoRequest(baseAddress: $0.base, token: $0.token, itemID: $0.itemID) }, sourceID: server?.sourceID,
                                    maximumWidth: LucentUI.detailTitleWidth, maximumHeight: LucentUI.detailTitleHeight, foreground: detailInk)
             } actions: {
                 VStack(spacing: 8) {
@@ -416,7 +421,7 @@ struct MovieDetailView: View {
                 if artworkResolved {
                     DetailTitleArtwork(url: artwork?.logoURL,
                                        title: artwork?.localizedTitle ?? detail?.name ?? item.title,
-                                       fallbackRequest: server.flatMap { ServerDetailClient.logoRequest(baseAddress: $0.base, token: $0.token, itemID: $0.itemID) },
+                                       fallbackRequest: server.flatMap { ServerDetailClient.logoRequest(baseAddress: $0.base, token: $0.token, itemID: $0.itemID) }, sourceID: server?.sourceID,
                                        maximumWidth: LucentUI.detailTitleWidth, maximumHeight: LucentUI.detailTitleHeight, foreground: detailInk)
                 } else {
                     Color.clear.frame(height: 100)
@@ -508,7 +513,7 @@ struct MovieDetailView: View {
                         VStack(alignment: .leading, spacing: 5) {
                             Group {
                                 if person.primaryImageTag != nil {
-                                    SeriesArtwork(baseAddress: server?.base, token: server?.token,
+                                    SeriesArtwork(baseAddress: server?.base, sourceID: server?.sourceID, token: server?.token,
                                                   itemID: person.id, backdrop: false, fallback: nil,
                                                   preferredURL: server == nil ? person.primaryImageTag.flatMap { URL(string: "https://image.tmdb.org/t/p/w185\($0)") } : nil)
                                 } else {

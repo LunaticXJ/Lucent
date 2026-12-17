@@ -23,7 +23,7 @@ actor HomeStartupCache {
         folder = directory ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("HomeStartup", isDirectory: true)
     }
     static func context(source: EmbySource, language: String) -> String {
-        SHA256.hash(data: Data("1|\(source.id)|\(source.baseAddress)|\(source.userID)|\(language)".utf8)).map { String(format:"%02x",$0) }.joined()
+        SHA256.hash(data: Data("1|\(source.id)|\(source.primaryAddress)|\(source.userID)|\(language)".utf8)).map { String(format:"%02x",$0) }.joined()
     }
     func read(id: UUID, context: String) -> HomeStartupSnapshot? {
         let url = folder.appendingPathComponent(id.uuidString + ".json")

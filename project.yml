@@ -26,7 +26,10 @@ targets:
     sources:
       - path: Generated/LucentBrandLaunch.storyboard
       - path: Sources/LucentApp
-        excludes: [Resources/SubtitleFonts]
+        excludes: [Resources/SubtitleFonts, Resources/ServerConfig]
+      - path: Sources/LucentApp/Resources/ServerConfig
+        type: folder
+        buildPhase: resources
       - path: Sources/LucentApp/Resources/SubtitleFonts
         type: folder
         buildPhase: resources
@@ -76,7 +79,10 @@ targets:
     sources:
       - path: Sources/TopShelfShared
       - path: Sources/LucentApp
-        excludes: [Resources/SubtitleFonts]
+        excludes: [Resources/SubtitleFonts, Resources/ServerConfig]
+      - path: Sources/LucentApp/Resources/ServerConfig
+        type: folder
+        buildPhase: resources
       - path: Sources/LucentApp/Resources/SubtitleFonts
         type: folder
         buildPhase: resources
@@ -141,7 +147,10 @@ targets:
     platform: macOS
     sources:
       - path: Sources/LucentApp
-        excludes: [Resources/SubtitleFonts]
+        excludes: [Resources/SubtitleFonts, Resources/ServerConfig]
+      - path: Sources/LucentApp/Resources/ServerConfig
+        type: folder
+        buildPhase: resources
       - path: Sources/LucentApp/Resources/SubtitleFonts
         type: folder
         buildPhase: resources

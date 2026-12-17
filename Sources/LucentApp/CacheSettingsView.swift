@@ -80,6 +80,7 @@ struct CacheSettingsView: View {
             }
             .modifier(LucentSettingsPageStyle())
             .navigationTitle("缓存与存储")
+            .lucentNavigationTitleStyle()
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif

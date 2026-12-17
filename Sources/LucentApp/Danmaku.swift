@@ -12,6 +12,21 @@ struct DanmakuComment: Codable, Equatable, Sendable {
     let mode: Mode
 }
 
+enum DanmakuCache {
+    // Disk caching is optional. A write failure must not prevent playback.
+    @discardableResult
+    static func store(_ data: Data, at url: URL) -> Bool {
+        do {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: url, options: .atomic)
+            return true
+        } catch {
+            NSLog("Lucent Danmaku: cache write failed (%@ %ld)", (error as NSError).domain, (error as NSError).code)
+            return false
+        }
+    }
+}
+
 enum DanmakuParser {
     static let maximumBytes = 15_000_000
     static func parse(_ data: Data) throws -> [DanmakuComment] {
@@ -259,9 +274,7 @@ enum DandanplayClient {
            (try? DanmakuParser.parse(data).isEmpty) == false { return data }
         let data = try await fetch(path: "comment/\(episodeID)", parameters: [.init(name: "withRelated", value: "true"), .init(name: "format", value: "json")], server: server)
         guard !(try DanmakuParser.parse(data)).isEmpty else { throw DanmakuError.noComments }
-        try FileManager.default.createDirectory(at: cache.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try data.write(to: cache, options: .atomic)
-        trimCache(keeping: cache)
+        if DanmakuCache.store(data, at: cache) { trimCache(keeping: cache) }
         return data
     }
     private static func trimCache(keeping current: URL) {

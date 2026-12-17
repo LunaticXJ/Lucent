@@ -26,7 +26,6 @@ struct MobileLocalLibraryHomeView: View {
             let posterWidth = min(154.0, max(112.0, (geometry.size.width - 60) / 2.8))
             ScrollView {
                 VStack(alignment: .leading, spacing: 30) {
-                    header
                     if files.isEmpty {
                         HomeLibraryEmptyState(action: manageSources, aggregateLibrary: true)
                             .padding(.top, 24)
@@ -53,11 +52,14 @@ struct MobileLocalLibraryHomeView: View {
                         }
                     }
                 }
-                .padding(.top, 66)
+                .padding(.top, 16)
                 .padding(.bottom, 44)
             }
             .background(Color(uiColor: .systemBackground))
         }
+        .navigationTitle(files.isEmpty ? "" : (libraryDisplayName.isEmpty ? "我的媒体库" : libraryDisplayName))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar { ToolbarItem(placement: .topBarTrailing) { libraryMenu } }
         .navigationDestination(item: $selectedItemID) { id in
             Group {
                 if #available(iOS 18, *), let transitionKey {
@@ -80,27 +82,22 @@ struct MobileLocalLibraryHomeView: View {
         }
     }
 
-    private var header: some View {
-        HStack(alignment: .center) {
-            Text(libraryDisplayName.isEmpty ? "我的媒体库" : libraryDisplayName)
-                .font(.system(size: 32, weight: .bold))
-            Spacer()
-            Menu {
-                Menu("首页栏目", systemImage: "rectangle.3.group") {
-                    Toggle("继续观看", isOn: $showContinue)
-                    Toggle("最近添加的电影", isOn: $showMovies)
-                    Toggle("最近添加的剧集", isOn: $showSeries)
-                    Toggle("收藏", isOn: $showFavorites)
-                    Toggle("待观看", isOn: $showUnwatched)
-                }
-                Button("全部影片", systemImage: "square.grid.2x2") { selectedCollection = .all }
-                Button("管理片源", systemImage: "externaldrive") { manageSources() }
-            } label: {
-                Image(systemName: "ellipsis").font(.system(size: 20, weight: .semibold))
-                    .frame(width: 44, height: 44).contentShape(Circle())
+    private var libraryMenu: some View {
+        Menu {
+            Menu("首页栏目", systemImage: "rectangle.3.group") {
+                Toggle("继续观看", isOn: $showContinue)
+                Toggle("最近添加的电影", isOn: $showMovies)
+                Toggle("最近添加的剧集", isOn: $showSeries)
+                Toggle("收藏", isOn: $showFavorites)
+                Toggle("待观看", isOn: $showUnwatched)
             }
-            .foregroundStyle(.primary).accessibilityLabel("媒体库选项")
-        }.padding(.horizontal, 22)
+            Button("全部影片", systemImage: "square.grid.2x2") { selectedCollection = .all }
+            Button("管理片源", systemImage: "externaldrive") { manageSources() }
+        } label: {
+            Image(systemName: "ellipsis").font(.system(size: 20, weight: .semibold))
+                .frame(width: 44, height: 44).contentShape(Circle())
+        }
+        .foregroundStyle(.primary).accessibilityLabel("媒体库选项")
     }
 
     private func categories(cards: [MediaItem], files: [MediaItem]) -> some View {

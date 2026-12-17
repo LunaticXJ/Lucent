@@ -6,20 +6,29 @@ root = Path(__file__).resolve().parents[1]
 source = '''import Foundation
 import CryptoKit
 struct MediaItem: Sendable {
- enum Identity: Sendable { case episode(String, Int, Int, String) }
- struct Metadata: Sendable { let providerID: Int }
+ enum Identity: Sendable {
+  case episode(String, Int, Int, String?)
+  case movie(Int?)
+  var seriesName:String? { if case .episode(let name,_,_,_)=self { return name }; return nil }
+ }
+ struct Metadata: Sendable { let providerID: Int; let year: Int?; var localizedTitle: String? }
  var identity: Identity?; var metadata: Metadata?; var title: String
 }
 enum SubtitleParser { static let supportedExtensions: Set<String> = ["srt","vtt","ass","ssa","sup"] }
-enum KeychainPasswordStore {
- static func playbackServiceSecret(_ key: String) throws -> String? { "fixture-only" }
+final class RangeCancellation: @unchecked Sendable {
+ @TaskLocal static var current:RangeCancellation?
+ func check() throws {}
+ func cancel() {}
+}
+enum HTTPRangeReader {
+ static func read(url:URL,headers:[String:String],offset:UInt64,length:Int) throws -> (data:Data,totalSize:UInt64) { throw URLError(.unsupportedURL) }
 }
 struct JellyfinItem: Decodable, Sendable {
  let id: String
  enum CodingKeys: String, CodingKey { case id = "Id" }
 }
 '''
-for name in ['OpenSubtitlesClient.swift','Danmaku.swift','ServerCatalogSync.swift']:
+for name in ['LucentSubtitleClient.swift','Danmaku.swift','ServerCatalogSync.swift']:
     source += (root/'Sources/LucentApp'/name).read_text() + '\n'
 view = (root/'Sources/LucentApp/DanmakuView.swift').read_text()
 source += view[view.index('struct DanmakuLayout:'):view.index('struct DanmakuOverlay:')]
@@ -34,19 +43,12 @@ final class Fixture: URLProtocol, @unchecked Sendable {
   var code = 200
   let payload: String
   switch url.path {
-  case "/api/v1/subtitles":
-   precondition(request.value(forHTTPHeaderField:"Api-Key") == "fixture")
-   precondition(request.value(forHTTPHeaderField:"Authorization") == "Bearer fixture-token")
-   precondition(q["page"] == "2" && q["season_number"] == "2" && q["episode_number"] == "3")
-   precondition(q["query"] == "雪国" && q["languages"] == "zh-cn,zh-tw")
-   payload = #"{"total_pages":2,"data":[{"attributes":{"language":"zh-cn","release":null,"download_count":null,"hearing_impaired":null,"files":[{"file_id":1,"file_name":"a.srt"},{"file_id":2,"file_name":"b.srt"}]}}]}"#
-  case "/api/v1/login": payload = #"{"token":"fixture-token","base_url":"vip-api.opensubtitles.com"}"#
-  case "/api/v1/download":
-   if request.value(forHTTPHeaderField:"Api-Key") == "quota" { code = 429; payload = "{}" }
-   else { payload = #"{"link":"https://dl.opensubtitles.com/fixture.srt","file_name":"fixture.srt"}"# }
-  case "/fixture.srt":
+  case "/v1/subtitles":
    precondition(request.value(forHTTPHeaderField:"Api-Key") == nil)
-   precondition(request.value(forHTTPHeaderField:"Authorization") == nil)
+   precondition(q["season"] == "2" && q["episode"] == "3")
+   precondition(q["q"] == "雪国" && q["language"] == "zh-cn")
+   payload = #"{"providers":[{"state":"hit"}],"items":[{"id":"11111111-1111-1111-1111-111111111111","source":"thunder","title":"雪国","language":null,"download":"/v1/subtitles/11111111-1111-1111-1111-111111111111/download"}]}"#
+  case "/v1/subtitles/11111111-1111-1111-1111-111111111111/download":
    payload = "1\n00:00:00,000 --> 00:00:01,000\nHello\n"
   case "/Users/u/Items":
    precondition(request.cachePolicy == .reloadIgnoringLocalCacheData)
@@ -57,7 +59,7 @@ final class Fixture: URLProtocol, @unchecked Sendable {
    else { payload = #"{"Items":[{"Id":"b"}],"TotalRecordCount":2}"# }
   default: fatalError("unexpected fixture path")
   }
-  client?.urlProtocol(self, didReceive: HTTPURLResponse(url:url,statusCode:code,httpVersion:nil,headerFields:nil)!, cacheStoragePolicy:.notAllowed)
+  client?.urlProtocol(self, didReceive: HTTPURLResponse(url:url,statusCode:code,httpVersion:nil,headerFields:["Content-Disposition":"attachment; filename=fixture.srt"])!, cacheStoragePolicy:.notAllowed)
   client?.urlProtocol(self,didLoad:Data(payload.utf8)); client?.urlProtocolDidFinishLoading(self)
  }
 }
@@ -72,7 +74,7 @@ final class Fixture: URLProtocol, @unchecked Sendable {
   precondition(parsed.count == 2 && parsed[0].text == "你好 & 世界" && parsed[1].mode == .top)
   do { _ = try DanmakuParser.parse(Data("<broken>".utf8)); fatalError("malformed accepted") } catch {}
   let dense = (0..<500).map { DanmakuComment(time: Double($0) * 0.02,text:"字幕\($0)",color:0xFFFFFF,mode:.scroll) }
-  let layout = DanmakuLayout(comments:dense,width:800,height:400,fontSize:22,area:0.5,duration:8)
+  let layout = DanmakuLayout(comments:dense,width:800,height:400,fontSize:22,area:0.5,duration:8,scrollFixedComments:false)
   precondition(layout.entries.count < dense.count && layout.entries.count > 0)
   precondition(layout.active(at:100).isEmpty)
   for time in stride(from:0.0,to:20.0,by:0.05) {
@@ -88,18 +90,21 @@ final class Fixture: URLProtocol, @unchecked Sendable {
   }
   precondition(DandanplayClient.signature(appID:"a",secret:"b",timestamp:"1",path:"/api/v2/comment/1") == Data(SHA256.hash(data:Data("a1/api/v2/comment/1b".utf8))).base64EncodedString())
   let item = MediaItem(identity:.episode("雪国",2,3,""),metadata:nil,title:"Snow")
-  let login = OpenSubtitlesClient.Login(token:"fixture-token",baseURL:"vip-api.opensubtitles.com")
-  let matches = try await OpenSubtitlesClient.search(item:item,language:"zh-cn,zh-tw",apiKey:"fixture",query:"雪国",page:2,session:login)
-  precondition(matches.count == 2 && matches[1].id == 2 && matches[0].release == "a.srt")
-  let (sub,filename) = try await OpenSubtitlesClient.download(fileID:1,apiKey:"fixture",session:login)
+  let config = URLSessionConfiguration.ephemeral
+  config.protocolClasses=[Fixture.self]
+  let service = LucentSubtitleClient(base:URL(string:"http://localhost:8787"),configuration:config)
+  let matches = try await service.search(item:item,query:"雪国",language:"zh-cn",videoURL:nil).items
+  precondition(matches.count == 1 && matches[0].title == "雪国")
+  let (sub,filename) = try await service.download(matches[0])
   precondition(filename == "fixture.srt" && String(decoding:sub,as:UTF8.self).contains("Hello"))
-  do { _ = try await OpenSubtitlesClient.download(fileID:1,apiKey:"quota"); fatalError("quota ignored") } catch {}
+  let bad = LucentSubtitleClient.Match(id:matches[0].id,title:"",language:nil,source:"test",download:"https://foreign.invalid")
+  do { _ = try await service.download(bad); fatalError("foreign link accepted") } catch {}
   let synced = try await ServerCatalogSync.cachedItems(base:"https://fixture.invalid",userID:"u",token:"fixture-token",ids:["a","deleted","b"])
   precondition(synced.map(\.id) == ["a","b"])
   let empty = try await ServerCatalogSync.cachedItems(base:"https://fixture.invalid",userID:"u",token:"fixture-token",ids:["empty"])
   precondition(empty.isEmpty)
   do { _ = try await ServerCatalogSync.cachedItems(base:"https://fixture.invalid",userID:"u",token:"fixture-token",ids:["poison"]); fatalError("foreign ID accepted") } catch {}
-  print("PASS: subtitle multi-file results, query/episode/language/page/auth, quota errors and credential-free downloads; danmaku JSON/XML, dedupe, modes, density, seek window and lane collisions; server cached-ID paging, deletion/empty snapshots and foreign-ID rejection")
+  print("PASS: LucentServer query/episode/language, subtitle download and URL validation; danmaku JSON/XML, dedupe, modes, density, seek window and lane collisions; server cached-ID paging, deletion/empty snapshots and foreign-ID rejection")
  }
 }
 '''

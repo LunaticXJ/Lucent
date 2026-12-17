@@ -90,6 +90,7 @@ final class LibraryStore: ObservableObject {
     private var scopeScansRetryingMetadata: Set<UUID> = []
     @Published private(set) var catalogStructureRevision = UUID()
     @Published private(set) var items: [MediaItem] = []
+    private var seasonSkipRules: [SeasonSkipRule] = []
     @Published private(set) var folders: [FolderSource] = []
     @Published private(set) var smbSources: [SMBSource] = []
     @Published private(set) var webDAVSources: [WebDAVSource] = []
@@ -293,6 +294,7 @@ final class LibraryStore: ObservableObject {
     }
 
     private func applySnapshot(_ snapshot: LibrarySnapshot) {
+        seasonSkipRules = snapshot.seasonSkipRules ?? []
         items = snapshot.items
         fileSources = snapshot.fileSources ?? []
         storageFileIdentities = snapshot.storageFileIdentities ?? [:]
@@ -319,7 +321,7 @@ final class LibraryStore: ObservableObject {
         if let index = profiles.firstIndex(where: { $0.id == activeProfileID }) {
             for item in items { profiles[index].playbackStates[item.id] = ProfilePlaybackState(item: item) }
         }
-        return LibrarySnapshot(fileSources: fileSources, storageFileIdentities: storageFileIdentities, pendingScopeScanIDs: Array(Set(pendingScopeScans + scopeScanTasks.filter { !$0.value.isCancelled }.map(\.key))),
+        return LibrarySnapshot(seasonSkipRules: seasonSkipRules.isEmpty ? nil : seasonSkipRules, fileSources: fileSources, storageFileIdentities: storageFileIdentities, pendingScopeScanIDs: Array(Set(pendingScopeScans + scopeScanTasks.filter { !$0.value.isCancelled }.map(\.key))),
                         pendingScopeMetadataRetryIDs: scopeScansRetryingMetadata.isEmpty ? nil : scopeScansRetryingMetadata,
                         pendingMetadataRetryItemIDs: scopedMetadataRetryIDs.isEmpty ? nil : scopedMetadataRetryIDs,
                         items: items, folders: folders, smbSources: smbSources,
@@ -675,7 +677,7 @@ final class LibraryStore: ObservableObject {
                                                                      userID: userID)
                 if userID.caseInsensitiveCompare(source.userID) != .orderedSame {
                     guard !embySources.contains(where: {
-                        $0.id != id && $0.baseAddress == normalized &&
+                        $0.id != id && $0.primaryAddress == normalized &&
                         $0.userID.caseInsensitiveCompare(userID) == .orderedSame
                     }) else {
                         errorMessage = "该服务器账号已添加。"
@@ -693,7 +695,7 @@ final class LibraryStore: ObservableObject {
                     return replacement.id
                 }
                 try KeychainPasswordStore.setEmbyToken(token, for: id)
-                embySources[index].baseAddress = normalized
+                embySources[index].primaryAddress = normalized
                 embySources[index].username = resolvedName ?? source.username
                 if !loginName.isEmpty && !password.isEmpty { embySources[index].usesTokenLogin = false }
             } else if let index = jellyfinSources.firstIndex(where: { $0.id == id }) {
@@ -720,7 +722,7 @@ final class LibraryStore: ObservableObject {
                 let user = try await JellyfinClient.currentUser(baseAddress: normalized, token: token)
                 if user.id.caseInsensitiveCompare(source.userID) != .orderedSame {
                     guard !jellyfinSources.contains(where: {
-                        $0.id != id && $0.baseAddress == normalized &&
+                        $0.id != id && $0.primaryAddress == normalized &&
                         $0.userID.caseInsensitiveCompare(user.id) == .orderedSame
                     }) else {
                         errorMessage = "该服务器账号已添加。"
@@ -737,7 +739,7 @@ final class LibraryStore: ObservableObject {
                     return replacement.id
                 }
                 try KeychainPasswordStore.setJellyfinToken(token, for: id)
-                jellyfinSources[index].baseAddress = normalized
+                jellyfinSources[index].primaryAddress = normalized
                 jellyfinSources[index].username = user.name ?? source.username
                 if !loginName.isEmpty && !password.isEmpty { jellyfinSources[index].usesTokenLogin = false }
                 offlineJellyfinSources.remove(id)
@@ -758,7 +760,7 @@ final class LibraryStore: ObservableObject {
                 } ?? (token != oldToken)
                 if changedAccount {
                     guard !plexSources.contains(where: {
-                        $0.id != id && $0.baseAddress == normalized &&
+                        $0.id != id && $0.primaryAddress == normalized &&
                         accountName != nil && $0.username?.caseInsensitiveCompare(accountName!) == .orderedSame
                     }) else {
                         errorMessage = "该服务器账号已添加。"
@@ -774,7 +776,7 @@ final class LibraryStore: ObservableObject {
                     return replacement.id
                 }
                 try KeychainPasswordStore.setPlexToken(token, for: id)
-                plexSources[index].baseAddress = normalized
+                plexSources[index].primaryAddress = normalized
                 plexSources[index].username = accountName ?? source.username
                 offlinePlexSources.remove(id)
             } else { return nil }
@@ -892,28 +894,67 @@ final class LibraryStore: ObservableObject {
         save()
     }
 
+    struct LineSelection: Equatable {
+        let serverID: UUID
+        let backups: [ServerConnectionLine]
+        let selected: UUID?
+    }
+
+    func activeServerAddress(_ id: UUID?) -> String? {
+        guard let id else { return nil }
+        return embySources.first { $0.id == id }?.baseAddress
+            ?? jellyfinSources.first { $0.id == id }?.baseAddress
+            ?? plexSources.first { $0.id == id }?.baseAddress
+    }
+
+    func lineSelection(for catalogID: String) -> LineSelection? {
+        guard let id = UUID(uuidString: String(catalogID.split(separator: ":").last ?? "")),
+              let lines = serverLines(for: id), !lines.backups.isEmpty else { return nil }
+        let selected = embySources.first { $0.id == id }?.selectedLineID
+            ?? jellyfinSources.first { $0.id == id }?.selectedLineID
+            ?? plexSources.first { $0.id == id }?.selectedLineID
+        return LineSelection(serverID: id, backups: lines.backups, selected: selected)
+    }
+
+    func switchLine(_ lineID: UUID?, for serverID: UUID) {
+        guard let lines = serverLines(for: serverID),
+              lineID == nil || lines.backups.contains(where: { $0.id == lineID }) else { return }
+        if let lineID, let line = lines.backups.first(where: { $0.id == lineID }),
+           !line.isAllowed {
+            errorMessage = "请输入有效的服务器地址。外网连接需要 HTTPS。"
+            return
+        }
+        if let index = embySources.firstIndex(where: { $0.id == serverID }) {
+            embySources[index].selectedLineID = lineID
+        } else if let index = jellyfinSources.firstIndex(where: { $0.id == serverID }) {
+            jellyfinSources[index].selectedLineID = lineID
+        } else if let index = plexSources.firstIndex(where: { $0.id == serverID }) {
+            plexSources[index].selectedLineID = lineID
+        } else { return }
+        save()
+    }
+
     func serverLines(for id: UUID) -> (name: String, primary: String, backups: [ServerConnectionLine])? {
         if let source = embySources.first(where: { $0.id == id }) {
-            return (source.name, source.baseAddress, source.backupLines ?? [])
+            return (source.name, source.primaryAddress, source.backupLines ?? [])
         }
         if let source = jellyfinSources.first(where: { $0.id == id }) {
-            return (source.name, source.baseAddress, source.backupLines ?? [])
+            return (source.name, source.primaryAddress, source.backupLines ?? [])
         }
         if let source = plexSources.first(where: { $0.id == id }) {
-            return (source.name, source.baseAddress, source.backupLines ?? [])
+            return (source.name, source.primaryAddress, source.backupLines ?? [])
         }
         return nil
     }
 
     func setServerBackupLines(_ lines: [ServerConnectionLine], for id: UUID) {
         guard activeProfile?.isChild != true else { return }
-        let storedLines = lines.isEmpty ? nil : lines
         if let index = embySources.firstIndex(where: { $0.id == id }) {
-            embySources[index].backupLines = storedLines
+            embySources[index].updateBackupLines(lines)
         } else if let index = jellyfinSources.firstIndex(where: { $0.id == id }) {
-            jellyfinSources[index].backupLines = storedLines
+            jellyfinSources[index].updateBackupLines(lines)
         } else if let index = plexSources.firstIndex(where: { $0.id == id }) {
-            plexSources[index].backupLines = storedLines
+            plexSources[index].updateBackupLines(lines)
         } else {
             return
         }
@@ -1119,7 +1160,7 @@ final class LibraryStore: ObservableObject {
         do {
             let user = try await JellyfinClient.currentUser(baseAddress: normalized, token: token)
             guard !jellyfinSources.contains(where: {
-                $0.baseAddress == normalized && $0.userID.caseInsensitiveCompare(user.id) == .orderedSame
+                $0.primaryAddress == normalized && $0.userID.caseInsensitiveCompare(user.id) == .orderedSame
             }) else {
                 errorMessage = "这个 Jellyfin 用户已添加。"
                 return false
@@ -1287,7 +1328,7 @@ final class LibraryStore: ObservableObject {
         do {
             let username = try await EmbyClient.validateUser(baseAddress: normalized, token: token, userID: userID)
             guard !embySources.contains(where: {
-                $0.baseAddress == normalized && $0.userID.caseInsensitiveCompare(userID) == .orderedSame
+                $0.primaryAddress == normalized && $0.userID.caseInsensitiveCompare(userID) == .orderedSame
             }) else {
                 errorMessage = "这个服务器用户已添加。"
                 return false
@@ -1479,7 +1520,7 @@ final class LibraryStore: ObservableObject {
         do {
             try await PlexClient.validate(baseAddress: normalized, token: token)
             guard !plexSources.contains(where: {
-                $0.baseAddress == normalized && (try? KeychainPasswordStore.plexToken(for: $0.id)) == token
+                $0.primaryAddress == normalized && (try? KeychainPasswordStore.plexToken(for: $0.id)) == token
             }) else {
                 errorMessage = "这个 Plex 连接已添加。"
                 return false
@@ -2942,30 +2983,30 @@ final class LibraryStore: ObservableObject {
         scheduleTraktSync()
     }
 
+    func resolvedSkipItem(_ item: MediaItem) -> MediaItem {
+        var current = items.first { $0.id == item.id } ?? item
+        guard current.skipIntroEnd == nil, current.skipCreditsDuration == nil,
+              current.skipCreditsStart == nil, current.ignoreSeasonSkip != true,
+              let rule = seasonSkipRules.last(where: { $0.matches(current) }) else { return current }
+        current.skipIntroEnd = rule.introEnd
+        current.skipCreditsDuration = rule.creditsDuration
+        return current
+    }
+
     func updateSkipTimes(id: UUID, introEnd: Double?, creditsDuration: Double?, applyToSeason: Bool) {
         guard let target = items.first(where: { $0.id == id }) else { return }
-        func source(_ location: MediaLocation) -> String {
-            switch location {
-            case .folderFile(let id, _): "folder:\(id)"
-            case .smbFile(let id, _): "smb:\(id)"
-            case .webDAVFile(let id, _): "dav:\(id)"
-            case .embyItem(let id, _): "emby:\(id)"
-            case .jellyfinItem(let id, _): "jellyfin:\(id)"
-            case .plexItem(let id, _, _): "plex:\(id)"
-            case .cloudFile(let id, _, _): "cloud:\(id)"
-            case .remote, .bookmark: "local"
-            }
+        let rule = applyToSeason ? SeasonSkipRule(target, introEnd: introEnd, creditsDuration: creditsDuration) : nil
+        if let rule {
+            seasonSkipRules.removeAll { $0.matches(target) }
+            if introEnd != nil || creditsDuration != nil { seasonSkipRules.append(rule) }
         }
+        let clearedSingle = rule == nil && introEnd == nil && creditsDuration == nil
         for index in items.indices {
-            let sameSeason: Bool
-            if applyToSeason, case .episode(_, let season, _, _) = target.identity,
-               case .episode(_, let candidateSeason, _, _) = items[index].identity {
-                sameSeason = season == candidateSeason && target.catalogGroupID == items[index].catalogGroupID && source(target.location) == source(items[index].location)
-            } else { sameSeason = false }
-            guard items[index].id == id || sameSeason else { continue }
+            guard items[index].id == id || rule?.matches(items[index]) == true else { continue }
             items[index].skipIntroEnd = introEnd
             items[index].skipCreditsDuration = creditsDuration
             items[index].skipCreditsStart = nil
+            items[index].ignoreSeasonSkip = clearedSingle ? true : nil
         }
         save()
     }
@@ -3177,7 +3218,7 @@ final class LibraryStore: ObservableObject {
         }
     }
 
-    private static func embyAPIAddress(_ address: String) -> String {
+    nonisolated static func embyAPIAddress(_ address: String) -> String {
         let trimmed = address.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let base = address.hasPrefix("https://") ? "https://" : "http://"
         let withoutScheme = trimmed.dropFirst(base.count)
@@ -3185,7 +3226,7 @@ final class LibraryStore: ObservableObject {
         return base + withoutScheme + (path.hasSuffix("/emby") ? "/" : "/emby/")
     }
 
-    private static func isLocalHost(_ host: String) -> Bool {
+    nonisolated static func isLocalHost(_ host: String) -> Bool {
         let value = host.lowercased()
         if value == "localhost" || value.hasSuffix(".local") || value == "::1" { return true }
         let octets = value.split(separator: ".", omittingEmptySubsequences: false)

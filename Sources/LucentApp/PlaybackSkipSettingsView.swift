@@ -10,56 +10,36 @@ struct PlaybackSkipSettingsView: View {
     @State private var credits = 0
     @State private var applyToSeason = false
     @State private var error: String?
+    #if os(tvOS)
+    private let rowSpacing: CGFloat = 0
+    #else
+    private let rowSpacing: CGFloat = 12
+    #endif
     private var isEpisode: Bool { item.identity?.seriesName != nil }
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            timePicker("片头结束时间", seconds: $intro)
-            Button("将当前位置设为片头结束") { intro = wholeSeconds(currentTime) }
+        VStack(alignment: .leading, spacing: rowSpacing) {
+            timePicker("片头时长", seconds: $intro)
+            PlayerSettingAction("标记当前为片头") { intro = wholeSeconds(currentTime) }
 
             timePicker("片尾时长", seconds: $credits)
-            Button("从当前位置到结尾设为片尾") { credits = wholeSeconds(duration - currentTime) }
+            PlayerSettingAction("标记当前为片尾") { credits = wholeSeconds(duration - currentTime) }
                 .disabled(duration <= currentTime)
-            Text("设为 0 分 0 秒时使用服务器或章节标记。")
-                .font(.system(size: PlayerControlStyle.scaled(12))).foregroundStyle(.secondary)
-            if isEpisode { Toggle("应用到已入库的本季剧集", isOn: $applyToSeason) }
+            #if os(tvOS)
+            Divider()
+            #endif
+            if isEpisode { Toggle("应用到整季", isOn: $applyToSeason).playerSettingRow() }
             if let error { Text(LocalizedStringKey(error)).foregroundStyle(.red) }
-            Button("清除手动标记", role: .destructive) { intro = 0; credits = 0; error = nil }
-            Button("保存") { save() }
+            PlayerSettingAction("清除手动标记", role: .destructive) { intro = 0; credits = 0; error = nil }
+            PlayerSettingAction("保存") { save() }
         }
         .font(.system(size: PlayerControlStyle.scaled(14)))
         .onAppear {
-            let current = library.items.first { $0.id == item.id } ?? item
+            let current = library.resolvedSkipItem(item)
             intro = current.skipIntroEnd.map(wholeSeconds) ?? 0
             credits = (current.skipCreditsDuration ?? current.skipCreditsStart.flatMap { duration > $0 ? duration - $0 : nil }).map(wholeSeconds) ?? 0
         }
     }
     private func timePicker(_ title: LocalizedStringKey, seconds: Binding<Int>) -> some View {
-        #if os(tvOS)
-        let value = seconds.wrappedValue
-        let maximum = max(value, duration > 0 ? wholeSeconds(duration) : 3600)
-        return VStack(alignment: .leading, spacing: 4) {
-            Text(title)
-            HStack(spacing: 6) {
-                Button("减少一分钟", systemImage: "backward.end") { seconds.wrappedValue = max(0, value - 60) }
-                    .labelStyle(.iconOnly)
-                    .frame(width: 54)
-                Button("减少一秒", systemImage: "minus") { seconds.wrappedValue = max(0, value - 1) }
-                    .labelStyle(.iconOnly)
-                    .frame(width: 54)
-                Spacer(minLength: 0)
-                Text("\(value / 60):\(String(format: "%02d", value % 60))")
-                    .font(.system(size: 20, weight: .semibold))
-                    .frame(width: 88)
-                Spacer(minLength: 0)
-                Button("增加一秒", systemImage: "plus") { seconds.wrappedValue = min(maximum, value + 1) }
-                    .labelStyle(.iconOnly)
-                    .frame(width: 54)
-                Button("增加一分钟", systemImage: "forward.end") { seconds.wrappedValue = min(maximum, value + 60) }
-                    .labelStyle(.iconOnly)
-                    .frame(width: 54)
-            }
-        }
-        #else
         let minutes = Binding(
             get: { seconds.wrappedValue / 60 },
             set: { seconds.wrappedValue = $0 * 60 + seconds.wrappedValue % 60 }
@@ -69,20 +49,73 @@ struct PlaybackSkipSettingsView: View {
             set: { seconds.wrappedValue = seconds.wrappedValue / 60 * 60 + $0 }
         )
         let maximumMinute = max(minutes.wrappedValue, duration > 0 ? wholeSeconds(duration) / 60 : 60)
-        return LabeledContent(title) {
-            HStack {
-                Picker("分钟", selection: minutes) {
-                    ForEach(0...maximumMinute, id: \.self) { Text("\($0) 分").tag($0) }
-                }
-                Picker("秒", selection: remainder) {
-                    ForEach(0..<60, id: \.self) { Text("\($0) 秒").tag($0) }
-                }
-            }
-            .labelsHidden()
-            .pickerStyle(.menu)
+        #if os(tvOS)
+        return HStack(spacing: 12) {
+            Text(title).lineLimit(1).padding(.leading, 22)
+            Spacer()
+            timeMenu("分钟", value: minutes, range: 0...maximumMinute, unit: "分")
+            timeMenu("秒", value: remainder, range: 0...59, unit: "秒")
         }
+        .focusSection()
+        #else
+        let selectors = HStack {
+            Picker("分钟", selection: minutes) {
+                ForEach(0...maximumMinute, id: \.self) { Text("\($0) 分").tag($0) }
+            }
+            Picker("秒", selection: remainder) {
+                ForEach(0..<60, id: \.self) { Text("\($0) 秒").tag($0) }
+            }
+        }
+        .labelsHidden()
+        .pickerStyle(.menu)
+        return LabeledContent(title) { selectors }
         #endif
     }
+
+    #if os(tvOS)
+    private func timeMenu(_ title: LocalizedStringKey, value: Binding<Int>,
+                          range: ClosedRange<Int>, unit: LocalizedStringKey) -> some View {
+        TelevisionTimeMenu(title: title, unit: unit, range: range, current: value.wrappedValue,
+                           selection: value).equatable()
+    }
+
+    // Playback time changes continuously, but a presented picker must keep its
+    // native menu until its own selected component or range changes.
+    private struct TelevisionTimeMenu: View, Equatable {
+        let title: LocalizedStringKey
+        let unit: LocalizedStringKey
+        let range: ClosedRange<Int>
+        let current: Int
+        @Binding var selection: Int
+
+        nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.range == rhs.range && lhs.current == rhs.current && lhs.title == rhs.title
+        }
+
+        var body: some View {
+            Menu {
+                Picker(title, selection: $selection) {
+                    ForEach(range, id: \.self) { number in
+                        HStack { Text(number.formatted()); Text(unit) }.tag(number)
+                    }
+                }.pickerStyle(.inline)
+            } label: {
+                HStack(spacing: 6) {
+                    Text(current.formatted()).monospacedDigit()
+                    Text(unit)
+                    televisionPickerIndicator
+                }
+                .lineLimit(1)
+                .fixedSize()
+                .frame(minWidth: 100)
+            }
+            .menuStyle(.button)
+            .playerSettingRow(expands: false)
+            .accessibilityLabel(Text(title))
+            .accessibilityValue(Text(current.formatted()))
+        }
+    }
+    #endif
 
     private func wholeSeconds(_ value: Double) -> Int {
         guard value.isFinite, value > 0 else { return 0 }

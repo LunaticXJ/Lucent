@@ -12,13 +12,6 @@ enum VideoScaleMode: String, CaseIterable {
         case .fill: "裁切全屏"
         }
     }
-    var explanation: String {
-        switch self {
-        case .fit: "显示完整画面，保留片源比例。"
-        case .stretch: "拉伸画面填满屏幕，不保留片源比例。"
-        case .fill: "等比放大填满屏幕，裁剪超出屏幕的边缘。"
-        }
-    }
     var videoGravity: AVLayerVideoGravity {
         switch self {
         case .fit: .resizeAspect

@@ -112,6 +112,7 @@ private enum HomePalette {
     static let muted = Color.secondary
     static let isPad = UIDevice.current.userInterfaceIdiom == .pad
     static let inset: CGFloat = isPad ? 42 : 20
+    static var continuePixels: Int { ArtworkSize.card(continueWidth, scale: UIScreen.main.scale) }
     static let continueWidth: CGFloat = isPad ? 285 : 185
     static let categoryWidth: CGFloat = isPad ? 250 : 165
     static let categoryHeight: CGFloat = categoryWidth * (isPad ? 160 / 285 : 110 / 185)
@@ -127,7 +128,7 @@ struct EmbyArtwork: View {
     var stretchesImage = false
     var preferredURL: URL? = nil
     var targetPixelSize: CGSize? = nil
-    var maximumDecodedPixels = 8_000_000
+    var maximumDecodedPixels = ArtworkSize.pixelBudget
     var softenBottom = false
     var placeholderColor: Color? = nil
     var onImage: ((UIImage) -> Void)? = nil
@@ -139,12 +140,12 @@ struct EmbyArtwork: View {
     @State private var softenedIdentity: ObjectIdentifier?
     var loadsImage = true
     var allowsPortraitFallback = true
-    private var identity: String { "\(source.id)|\(itemID)" }
+    private var identity: String { "\(source.id)|\(itemID)|\(backdrop)|\(width)" }
     private var pixelSize: Int { targetPixelSize == nil ? (backdrop ? width : Int(Double(width) * 1.5)) : 4096 }
     private var resolvedURL: URL? {
         let local = HomeSnapshotCache.localItems[itemID]
         let path = backdrop ? (local?.metadata?.backdropPath ?? (allowsPortraitFallback ? local?.metadata?.posterPath : nil)) : local?.metadata?.posterPath
-        return preferredURL ?? path.flatMap { URL(string: "https://image.tmdb.org/t/p/\(targetPixelSize == nil ? "w780" : "original")\($0)") }
+        return preferredURL ?? path.flatMap { URL(string: "https://image.tmdb.org/t/p/\(ArtworkSize.tmdb(width, backdrop: backdrop && local?.metadata?.backdropPath != nil))\($0)") }
     }
     private var displayedImage: UIImage? {
         if imageIdentity == identity, let image { return image }
@@ -202,7 +203,7 @@ struct EmbyArtwork: View {
                 softenedIdentity = prepared == nil ? nil : ObjectIdentifier(image)
             }
         }
-        .task(id: "\(source.id)|\(itemID)|\(backdrop)|\(preferredURL?.absoluteString ?? "")|\(loadsImage)|\(width)|\(targetPixelSize?.width ?? 0)x\(targetPixelSize?.height ?? 0)|\(maximumDecodedPixels)") {
+        .task(id: "\(source.id)|\(source.baseAddress)|\(itemID)|\(backdrop)|\(preferredURL?.absoluteString ?? "")|\(loadsImage)|\(width)|\(targetPixelSize?.width ?? 0)x\(targetPixelSize?.height ?? 0)|\(maximumDecodedPixels)") {
             artworkLoading = true
             defer { artworkLoading = false }
             guard loadsImage else { return }
@@ -249,9 +250,9 @@ struct EmbyArtwork: View {
         guard !Task.isCancelled else { return }
         let artworkID = item.legacyPresentation.seriesId ?? item.id
         let decodedKey = "\(source.id)|\(artworkID)|true"
-        guard ArtworkImageDecoder.cachedImage(key: decodedKey, maximumPixelSize: 600) == nil,
-              let data = await ArtworkDiskStore.shared.read("emby|\(source.id)|\(artworkID)|true|600") else { continue }
-        _ = await ArtworkImageDecoder.image(data: data, key: decodedKey, maximumPixelSize: 600)
+        guard ArtworkImageDecoder.cachedImage(key: decodedKey, maximumPixelSize: HomePalette.continuePixels) == nil,
+              let data = await ArtworkDiskStore.shared.read("emby|\(source.id)|\(artworkID)|true|\(HomePalette.continuePixels)") else { continue }
+        _ = await ArtworkImageDecoder.image(data: data, key: decodedKey, maximumPixelSize: HomePalette.continuePixels)
     }
 }
 
@@ -679,6 +680,11 @@ struct MobileHomeView: View {
                   let token = try? KeychainPasswordStore.embyToken(for: source.id), !token.isEmpty else { return }
             heroLogoConnection = (source.id, token)
         }
+        .onChange(of: source?.baseAddress) { _, _ in
+            guard !localLibrary, displayedHomeContext == homeContext,
+                  isLoading || errorMessage != nil else { return }
+            Task { await loadHome(manualRefresh: true) }
+        }
         .task(id: "\(homeContext)|\(refreshID.uuidString)") {
             let manual = observedRefreshID.map { $0 != refreshID } ?? false
             observedRefreshID = refreshID
@@ -879,10 +885,10 @@ struct MobileHomeView: View {
             EmbyArtwork(source: source, itemID: item.id,
                         // Decode once off the scroll offset: rubber-band stretch stays a cheap scaleEffect.
                         backdrop: heroArtworks[item.id]?.posterURL == nil,
-                        width: min(4096, Int((max(size.width, baseHeight * 16 / 9) * displayScale).rounded(.up))),
+                        width: ArtworkSize.hero(width: size.width, height: baseHeight, scale: displayScale),
                         preferredURL: heroArtworks[item.id]?.posterURL,
                         targetPixelSize: CGSize(width: (size.width * displayScale).rounded(), height: (baseHeight * displayScale).rounded()),
-                        maximumDecodedPixels: 8_000_000,
+                        maximumDecodedPixels: ArtworkSize.pixelBudget,
                         softenBottom: true,
                         placeholderColor: themeColor,
                         onImage: { image in
@@ -919,7 +925,7 @@ struct MobileHomeView: View {
         return VStack(spacing: 11) {
                 DetailTitleArtwork(url: heroArtworks[item.id]?.logoURL,
                                    title: heroArtworks[item.id]?.localizedTitle ?? item.name,
-                                   fallbackRequest: heroLogoRequest(item))
+                                   fallbackRequest: heroLogoRequest(item), sourceID: source?.id)
                     .frame(maxWidth: HomePalette.isPad ? 450 : size.width * 0.82,
                            minHeight: 100, maxHeight: 125)
                     .overlay(alignment: .top) {
@@ -1069,14 +1075,16 @@ struct MobileHomeView: View {
     private func continuingArtwork(for item: MediaCard, source: EmbySource) -> some View {
         if item.kind == "Movie",
            let token = try? KeychainPasswordStore.embyToken(for: source.id), !token.isEmpty {
-            let wideArtwork = EmbyClient.landscapeMovieRequest(source: source, token: token, item: item.legacyPresentation)
-            let request = wideArtwork ?? EmbyClient.posterRequest(source: source, token: token, itemID: item.id)
+            let wideArtwork = EmbyClient.landscapeMovieRequest(source: source, token: token, item: item.legacyPresentation, maxWidth: HomePalette.continuePixels)
+            let request = wideArtwork ?? EmbyClient.posterRequest(source: source, token: token, itemID: item.id, maxWidth: HomePalette.continuePixels)
+            let path = request.map { EmbyClient.artworkCachePath($0, source: source) } ?? ""
             LucentRemoteArtwork(request: request,
-                                cacheKey: "mobile-resume|\(source.id)|\(item.id)|\(request?.url?.path ?? "")",
+                                cacheKey: "mobile-resume|\(source.id)|\(item.id)|\(path)|w\(HomePalette.continuePixels)",
+                                maximumPixels: HomePalette.continuePixels,
                                 fitsImage: wideArtwork == nil)
         } else {
             EmbyArtwork(source: source, itemID: item.legacyPresentation.seriesId ?? item.id,
-                        backdrop: true, width: 600, allowsPortraitFallback: false)
+                        backdrop: true, width: HomePalette.continuePixels, allowsPortraitFallback: false)
         }
     }
 
@@ -1101,7 +1109,7 @@ struct MobileHomeView: View {
                                     Group {
                                         if !localLibrary {
                                             EmbyArtwork(source: source, itemID: view.id,
-                                                        backdrop: false, width: 500, stretchesImage: true)
+                                                        backdrop: false, width: ArtworkSize.card(HomePalette.categoryWidth, scale: UIScreen.main.scale), stretchesImage: true)
                                                 .frame(width: HomePalette.categoryWidth,
                                                        height: HomePalette.categoryHeight)
                                                 .clipped()
@@ -1165,7 +1173,7 @@ struct MobileHomeView: View {
                                 VStack(alignment: .leading, spacing: 7) {
                                     ZStack(alignment: .bottomTrailing) {
                                         EmbyArtwork(source: source, itemID: item.id,
-                                                    backdrop: false, width: LucentUI.catalogPosterRequestWidth)
+                                                    backdrop: false, width: ArtworkSize.card(HomePalette.posterWidth, scale: UIScreen.main.scale))
                                         if let rating = metadata?.rating ?? item.communityRating ?? heroDetails[item.id]?.communityRating, rating > 0 {
                                             LucentRatingBadge(rating: rating)
                                                 .padding(4)
@@ -1560,7 +1568,7 @@ private struct HomeContinuingList: View {
                     ForEach(items,id:\.id) { item in
                         Button { selectedID = library.openEmbyItem(sourceID:source.id,remote:item).id } label: {
                             VStack(alignment:.leading,spacing:8) {
-                                EmbyArtwork(source: source, itemID: item.seriesId ?? item.id, backdrop: true, width: 600, allowsPortraitFallback: false)
+                                EmbyArtwork(source: source, itemID: item.seriesId ?? item.id, backdrop: true, width: HomePalette.continuePixels, allowsPortraitFallback: false)
                                     .frame(height:110)
                                     .overlay(alignment: .bottom) {
                                         LucentPlaybackProgressOverlay(position: Double(item.userData?.playbackPositionTicks ?? 0) / 10_000_000,
@@ -1682,7 +1690,10 @@ private struct SearchResultsPage: Identifiable, Hashable {
 private struct SearchRemotePoster: View {
     let request: URLRequest?
     let cacheKey: String
-    var body: some View { LucentRemoteArtwork(request: request, cacheKey: cacheKey) }
+    var body: some View {
+        let width = LucentUI.catalogPosterRequestWidth
+        LucentRemoteArtwork(request: request, cacheKey: "\(cacheKey)|w\(width)", maximumPixels: width * 3 / 2)
+    }
 }
 
 struct MobileSearchView: View {
@@ -1756,7 +1767,7 @@ struct MobileSearchView: View {
                 }
             }
             .navigationTitle("搜索")
-            .navigationBarTitleDisplayMode(.large)
+            .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $query, isPresented: $searchPresented,
                         placement: .navigationBarDrawer(displayMode: .always),
                         prompt: "搜索影片和剧集")
@@ -1960,7 +1971,7 @@ struct MobileSearchView: View {
         case .jellyfin(let source, let item):
             SearchRemotePoster(
                 request: (try? KeychainPasswordStore.jellyfinToken(for: source.id))
-                    .flatMap { JellyfinClient.posterRequest(source: source, token: $0, itemID: item.id) },
+                    .flatMap { JellyfinClient.posterRequest(source: source, token: $0, itemID: item.id, maxWidth: LucentUI.catalogPosterRequestWidth) },
                 cacheKey: "jellyfin|\(source.id)|\(item.id)")
         case .plex(let source, let item):
             SearchRemotePoster(

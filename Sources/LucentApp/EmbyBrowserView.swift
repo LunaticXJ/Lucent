@@ -64,6 +64,10 @@ struct EmbyBrowserView: View {
 }
 
 private struct EmbyBrowserPageView: View {
+    #if os(tvOS)
+    @FocusState private var catalogPickerFocused: Bool
+    @State private var showSort = false
+    #endif
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var library: LibraryStore
     let source: EmbySource
@@ -116,7 +120,7 @@ private struct EmbyBrowserPageView: View {
     @State private var initialized = false
     @State private var displayedQuery: String?
     @State private var loadGeneration = UUID()
-    private var libraryCacheKey: String { "\(source.id)|\(source.baseAddress)|\(source.userID)|\(parentID ?? "root")" }
+    private var libraryCacheKey: String { "\(source.id)|\(source.primaryAddress)|\(source.userID)|\(parentID ?? "root")" }
     private var queryKey: String { "\(libraryCacheKey)|\(activeCatalog?.rawValue ?? "generic")|\(section.rawValue)|\(effectiveSort.rawValue)|\(ascending)|\(String(describing: facet))" }
 
 
@@ -157,13 +161,33 @@ private struct EmbyBrowserPageView: View {
             if isCatalogPage { catalogPage }
             else { genericPage }
         }
-        #if !os(tvOS)
+        #if os(tvOS)
+        .overlay(alignment: .topTrailing) {
+            if isCatalogPage && facet != nil && selectedDirectory == nil && selectedItemID == nil {
+                TVSecondaryPageHeader(title: "", showsTitle: false) { TVSortHint() }
+            }
+        }
+        .ignoresSafeArea(.container, edges: [.top, .horizontal])
+        .background { TVAmbientBackground() }
+        .toolbar(.hidden, for: .navigationBar, .tabBar)
+        .onPlayPauseCommand {
+            if isCatalogPage && selectedDirectory == nil && selectedItemID == nil { showSort = true }
+        }
+        .alert("排序", isPresented: $showSort) {
+            ForEach(sortOptions) { option in
+                let selected = effectiveSort == option
+                let direction = selected && option != .random ? (ascending ? " ↑" : " ↓") : ""
+                Button((selected ? "✓ " : "") + option.title.lucentLocalized + direction) { chooseSort(option) }
+            }
+            Button("取消", role: .cancel) {}
+        }
+        #else
         .background(EmbyBrowserPalette.page)
-        #endif
         .lucentCollectionChrome(title: title, televisionMorePage: true) {
             if isCatalogPage && selectedDirectory == nil && selectedItemID == nil { sortMenu }
             else { EmptyView() }
         }
+        #endif
         .task { await initialize() }
         .task(id: "\(initialized)|\(queryKey)") {
             guard initialized else { return }
@@ -185,6 +209,13 @@ private struct EmbyBrowserPageView: View {
         #endif
     }
 
+    private func chooseSort(_ option: EmbyClient.BrowseSort) {
+        if effectiveSort == option && option != .random { ascending.toggle() }
+        sortChosen = true
+        sort = option
+    }
+
+    #if !os(tvOS)
     private var sortMenu: some View {
         Menu {
             SwiftUI.Section {
@@ -193,11 +224,7 @@ private struct EmbyBrowserPageView: View {
                     let direction = selected && option != .random ? (ascending ? " ↑" : " ↓") : ""
                     Toggle(isOn: Binding(
                         get: { effectiveSort == option },
-                        set: { _ in
-                            if effectiveSort == option && option != .random { ascending.toggle() }
-                            sortChosen = true
-                            sort = option
-                        }
+                        set: { _ in chooseSort(option) }
                     )) {
                         Text(option.title.lucentLocalized + direction)
                     }
@@ -210,6 +237,7 @@ private struct EmbyBrowserPageView: View {
         .buttonStyle(.automatic)
         .accessibilityLabel("排序：\(sort.title)，\(ascending ? "升序" : "降序")")
     }
+    #endif
 
     private var catalogPage: some View {
         #if os(macOS)
@@ -221,7 +249,28 @@ private struct EmbyBrowserPageView: View {
             }
         }
         #elseif os(tvOS)
-        browserContent
+        VStack(spacing: 0) {
+            if facet == nil {
+                TVSecondaryPageHeader(title: "", showsTitle: false) {
+                    HStack(spacing: 0) {
+                        Color.clear.frame(maxWidth: .infinity).allowsHitTesting(false)
+                        catalogPicker
+                            .frame(width: 600)
+                            .focused($catalogPickerFocused)
+                        HStack {
+                            Spacer()
+                            if selectedDirectory == nil && selectedItemID == nil {
+                                TVSortHint()
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                }
+                .zIndex(1)
+            }
+            browserContent.focusSection()
+        }
+        .defaultFocus($catalogPickerFocused, true)
         #else
         VStack(spacing: 0) {
             if facet == nil {
@@ -277,11 +326,8 @@ private struct EmbyBrowserPageView: View {
             #endif
             ScrollView {
                 #if os(tvOS)
-                TVSecondaryPageHeader(title: LocalizedStringKey(title)) { EmptyView() }
-                if isCatalogPage && facet == nil {
-                    catalogPicker
-                        .padding(.horizontal, LucentUI.pageInset)
-                        .padding(.bottom, 12)
+                if !isCatalogPage || facet != nil {
+                    TVSecondaryPageHeader(title: LocalizedStringKey(title)) { EmptyView() }
                 }
                 #endif
                 LazyVStack(spacing: 20) {
@@ -520,8 +566,16 @@ private struct SeriesPosterTile: View {
     var aspectRatio: CGFloat = LucentUI.posterAspectRatio
     var folderSymbol = "folder"
     @State private var artwork: PosterImage?
+    @Environment(\.displayScale) private var displayScale
+    private var requestWidth: Int {
+        #if os(tvOS) || os(macOS)
+        ArtworkSize.card(aspectRatio > 1 ? NativeLayout.landscapeWidth : NativeLayout.gridMaximum, scale: displayScale)
+        #else
+        aspectRatio > 1 ? ArtworkSize.card(200, scale: displayScale) : LucentUI.catalogPosterRequestWidth
+        #endif
+    }
     private var artworkKey: String { "\(source.id)|\(entry.id)|false" }
-    private var displayedArtwork: PosterImage? { artwork ?? ArtworkImageDecoder.cachedImage(key: artworkKey, maximumPixelSize: 525) }
+    private var displayedArtwork: PosterImage? { artwork ?? ArtworkImageDecoder.cachedImage(key: artworkKey, maximumPixelSize: requestWidth * 3 / 2) }
 
     private var metadata: LibraryStore.CardMetadata? {
         library.cardMetadata[LibraryStore.cardKey(sourceID: source.id, itemID: entry.id)]
@@ -568,15 +622,16 @@ private struct SeriesPosterTile: View {
         } caption: {
             LucentCatalogCaption(title: metadata?.title ?? entry.name, yearText: folder ? nil : metadata?.year ?? entry.displayYearText)
         }
-        .task(id: "\(source.id)|\(entry.id)") {
-            if let cached = displayedArtwork { artwork = cached; return }
+        .task(id: "\(source.id)|\(entry.id)|\(requestWidth)") {
+            let requestWidth = self.requestWidth
+            if let cached = ArtworkImageDecoder.cachedImage(key: artworkKey, maximumPixelSize: requestWidth * 3 / 2) { artwork = cached; return }
             if folder, folderSymbol != "folder", entry.imageTags?.primary == nil { return }
             guard let token = try? KeychainPasswordStore.embyToken(for: source.id), !token.isEmpty,
                   let data = try? await LocalMediaCache.shared.imageData(
-                    key: "emby|\(source.id)|\(entry.id)|false|350", fetch: {
-                        try await EmbyClient.artwork(source: source, token: token, itemID: entry.id, backdrop: false, maxWidth: 350)
+                    key: "emby|\(source.id)|\(entry.id)|false|\(requestWidth)", fetch: {
+                        try await EmbyClient.artwork(source: source, token: token, itemID: entry.id, backdrop: false, maxWidth: requestWidth)
                     }) else { return }
-            let decoded = await ArtworkImageDecoder.image(data: data, key: artworkKey, maximumPixelSize: 525)
+            let decoded = await ArtworkImageDecoder.image(data: data, key: artworkKey, maximumPixelSize: requestWidth * 3 / 2)
             guard !Task.isCancelled else { return }
             artwork = decoded
         }

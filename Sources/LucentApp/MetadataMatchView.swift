@@ -47,6 +47,7 @@ struct MetadataMatchView: View {
                 }
             }
             .navigationTitle("匹配在线资料")
+            .lucentNavigationTitleStyle()
             #if os(tvOS)
             .onExitCommand { dismiss() }
             #else

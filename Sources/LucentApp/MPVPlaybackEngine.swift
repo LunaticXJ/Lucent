@@ -146,8 +146,12 @@ final class MPVPlaybackEngine {
     private func loadFile(_ url: URL) {
         // mpv >= 0.38: the per-file options follow the insertion index. Set
         // start before decoding, rather than rendering frame zero then seeking.
-        command("loadfile", [url.absoluteString, "replace", "-1",
-                            "start=\(pendingStart),pause=\(pendingPaused ? "yes" : "no")"])
+        var options = "start=\(pendingStart),pause=\(pendingPaused ? "yes" : "no")"
+        if ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+           !["m3u8", "mpd"].contains(url.pathExtension.lowercased()) {
+            options += "," + PlaybackBufferPolicy.current.mpvOptions
+        }
+        command("loadfile", [url.absoluteString, "replace", "-1", options])
     }
 
     var isIdle: Bool { (flagProperty("idle-active") ?? 0) != 0 }
@@ -251,8 +255,11 @@ final class MPVPlaybackEngine {
     var isPaused: Bool { (flagProperty("pause") ?? 0) != 0 }
     var isPlaying: Bool { loadedURL != nil && !ended && !isPaused && duration > 0 }
     var isBuffering: Bool { (flagProperty("paused-for-cache") ?? 0) != 0 }
-    /// Seconds demuxed ahead of the playhead, for the seek bar's buffered range.
-    var bufferedAhead: Double { max(0, doubleProperty("demuxer-cache-time") ?? 0) }
+    /// Absolute end timestamp, not a duration relative to time-pos.
+    var bufferedEnd: Double {
+        guard let end = doubleProperty("demuxer-cache-time"), end.isFinite else { return 0 }
+        return max(0, end)
+    }
     var isSeeking: Bool { awaitingPlaybackRestart || (flagProperty("seeking") ?? 0) != 0 }
     var isSeekable: Bool { (flagProperty("seekable") ?? 0) != 0 }
     var hasVideoOutput: Bool { (intProperty("video-params/w") ?? 0) > 0 }
@@ -300,10 +307,10 @@ final class MPVPlaybackEngine {
     }
     func setRate(_ rate: Float) { set("speed", String(rate)) }
     func setVolume(_ percent: Double) { set("volume", String(min(100, max(0, percent)))) }
-    func seek(to seconds: Double) {
+    func seek(to seconds: Double, precise: Bool = true) {
         pollEvents()
         awaitingPlaybackRestart = true
-        command("seek", [String(seconds), "absolute", "exact"])
+        command("seek", [String(seconds), "absolute", precise ? "exact" : "keyframes"])
     }
     func setAudioTrack(_ index: Int) {
         guard let id = trackIDs(type: "audio").indices.contains(index) ? trackIDs(type: "audio")[index] : nil else { return }

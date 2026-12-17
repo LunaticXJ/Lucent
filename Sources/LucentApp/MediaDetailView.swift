@@ -53,11 +53,6 @@ struct MediaDetailView: View {
     @State private var extras: TMDBService.Extras?
     @State private var showExtraPicker = false
     @State private var showOnlineSubtitles = false
-    @State private var subtitleAPIKey = ""
-    @State private var subtitleLanguage = LocalizationPreferences.current.subtitleSearchLanguage
-    @State private var subtitleMatches: [OpenSubtitlesClient.Result] = []
-    @State private var subtitleStatus: String?
-    @State private var subtitleBusy = false
     @State private var extraSearch = ""
     @State private var serverVersions: [ServerPlaybackVersion] = []
     @State private var selectedServerMediaSourceID: String?
@@ -124,6 +119,7 @@ struct MediaDetailView: View {
                 NavigationStack {
                     legacyDetail(selected)
                         .navigationTitle("更多选项")
+                        .lucentNavigationTitleStyle()
                         .toolbar { Button("完成") { advancedDetailItem = nil } }
                 }
             }
@@ -160,6 +156,7 @@ struct MediaDetailView: View {
                     }
                     .searchable(text: $extraSearch, prompt: "搜索附加片段")
                     .navigationTitle("管理附加片段")
+                    .lucentNavigationTitleStyle()
                     .toolbar {
                         ToolbarItem(placement: .confirmationAction) {
                             Button("完成") { showExtraPicker = false }
@@ -171,6 +168,8 @@ struct MediaDetailView: View {
             .sheet(isPresented: $showOnlineSubtitles) {
                 if let item { SubtitleSearchView(item: item).environmentObject(library) }
             }
+            #elseif os(tvOS)
+            .fullScreenCover(isPresented: $showOnlineSubtitles) { onlineSubtitleSheet }
             #else
             .sheet(isPresented: $showOnlineSubtitles) { onlineSubtitleSheet }
             #endif
@@ -475,9 +474,6 @@ struct MediaDetailView: View {
                                 Button("匹配在线资料") { showMetadata = true }
                                 Button("管理附加片段") { extraSearch = ""; showExtraPicker = true }
                                 Button("查找在线字幕") {
-                                    subtitleAPIKey = (try? KeychainPasswordStore.openSubtitlesAPIKey()) ?? ""
-                                    subtitleMatches = []
-                                    subtitleStatus = nil
                                     showOnlineSubtitles = true
                                 }
                                 #if !os(tvOS)
@@ -530,34 +526,12 @@ struct MediaDetailView: View {
                     }
     }
 
-    private var onlineSubtitleSheet: some View {
-        NavigationStack {
-            Form {
-                SecureField("OpenSubtitles API 密钥", text: $subtitleAPIKey, prompt: lucentFieldPrompt("OpenSubtitles API 密钥", required: false))
-                TextField("语言代码", text: $subtitleLanguage, prompt: lucentFieldPrompt("语言代码", required: false))
-                Button("搜索字幕") { searchOnlineSubtitles() }
-                    .disabled(subtitleBusy || subtitleAPIKey.isEmpty || subtitleLanguage.isEmpty)
-                if subtitleBusy { ProgressView() }
-                if let subtitleStatus { Text(subtitleStatus).foregroundStyle(.secondary) }
-                if !subtitleMatches.isEmpty {
-                    Section("搜索结果") {
-                        ForEach(subtitleMatches) { result in
-                            Button {
-                                downloadOnlineSubtitle(result)
-                            } label: {
-                                VStack(alignment: .leading) {
-                                    Text(result.displayRelease).lineLimit(2)
-                                    Text("\(result.language) · 下载 \(result.downloads) 次\(result.hearingImpaired ? " · 听障字幕" : "")")
-                                        .font(.caption).foregroundStyle(.secondary)
-                                }
-                            }
-                            .disabled(subtitleBusy)
-                        }
-                    }
-                }
-            }
-            .navigationTitle("在线字幕")
-            .toolbar { Button("完成") { showOnlineSubtitles = false } }
+    @ViewBuilder private var onlineSubtitleSheet: some View {
+        if let item {
+            SubtitleSearchView(item: item).environmentObject(library)
+                #if os(macOS)
+                .frame(minWidth: 560, minHeight: 480)
+                #endif
         }
     }
 
@@ -724,36 +698,6 @@ struct MediaDetailView: View {
         selectedTranscodeBitrate = bitrate
         forceRemoteVersion = true
         presentPlayback(item)
-    }
-
-    private func searchOnlineSubtitles() {
-        guard let item else { return }
-        subtitleBusy = true
-        subtitleStatus = nil
-        Task {
-            do {
-                try KeychainPasswordStore.setOpenSubtitlesAPIKey(subtitleAPIKey)
-                subtitleMatches = try await OpenSubtitlesClient.search(item: item,
-                    language: subtitleLanguage.trimmingCharacters(in: .whitespacesAndNewlines),
-                    apiKey: subtitleAPIKey)
-                if subtitleMatches.isEmpty { subtitleStatus = "没有找到匹配字幕。" }
-            } catch { subtitleStatus = error.localizedDescription }
-            subtitleBusy = false
-        }
-    }
-
-    private func downloadOnlineSubtitle(_ result: OpenSubtitlesClient.Result) {
-        subtitleBusy = true
-        subtitleStatus = nil
-        Task {
-            do {
-                let (data, filename) = try await OpenSubtitlesClient.download(fileID: result.id,
-                                                                                apiKey: subtitleAPIKey)
-                library.installSubtitle(id: itemID, data: data, filename: filename)
-                subtitleStatus = "已安装 \(result.language) 字幕。重新打开播放页后生效。"
-            } catch { subtitleStatus = error.localizedDescription }
-            subtitleBusy = false
-        }
     }
 
     private func detailRow(_ title: String, _ value: String) -> some View {

@@ -168,7 +168,7 @@ enum TMDBService {
         let backdrops = (images.backdrops ?? []).filter { $0.width > $0.height }
         let backdrop = best(backdrops.filter { $0.iso_639_1 == nil }) ?? best(backdrops)
         let posterSize = displayWidthPixels <= 780 ? "w780" : "original"
-        let logoSize = displayWidthPixels <= 780 ? "w500" : "w780"
+        let logoSize = displayWidthPixels <= 780 ? "w500" : displayWidthPixels <= 1920 ? "w780" : "original"
         let localizedTitle = (television ? details.name : details.title)?.trimmingCharacters(in: .whitespacesAndNewlines)
         return DetailArtwork(posterURL: url(poster, size: posterSize),
                              logoURL: url(logo, size: logoSize),

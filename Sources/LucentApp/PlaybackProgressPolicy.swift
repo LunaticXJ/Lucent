@@ -38,7 +38,9 @@ import SwiftUI
 struct PlaybackProgressSettings: View {
     @AppStorage(PlaybackProgressPolicy.minimumKey) private var minimum = 5.0
     @AppStorage(PlaybackProgressPolicy.completionKey) private var completed = 90.0
+    #if !os(tvOS)
     @AppStorage("lucent.player.nextEpisodePrompt") private var nextPrompt = true
+    #endif
     var body: some View {
         Form {
             Section {
@@ -51,12 +53,15 @@ struct PlaybackProgressSettings: View {
                 }
                 .tvSettingHelp("视为播放完成", "达到完成比例后标记为已看完，下次从头播放。")
             } footer: { TVSettingsFormFooter("低于开始比例时不保存续播点；达到完成比例后标记已看完，下次从头播放。") }
+            #if !os(tvOS)
             Section {
                 Toggle("片尾提示下一集", isOn: $nextPrompt)
                     .tvSettingHelp("片尾提示下一集", "达到完成比例后显示提示，当前影片继续播放。")
             } footer: { TVSettingsFormFooter("达到完成比例后显示提示，当前影片继续播放。") }
+            #endif
         }
             .modifier(LucentSettingsPageStyle())
         .navigationTitle("进度记忆")
+        .lucentNavigationTitleStyle()
     }
 }

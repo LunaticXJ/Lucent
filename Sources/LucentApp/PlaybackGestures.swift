@@ -163,6 +163,7 @@ struct PlaybackGestureSettings: View {
         }
             .modifier(LucentSettingsPageStyle())
         .navigationTitle("播放手势")
+        .lucentNavigationTitleStyle()
     }
 }
 #endif

@@ -123,13 +123,13 @@ enum CloudPlaybackSync {
             raw = "webdav|\(source.baseAddress.lowercased())|\(path)"
         case .jellyfinItem(let id, let itemID):
             guard let source = library.jellyfinSources.first(where: { $0.id == id }) else { return nil }
-            raw = "jellyfin|\(source.baseAddress.lowercased())|\(itemID)"
+            raw = "jellyfin|\(source.primaryAddress.lowercased())|\(itemID)"
         case .embyItem(let id, let itemID):
             guard let source = library.embySources.first(where: { $0.id == id }) else { return nil }
-            raw = "emby|\(source.baseAddress.lowercased())|\(itemID)"
+            raw = "emby|\(source.primaryAddress.lowercased())|\(itemID)"
         case .plexItem(let id, let ratingKey, _):
             guard let source = library.plexSources.first(where: { $0.id == id }) else { return nil }
-            raw = "plex|\(source.baseAddress.lowercased())|\(ratingKey)"
+            raw = "plex|\(source.primaryAddress.lowercased())|\(ratingKey)"
         case .cloudFile(let id, let identifier, _):
             guard let source = library.cloudSources.first(where: { $0.id == id }) else { return nil }
             raw = "cloud|\(source.provider.rawValue)|\(identifier)"
@@ -219,7 +219,7 @@ enum CloudUserPreferences {
         "lucent.appearance.theme", "lucent.home.collapseDock", "lucent.home.selectedCatalog",
         "lucent.library.autoScanInterval", "lucent.playback.atmosLayout",
         "lucent.autoSkipSegments", "lucent.subtitleFontScale", "lucent.subtitleBackgroundOpacity",
-        "lucent.player.controlsAutoHideDelay", "lucent.player.seekPreview", "lucent.player.seekInterval",
+        "lucent.player.controlsAutoHideDelay", "lucent.player.seekPreview", "lucent.player.preciseSeek", "lucent.player.seekInterval",
         "lucent.player.showRemainingTime", "lucent.player.videoScaleMode", "lucent.player.nextEpisodePrompt",
         "lucent.player.minimumResumePercent", "lucent.player.completedPercent", "lucent.playback.discTransition",
         "lucent.locale.interface", "lucent.locale.content", "lucent.locale.subtitles", "lucent.locale.audio",

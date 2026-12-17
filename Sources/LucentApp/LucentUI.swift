@@ -8,11 +8,11 @@ import UIKit
 /// Shared semantic styles. Video overlays intentionally stay dark; ordinary pages follow appearance.
 enum LucentUI {
     static let aggregateLibrarySymbol = "rectangle.stack"
+    static let unmatchedMediaSymbol = "questionmark.square"
     #if os(tvOS)
     static let libraryColumnCount = 6
     static let libraryOverviewColumnCount = 4
-    static let sourceContentWidth: CGFloat = 1600
-    static let detailPageInset: CGFloat = 80
+    static let detailPageInset = pageInset
     static let detailContentWidth: CGFloat = 1400
     static let detailHeroContentWidth: CGFloat = 960
     static let detailTitleWidth: CGFloat = 460
@@ -122,7 +122,15 @@ enum LucentUI {
         13
         #endif
     }
-    static let catalogPosterRequestWidth = 350
+    @MainActor static var catalogPosterRequestWidth: Int {
+        #if os(iOS)
+        let screen = UIScreen.main
+        let width: CGFloat = UIDevice.current.userInterfaceIdiom == .pad ? 180 : 130
+        return ArtworkSize.card(width, scale: screen.scale)
+        #else
+        return 500
+        #endif
+    }
     static var posterCaptionTitleFont: Font {
         #if os(macOS)
         .callout
@@ -449,6 +457,43 @@ enum SourceCardLayout {
     }
 }
 
+struct SourceCardStatistics: View {
+    let counts: (movies: Int, series: Int)?
+
+    #if os(iOS)
+    private struct StatisticLabelStyle: LabelStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            HStack(spacing: 3) {
+                configuration.icon
+                configuration.title
+            }
+        }
+    }
+    #endif
+
+    var body: some View {
+        #if os(iOS)
+        let spacing: CGFloat = 14
+        #else
+        let spacing = 10 * SourceCardLayout.scale
+        #endif
+        HStack(spacing: spacing) {
+            Label(counts.map { String($0.movies) } ?? "—", systemImage: "film")
+                .accessibilityLabel(Text("电影"))
+                .accessibilityValue(Text(counts.map { String($0.movies) } ?? "—"))
+            Label(counts.map { String($0.series) } ?? "—", systemImage: "play.rectangle")
+                .accessibilityLabel(Text("剧集"))
+                .accessibilityValue(Text(counts.map { String($0.series) } ?? "—"))
+        }
+        #if os(iOS)
+        .labelStyle(StatisticLabelStyle())
+        .font(.footnote.monospacedDigit())
+        .lineLimit(1)
+        .minimumScaleFactor(0.8)
+        #endif
+    }
+}
+
 struct ServerSourceCard: View {
     enum Connection {
         case unknown, checking, connected, unavailable
@@ -477,6 +522,25 @@ struct ServerSourceCard: View {
     let connection: Connection
     let counts: (movies: Int, series: Int)?
     let username: String?
+    #if os(iOS)
+    var lastVisit: Date? = nil
+
+    @ViewBuilder private var visitLabel: some View {
+        if let lastVisit {
+            TimelineView(.everyMinute) { context in
+                if context.date.timeIntervalSince(lastVisit) < 60 {
+                    Text("刚刚")
+                } else {
+                    Text(lastVisit, format: .relative(presentation: .numeric, unitsStyle: .abbreviated))
+                }
+            }
+            .accessibilityLabel("上次访问")
+            .accessibilityValue(Text(lastVisit, style: .relative))
+        } else {
+            Text("暂无记录")
+        }
+    }
+    #endif
     let action: () -> Void
 
     var body: some View {
@@ -486,12 +550,20 @@ struct ServerSourceCard: View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: 6 * scale) {
                 HStack(alignment: .top, spacing: 6 * scale) {
+                    #if os(iOS)
+                    Text(name).font(.headline).lineLimit(1)
+                    #else
                     Text(name).font(.system(size: 15 * scale, weight: .semibold)).lineLimit(1)
+                    #endif
                     Group {
                         if connection == .checking {
                             ProgressView().controlSize(.small)
                         } else {
+                            #if os(iOS)
+                            Circle().fill(connection.color).frame(width: 7, height: 7)
+                            #else
                             Circle().fill(connection.color).frame(width: 6 * scale, height: 6 * scale)
+                            #endif
                         }
                     }
                     .padding(.top, 4 * scale)
@@ -504,16 +576,20 @@ struct ServerSourceCard: View {
                     }
                 }
                 Spacer(minLength: 6 * scale)
-                HStack(spacing: 10 * scale) {
-                    Label(counts.map { String($0.movies) } ?? "—", systemImage: "film")
-                        .accessibilityLabel(Text("电影"))
-                        .accessibilityValue(Text(counts.map { String($0.movies) } ?? "—"))
-                    Label(counts.map { String($0.series) } ?? "—", systemImage: "play.rectangle")
-                        .accessibilityLabel(Text("剧集"))
-                        .accessibilityValue(Text(counts.map { String($0.series) } ?? "—"))
+                SourceCardStatistics(counts: counts)
+                #if os(iOS)
+                HStack(spacing: 4) {
+                    Text(username.flatMap { $0.isEmpty ? nil : $0 } ?? "—")
+                    Spacer(minLength: 0)
+                    visitLabel.layoutPriority(1)
                 }
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                #else
                 Text(username.flatMap { $0.isEmpty ? nil : $0 } ?? "—")
                     .lineLimit(1)
+                #endif
             }
             .font(.system(size: 11 * scale))
             .padding(SourceCardLayout.inset)
@@ -738,7 +814,7 @@ struct LucentRemoteArtwork: View {
             .onChange(of: image) { _, loaded in
                 if let loaded { onImage?(loaded) }
             }
-            .task(id: "\(cacheKey)|\(request?.url?.absoluteString ?? "")") {
+            .task(id: "\(cacheKey)|\(maximumPixels)|\(request?.url?.absoluteString ?? "")") {
                 image = ArtworkImageDecoder.cachedImage(key: cacheKey, maximumPixelSize: maximumPixels)
                 if image != nil { return }
                 guard let request, let url = request.url else { return }
@@ -960,7 +1036,7 @@ private struct LucentCollectionChrome<Trailing: View>: ViewModifier {
         if televisionMorePage {
             content
                 .tvPinnedPageAction { trailing }
-                .ignoresSafeArea(edges: .top)
+                .ignoresSafeArea(.container, edges: [.top, .horizontal])
                 .background { TVAmbientBackground() }
                 .toolbar(.hidden, for: .navigationBar)
                 .toolbar(.hidden, for: .tabBar)
@@ -1207,10 +1283,20 @@ struct MacConnectionSheet<Fields: View, Action: View>: View {
 }
 #endif
 
-#if os(iOS) || os(macOS)
+#if os(iOS)
+extension View {
+    @ViewBuilder func lucentSourceActionStyle() -> some View {
+        let button = self.fontWeight(.semibold).tint(nil as Color?)
+        if #available(iOS 26, *) {
+            button.buttonStyle(.glass)
+        } else {
+            button.buttonStyle(.bordered)
+        }
+    }
+}
+
 struct EmptyAggregateHome: View {
-    let configure: () -> Void
-    let addServer: () -> Void
+    let addSource: () -> Void
 
     var body: some View {
         VStack(spacing: 20) {
@@ -1218,14 +1304,8 @@ struct EmptyAggregateHome: View {
                 .font(.system(size: 64, weight: .light))
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
-            Text("首页暂无内容").font(.title3.weight(.semibold))
-            Text("配置媒体库或连接影视服务器，即可在首页浏览电影和剧集。")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-            VStack(spacing: 12) {
-                Button("添加片源", action: configure).buttonStyle(.borderedProminent)
-                Button("连接影视服务器", action: addServer).buttonStyle(.bordered)
-            }
+            Text("暂无内容").font(.title3.weight(.semibold))
+            Button("添加片源", action: addSource).lucentSourceActionStyle()
         }
         .multilineTextAlignment(.center)
         .padding(24)
@@ -1249,17 +1329,20 @@ struct MacDetailArtworkBackground: View {
     @Environment(\.colorScheme) private var colorScheme
     let image: LucentPlatformImage?
 
+    @State private var softenedArtwork: (source: LucentPlatformImage, image: LucentPlatformImage)?
+
     var body: some View {
         ZStack {
             LucentUI.page
             if let image {
                 GeometryReader { geometry in
-                    Image(lucentImage: image)
+                    let prepared = softenedArtwork?.source === image ? softenedArtwork?.image : nil
+                    Image(lucentImage: prepared ?? image)
                         .resizable()
                         .scaledToFill()
                         .frame(width: geometry.size.width + 160, height: geometry.size.height + 160)
                         .clipped()
-                        .blur(radius: 42, opaque: true)
+                        .blur(radius: prepared == nil ? 42 : 0, opaque: true)
                         .frame(width: geometry.size.width, height: geometry.size.height)
                 }
                 .clipped()
@@ -1269,6 +1352,11 @@ struct MacDetailArtworkBackground: View {
         .ignoresSafeArea(edges: .top)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+        .task(id: image.map(ObjectIdentifier.init)) {
+            guard let image, let softened = await ArtworkImageDecoder.softenedImage(image),
+                  !Task.isCancelled else { return }
+            softenedArtwork = (image, softened)
+        }
     }
 }
 

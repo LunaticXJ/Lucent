@@ -128,11 +128,46 @@ struct ServerConnectionLine: Codable, Identifiable, Hashable, Sendable {
     var id = UUID()
     var name: String
     var address: String
+
+    var isAllowed: Bool {
+        guard let url = URL(string: address), let host = url.host, !host.isEmpty,
+              url.user == nil, url.password == nil else { return false }
+        return url.scheme == "https" || (url.scheme == "http" && LibraryStore.isLocalHost(host))
+    }
 }
 
-struct JellyfinSource: Codable, Identifiable, Equatable, Sendable {
+protocol RoutedServer {
+    var primaryAddress: String { get }
+    var backupLines: [ServerConnectionLine]? { get set }
+    var selectedLineID: UUID? { get set }
+}
+
+extension RoutedServer {
+    var baseAddress: String {
+        guard let selectedLineID else { return primaryAddress }
+        guard let line = backupLines?.first(where: { $0.id == selectedLineID }), line.isAllowed else {
+            return primaryAddress
+        }
+        if self is EmbySource { return LibraryStore.embyAPIAddress(line.address) }
+        return line.address.hasSuffix("/") ? line.address : line.address + "/"
+    }
+
+    mutating func updateBackupLines(_ lines: [ServerConnectionLine]) {
+        backupLines = lines.isEmpty ? nil : lines
+        if !lines.contains(where: { $0.id == selectedLineID && $0.isAllowed }) { selectedLineID = nil }
+    }
+}
+
+struct JellyfinSource: RoutedServer, Codable, Identifiable, Equatable, Sendable {
     let id: UUID
-    var baseAddress: String
+    var primaryAddress: String
+    var selectedLineID: UUID?
+
+    private enum CodingKeys: String, CodingKey {
+        case primaryAddress = "baseAddress"
+        case id, backupLines, selectedLineID, lastScannedAt, displayName, userID, username, usesTokenLogin
+    }
+
     var backupLines: [ServerConnectionLine]? = nil
     var userID: String
     var lastScannedAt: Date?
@@ -142,7 +177,7 @@ struct JellyfinSource: Codable, Identifiable, Equatable, Sendable {
 
     init(baseAddress: String, userID: String) {
         id = UUID()
-        self.baseAddress = baseAddress
+        self.primaryAddress = baseAddress
         self.userID = userID
         lastScannedAt = nil
         displayName = nil
@@ -150,12 +185,19 @@ struct JellyfinSource: Codable, Identifiable, Equatable, Sendable {
         usesTokenLogin = nil
     }
 
-    var name: String { displayName.flatMap { $0.isEmpty ? nil : $0 } ?? (URL(string: baseAddress)?.host ?? baseAddress) }
+    var name: String { displayName.flatMap { $0.isEmpty ? nil : $0 } ?? (URL(string: primaryAddress)?.host ?? primaryAddress) }
 }
 
-struct PlexSource: Codable, Identifiable, Equatable, Sendable {
+struct PlexSource: RoutedServer, Codable, Identifiable, Equatable, Sendable {
     let id: UUID
-    var baseAddress: String
+    var primaryAddress: String
+    var selectedLineID: UUID?
+
+    private enum CodingKeys: String, CodingKey {
+        case primaryAddress = "baseAddress"
+        case id, backupLines, selectedLineID, lastScannedAt, displayName, username
+    }
+
     var backupLines: [ServerConnectionLine]? = nil
     var lastScannedAt: Date?
     var displayName: String?
@@ -163,13 +205,13 @@ struct PlexSource: Codable, Identifiable, Equatable, Sendable {
 
     init(baseAddress: String) {
         id = UUID()
-        self.baseAddress = baseAddress
+        self.primaryAddress = baseAddress
         lastScannedAt = nil
         displayName = nil
         username = nil
     }
 
-    var name: String { displayName.flatMap { $0.isEmpty ? nil : $0 } ?? (URL(string: baseAddress)?.host ?? baseAddress) }
+    var name: String { displayName.flatMap { $0.isEmpty ? nil : $0 } ?? (URL(string: primaryAddress)?.host ?? primaryAddress) }
 }
 
 /// NAS media services expose an Emby-compatible API; retain their identity separately
@@ -203,9 +245,16 @@ enum EmbyServerKind: String, Codable, CaseIterable, Sendable {
     var usesHTTPS: Bool { self == .ugreen }
 }
 
-struct EmbySource: Codable, Identifiable, Equatable, Sendable {
+struct EmbySource: RoutedServer, Codable, Identifiable, Equatable, Sendable {
     let id: UUID
-    var baseAddress: String
+    var primaryAddress: String
+    var selectedLineID: UUID?
+
+    private enum CodingKeys: String, CodingKey {
+        case primaryAddress = "baseAddress"
+        case id, backupLines, selectedLineID, lastScannedAt, displayName, userID, username, usesTokenLogin, serverKind
+    }
+
     var backupLines: [ServerConnectionLine]? = nil
     var userID: String
     var lastScannedAt: Date?
@@ -217,7 +266,7 @@ struct EmbySource: Codable, Identifiable, Equatable, Sendable {
 
     init(baseAddress: String, userID: String) {
         id = UUID()
-        self.baseAddress = baseAddress
+        self.primaryAddress = baseAddress
         self.userID = userID
         lastScannedAt = nil
         displayName = nil
@@ -225,10 +274,52 @@ struct EmbySource: Codable, Identifiable, Equatable, Sendable {
         usesTokenLogin = nil
     }
 
-    var name: String { displayName.flatMap { $0.isEmpty ? nil : $0 } ?? (URL(string: baseAddress)?.host ?? baseAddress) }
+    var name: String { displayName.flatMap { $0.isEmpty ? nil : $0 } ?? (URL(string: primaryAddress)?.host ?? primaryAddress) }
+}
+
+struct SeasonSkipRule: Codable, Sendable {
+    let sourceID: String
+    let seriesName: String
+    let providerID: Int?
+    let season: Int
+    let introEnd: Double?
+    let creditsDuration: Double?
+
+    init?(_ item: MediaItem, introEnd: Double?, creditsDuration: Double?) {
+        guard case .episode(let series, let season, _, _) = item.identity else { return nil }
+        let name = CatalogMatching.normalized(series)
+        guard !name.isEmpty || item.metadata != nil else { return nil }
+        self.sourceID = Self.source(item.location)
+        self.seriesName = name
+        self.providerID = item.metadata?.providerID
+        self.season = season
+        self.introEnd = introEnd
+        self.creditsDuration = creditsDuration
+    }
+
+    func matches(_ item: MediaItem) -> Bool {
+        guard case .episode(let series, let number, _, _) = item.identity,
+              number == season, Self.source(item.location) == sourceID else { return false }
+        if let providerID, let candidate = item.metadata?.providerID { return providerID == candidate }
+        return !seriesName.isEmpty && CatalogMatching.normalized(series) == seriesName
+    }
+
+    private static func source(_ location: MediaLocation) -> String {
+        switch location {
+        case .folderFile(let id, _): "folder:\(id)"
+        case .smbFile(let id, _): "smb:\(id)"
+        case .webDAVFile(let id, _): "dav:\(id)"
+        case .embyItem(let id, _): "emby:\(id)"
+        case .jellyfinItem(let id, _): "jellyfin:\(id)"
+        case .plexItem(let id, _, _): "plex:\(id)"
+        case .cloudFile(let id, _, _): "cloud:\(id)"
+        case .remote, .bookmark: "local"
+        }
+    }
 }
 
 struct LibrarySnapshot: Codable {
+    var seasonSkipRules: [SeasonSkipRule]? = nil
     var fileSources: [LibraryFileSource]? = nil
     var storageFileIdentities: [String: UUID]? = nil
     var pendingScopeScanIDs: [UUID]? = nil
@@ -423,6 +514,7 @@ struct MediaItem: Codable, Identifiable, Equatable, Sendable {
     var skipIntroEnd: Double?
     var skipCreditsStart: Double?
     var skipCreditsDuration: Double? = nil
+    var ignoreSeasonSkip: Bool? = nil
     var extraItemIDs: [UUID]?
     var personalRating: Int?
     var technicalInfo: LocalMediaTechnicalInfo? = nil

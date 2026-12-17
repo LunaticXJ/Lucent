@@ -1,130 +1,58 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Credentials are local to this device. No provider's keys are embedded or copied from other apps.
-enum PlaybackServiceConfiguration {
-    struct SubtitleSession: Codable {
-        let login: OpenSubtitlesClient.Login
-        let expires: Date
-    }
-    static func subtitleSession() -> OpenSubtitlesClient.Login? {
-        guard let raw = try? KeychainPasswordStore.playbackServiceSecret("opensubtitles-session"),
-              let data = raw.data(using: .utf8),
-              let value = try? JSONDecoder().decode(SubtitleSession.self, from: data), value.expires > Date() else { return nil }
-        return value.login
-    }
-    static func saveSession(_ login: OpenSubtitlesClient.Login) throws {
-        let value = SubtitleSession(login: login, expires: Date().addingTimeInterval(23 * 3600))
-        let data = try JSONEncoder().encode(value)
-        try KeychainPasswordStore.setPlaybackServiceSecret(String(decoding: data, as: UTF8.self), key: "opensubtitles-session")
-    }
-}
-
-enum PlaybackServiceScope { case subtitles, danmaku }
-
 struct PlaybackServicesView: View {
-    @Environment(\.dismiss) private var dismiss
-    let scope: PlaybackServiceScope
     @AppStorage("lucent.danmaku.scrollFixedComments") private var scrollFixedComments = false
     @AppStorage("lucent.danmaku.blocked") private var blockedDanmakuWords = ""
     @AppStorage(CustomDanmakuServers.key) private var danmakuServersData = Data()
     @State private var editingDanmakuServer: CustomDanmakuServer?
-    @State private var key = ""
-    @State private var username = ""
-    @State private var password = ""
-    @State private var status: String?
-    @State private var busy = false
-    @State private var loggedIn = false
 
     var body: some View {
         Form {
-            if scope == .subtitles {
-                Section {
-                    SecureField("API Key", text: $key, prompt: lucentFieldPrompt("API Key", required: true)).lucentStandaloneFormRow().tvFirstSetting()
-                        .tvSettingHelp("API Key", "搜索需 API Key。")
-                    TextField("OpenSubtitles 用户名", text: $username, prompt: lucentFieldPrompt("OpenSubtitles 用户名", required: true)).lucentStandaloneFormRow()
-                    .tvSettingHelp("用户名", "填写 OpenSubtitles 用户名以登录账户。")
-                    SecureField("密码", text: $password, prompt: lucentFieldPrompt("密码", required: true)).lucentStandaloneFormRow()
-                    .tvSettingHelp("密码", "填写 OpenSubtitles 账户密码。")
-                    Button(loggedIn ? "重新登录" : "登录账户") { login() }
-                        .tvSettingHelp("登录账户", "登录可使用账户下载额度，约 24 小时后需更新登录状态。")
-                        .disabled(key.isEmpty || username.isEmpty || password.isEmpty || busy)
-                    if loggedIn {
-                        Button("退出账户", role: .destructive) {
-                            do { try KeychainPasswordStore.setPlaybackServiceSecret("", key: "opensubtitles-session"); loggedIn = false }
-                            catch { status = error.localizedDescription }
-                        }
-                        .tvSettingHelp("退出账户", "退出本机的 OpenSubtitles 登录。")
-                    }
-                    Link("申请 OpenSubtitles API Key", destination: URL(string: "https://www.opensubtitles.com/consumers")!)
-                    .tvSettingHelp("申请 API Key", "打开 OpenSubtitles 的 API Key 申请页面。")
-                } header: { Text("OpenSubtitles") } footer: {
-                    TVSettingsFormFooter("搜索需 API Key；登录可使用账户下载额度。登录状态约 24 小时后需更新。")
-                }
+            Section {
+                Toggle("固定弹幕改为滚动", isOn: $scrollFixedComments)
+                    .tvFirstSetting()
+                    .tvSettingHelp("固定弹幕改为滚动", "开启后，顶部和底部的固定弹幕都会从右向左滚动。")
+            } header: {
+                Text("显示")
+            } footer: {
+                TVSettingsFormFooter("开启后，顶部和底部的固定弹幕都会从右向左滚动。")
             }
-            if scope == .danmaku {
-                Section {
-                    Toggle("固定弹幕改为滚动", isOn: $scrollFixedComments)
-                        .tvFirstSetting()
-                        .tvSettingHelp("固定弹幕改为滚动", "开启后，顶部和底部的固定弹幕都会从右向左滚动。")
-                } header: {
-                    Text("显示")
-                } footer: {
-                    TVSettingsFormFooter("开启后，顶部和底部的固定弹幕都会从右向左滚动。")
+            Section {
+                ForEach(danmakuServers) { server in danmakuServerRow(server) }
+                if danmakuServers.isEmpty {
+                    Text("尚未添加弹幕服务器").foregroundStyle(.secondary)
                 }
-                Section {
-                    ForEach(danmakuServers) { server in danmakuServerRow(server) }
-                    if danmakuServers.isEmpty {
-                        Text("尚未添加弹幕服务器").foregroundStyle(.secondary)
-                    }
-                    Button { editingDanmakuServer = CustomDanmakuServer() } label: {
-                        Label("添加服务器", systemImage: "plus")
-                    }
-                    .tvSettingHelp("添加服务器", "填写兼容弹弹play 的服务器地址，保留鉴权路径。")
-                } header: {
-                    Text("弹幕服务器")
-                } footer: {
-                    TVSettingsFormFooter("支持兼容弹弹play协议的 API。可填写服务器根地址或以 /api/v2 结尾的地址，并保留服务提供的鉴权路径。")
+                Button { editingDanmakuServer = CustomDanmakuServer() } label: {
+                    Label("添加服务器", systemImage: "plus")
                 }
-                Section {
-                    #if os(tvOS)
-                    TextField("屏蔽词", text: $blockedDanmakuWords, prompt: lucentFieldPrompt("屏蔽词", required: false))
-                        .lucentStandaloneFormRow()
-                        .accessibilityLabel("屏蔽词")
-                        .tvSettingHelp("弹幕屏蔽词", "每行输入一个屏蔽词，适用于所有影片。")
-                    #else
-                    TextField("屏蔽词", text: $blockedDanmakuWords, prompt: lucentFieldPrompt("屏蔽词", required: false), axis: .vertical)
-                        .lineLimit(3...8)
-                        .accessibilityLabel("屏蔽词")
-                    #endif
-                } header: {
-                    Text("弹幕屏蔽词")
-                } footer: {
-                    TVSettingsFormFooter("每行输入一个屏蔽词，适用于所有影片。")
-                }
+                .tvSettingHelp("添加服务器", "填写兼容弹弹play 的服务器地址，保留鉴权路径。")
+            } header: {
+                Text("弹幕服务器")
+            } footer: {
+                TVSettingsFormFooter("支持兼容弹弹play协议的 API。可填写服务器根地址或以 /api/v2 结尾的地址，并保留服务提供的鉴权路径。")
             }
-            if scope == .subtitles {
-                Section {
-                    #if !os(macOS)
-                    Button("保存配置") { _ = saveSubtitleConfiguration() }.disabled(busy)
-                    .tvSettingHelp("保存配置", "保存字幕搜索所用的 API Key。")
-                    #endif
-                    if busy { ProgressView() }
-                    if let status { Text(LocalizedStringKey(status)).font(.footnote).foregroundStyle(.secondary) }
-                }
+            Section {
+                #if os(tvOS)
+                TextField("屏蔽词", text: $blockedDanmakuWords, prompt: lucentFieldPrompt("屏蔽词", required: false))
+                    .lucentStandaloneFormRow()
+                    .accessibilityLabel("屏蔽词")
+                    .tvSettingHelp("弹幕屏蔽词", "每行输入一个屏蔽词，适用于所有影片。")
+                #else
+                TextField("屏蔽词", text: $blockedDanmakuWords, prompt: lucentFieldPrompt("屏蔽词", required: false), axis: .vertical)
+                    .lineLimit(3...8)
+                    .accessibilityLabel("屏蔽词")
+                #endif
+            } header: {
+                Text("弹幕屏蔽词")
+            } footer: {
+                TVSettingsFormFooter("每行输入一个屏蔽词，适用于所有影片。")
             }
         }
-        .lucentPageTitle(scope == .subtitles ? "字幕服务配置" : "弹幕服务").lucentNavigationTitleStyle()
+        .lucentPageTitle("弹幕服务").lucentNavigationTitleStyle()
         .lucentTextInput().autocorrectionDisabled()
         .modifier(LucentSettingsPageStyle())
         #if os(macOS)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if scope == .subtitles {
-                MacSettingsDoneBar(disabled: busy) {
-                    if saveSubtitleConfiguration() { dismiss() }
-                }
-            }
-        }
         .sheet(item: $editingDanmakuServer) { server in
             NavigationStack { danmakuServerEditor(server) }
                 .frame(width: 580, height: 520)
@@ -143,48 +71,13 @@ struct PlaybackServicesView: View {
             #endif
         }
         #endif
-        .task {
-            if scope == .subtitles {
-                key = (try? KeychainPasswordStore.openSubtitlesAPIKey()) ?? ""
-                loggedIn = PlaybackServiceConfiguration.subtitleSession() != nil
-            }
-        }
     }
-    private func saveSubtitleConfiguration() -> Bool {
-        let value = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        do {
-            if value != (try KeychainPasswordStore.openSubtitlesAPIKey() ?? "") {
-                try KeychainPasswordStore.setPlaybackServiceSecret("", key: "opensubtitles-session")
-                loggedIn = false
-                try KeychainPasswordStore.setOpenSubtitlesAPIKey(value)
-            }
-            status = "已保存"
-            return true
-        } catch {
-            status = error.localizedDescription
-            return false
-        }
-    }
-
     private func danmakuServerEditor(_ server: CustomDanmakuServer) -> some View {
         CustomDanmakuServerEditor(server: server,
             existing: danmakuServers.contains(where: { $0.id == server.id }), save: { newServer in
                 storeDanmakuServer(newServer)
                 UserDefaults.standard.set("custom:" + newServer.id.uuidString, forKey: "lucent.danmaku.selectedServer")
             }, remove: { persistDanmakuServers(danmakuServers.filter { $0.id != server.id }) })
-    }
-
-    private func login() {
-        busy = true; status = nil
-        Task {
-            defer { busy = false }
-            do {
-                let value = try await OpenSubtitlesClient.login(username: username, password: password, apiKey: key)
-                try KeychainPasswordStore.setOpenSubtitlesAPIKey(key)
-                try PlaybackServiceConfiguration.saveSession(value)
-                loggedIn = true; password = ""; status = "账户已登录"
-            } catch { status = error.localizedDescription }
-        }
     }
 
     private var danmakuServers: [CustomDanmakuServer] { CustomDanmakuServers.decode(danmakuServersData) }
@@ -316,22 +209,26 @@ struct SubtitleSearchView: View {
     @EnvironmentObject private var library: LibraryStore
     @Environment(\.dismiss) private var dismiss
     let item: MediaItem
+    var videoURL: URL? = nil
     var onInstalled: (Data, String) -> Void = { _, _ in }
     @State private var query = ""
-    @State private var results: [OpenSubtitlesClient.Result] = []
+    @State private var results: [LucentSubtitleClient.Match] = []
     @State private var busy = false
     @State private var status: String?
-    @State private var page = 1
-    @State private var hasMore = false
     @State private var importer = false
     @State private var hasSearched = false
 
     var body: some View {
         NavigationStack {
+            #if os(tvOS)
+            televisionSearchPage
+                .task { query = item.identity?.seriesName ?? item.metadata?.localizedTitle ?? item.title }
+                .onChange(of: query) { _, _ in resetResults() }
+            #else
             List {
                 Section {
                     TextField("影片或剧集名称", text: $query).submitLabel(.search).onSubmit { search() }.disabled(busy)
-                    Button("搜索 OpenSubtitles", systemImage: "magnifyingglass") { search() }
+                    Button("搜索字幕", systemImage: "magnifyingglass") { search() }
                         .disabled(busy || query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     #if !os(tvOS)
                     Button("从文件添加字幕", systemImage: "folder.badge.plus") { importer = true }.disabled(busy)
@@ -340,30 +237,13 @@ struct SubtitleSearchView: View {
                 if let status { Section { Text(LocalizedStringKey(status)).font(.footnote).foregroundStyle(.secondary) } }
                 if busy { ProgressView("正在处理…") }
                 Section {
-                    ForEach(results) { result in
-                        Button { download(result) } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: "captions.bubble").font(.title2).foregroundStyle(.secondary)
-                                VStack(alignment: .leading, spacing: 5) {
-                                    Text(result.displayRelease).font(.subheadline).foregroundStyle(.primary).lineLimit(2)
-                                    Text("\(result.language.uppercased()) · \(result.downloads) 次下载" + (result.hearingImpaired ? " · 听障字幕" : ""))
-                                        .font(.caption).foregroundStyle(.secondary)
-                                    Text(result.displayFilename).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                                }
-                                Spacer(minLength: 0)
-                                Image(systemName: "arrow.down.circle").foregroundStyle(.secondary)
-                            }.padding(.vertical, 4)
-                        }.disabled(busy)
-                    }
-                    if hasSearched && !busy && results.isEmpty { Text("未找到字幕，试试原文片名。").foregroundStyle(.secondary) }
-                    if hasMore && !busy { Button("加载更多") { search(more: true) } }
+                    resultRows
                 } header: { if !results.isEmpty { Text("搜索结果") } }
             }
-            .lucentPageTitle("添加字幕").lucentNavigationTitleStyle()
+            .lucentPageTitle("搜索字幕").lucentNavigationTitleStyle()
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
             .task { query = item.identity?.seriesName ?? item.metadata?.localizedTitle ?? item.title }
             .onChange(of: query) { _, _ in resetResults() }
-            #if !os(tvOS)
             .fileImporter(isPresented: $importer, allowedContentTypes: SubtitleParser.supportedExtensions.compactMap { UTType(filenameExtension: $0) }) { result in
                 do {
                     let url = try result.get()
@@ -378,37 +258,83 @@ struct SubtitleSearchView: View {
             #endif
         }
     }
+    @ViewBuilder private var resultRows: some View {
+        ForEach(results) { result in
+            Button {
+                download(result)
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "captions.bubble").font(.title2).foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(result.title).font(.subheadline).lineLimit(2)
+                        Text(result.summary).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "arrow.down.circle")
+                }.padding(.vertical, 4)
+            }.disabled(busy)
+        }
+        if hasSearched && !busy && results.isEmpty { Text("未找到字幕，试试原文片名。").foregroundStyle(.secondary) }
+    }
+
+    #if os(tvOS)
+    private var televisionSearchPage: some View {
+        VStack(spacing: 0) {
+            TVSecondaryPageHeader(title: "搜索字幕", horizontalInset: 0) { EmptyView() }
+            VStack(alignment: .leading, spacing: 24) {
+                TextField("影片或剧集名称", text: $query)
+                    .font(.system(size: 29))
+                    .submitLabel(.search)
+                    .onSubmit { search() }
+                    .disabled(busy)
+                if let status {
+                    Text(LocalizedStringKey(status)).font(.callout).foregroundStyle(.secondary)
+                }
+                if busy { LucentLoadingView() }
+                if !results.isEmpty || hasSearched {
+                    List { resultRows }.listStyle(.plain)
+                } else {
+                    Spacer()
+                }
+            }
+        }
+        .tvPageMargins()
+        .ignoresSafeArea(edges: .top)
+        .toolbar(.hidden, for: .navigationBar)
+        .background { TVAmbientBackground() }
+        .onExitCommand { dismiss() }
+    }
+    #endif
+
     private func resetResults() {
         guard !busy else { return }
-        results = []; page = 1; hasMore = false; hasSearched = false; status = nil
+        results = []; hasSearched = false; status = nil
     }
-    private func search(more: Bool = false) {
-        busy = true; status = nil
-        if !more { results = []; page = 1; hasMore = false }
-        let next = more ? page + 1 : 1
+
+    private func search() {
+        let title = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !busy, !title.isEmpty else { return }
+        resetResults()
+        busy = true
+        let file = library.downloadedURL(for: item) ?? videoURL
         Task {
             defer { busy = false }
             do {
-                guard let key = try KeychainPasswordStore.openSubtitlesAPIKey(), !key.isEmpty else {
-                    status = "请先在字幕服务配置中填写 OpenSubtitles API Key。"; return
-                }
-                let language = LocalizationPreferences.current.subtitleSearchLanguage
-                let response = try await OpenSubtitlesClient.search(item: item, language: language, apiKey: key,
-                    query: query, page: next, session: PlaybackServiceConfiguration.subtitleSession())
-                let ids = Set(results.map(\.id))
-                let additions = response.filter { !ids.contains($0.id) }
-                results += additions; page = next; hasMore = !additions.isEmpty; hasSearched = true
+                let response = try await LucentSubtitleClient.shared.search(item: item, query: title,
+                    language: LocalizationPreferences.current.subtitleSearchLanguage, videoURL: file)
+                results = response.items
+                status = response.notice
+                hasSearched = status == nil || !results.isEmpty
             } catch { status = error.localizedDescription }
         }
     }
-    private func download(_ result: OpenSubtitlesClient.Result) {
+
+    private func download(_ result: LucentSubtitleClient.Match) {
         busy = true; status = nil
         Task {
             defer { busy = false }
             do {
-                guard let key = try KeychainPasswordStore.openSubtitlesAPIKey(), !key.isEmpty else { return }
-                let (data, filename) = try await OpenSubtitlesClient.download(fileID: result.id, apiKey: key,
-                    session: PlaybackServiceConfiguration.subtitleSession())
+                let (data, filename) = try await LucentSubtitleClient.shared.download(result)
                 install(data, filename: filename)
             } catch { status = error.localizedDescription }
         }

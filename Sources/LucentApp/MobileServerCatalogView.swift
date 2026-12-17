@@ -5,7 +5,8 @@ private struct ServerPoster: View {
     let request: URLRequest?
     let cacheKey: String
     var body: some View {
-        LucentRemoteArtwork(request: request, cacheKey: cacheKey)
+        let width = LucentUI.catalogPosterRequestWidth
+        LucentRemoteArtwork(request: request, cacheKey: "\(cacheKey)|w\(width)", maximumPixels: width * 3 / 2)
             .aspectRatio(2.0 / 3.0, contentMode: .fit)
             .clipShape(RoundedRectangle(cornerRadius: LucentUI.cardRadius))
     }
@@ -20,6 +21,7 @@ struct MobileServerCatalogView: View {
     @State private var jellyfinItems: [JellyfinItem] = []
     @State private var plexItems: [PlexItem] = []
     @State private var loading = false
+    @State private var loadID = UUID()
     @State private var errorMessage: String?
     @State private var selectedItemID: UUID?
     @Namespace private var detailTransition
@@ -36,9 +38,6 @@ struct MobileServerCatalogView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                Text(catalog.hasPrefix("plex:") ? "Plex" : "Jellyfin")
-                    .font(.largeTitle.bold())
-                    .padding(.top, 68)
                 if loading { LucentLoadingView(title: "正在读取服务器内容…") }
                 if let errorMessage {
                     LucentStateView(title: "无法读取服务器内容", symbol: "wifi.exclamationmark", message: errorMessage, actionTitle: "重试") { Task { await load() } }
@@ -57,7 +56,7 @@ struct MobileServerCatalogView: View {
                             } label: {
                                 VStack(alignment: .leading, spacing: 7) {
                                     ServerPoster(request: JellyfinClient.posterRequest(
-                                        source: source, token: token, itemID: item.id), cacheKey: "jellyfin|\(sourceID)|\(item.id)")
+                                        source: source, token: token, itemID: item.id, maxWidth: LucentUI.catalogPosterRequestWidth), cacheKey: "jellyfin|\(sourceID)|\(item.id)")
                                         .modifier(HomeMatchedSource(key: "jellyfin:\(item.id)",
                                                                     namespace: detailTransition))
                                     LucentPosterCaption(title: item.name, subtitle: item.displayYearText)
@@ -95,10 +94,16 @@ struct MobileServerCatalogView: View {
             .padding(.horizontal, 20)
             .padding(.bottom, 50)
         }
+        .navigationTitle(catalog.hasPrefix("plex:") ? "Plex" : "Jellyfin")
+        .navigationBarTitleDisplayMode(.inline)
         .background(colorScheme == .dark
                     ? Color(red: 0.055, green: 0.071, blue: 0.094)
                     : Color(uiColor: .systemGroupedBackground))
         .task(id: "\(catalog)|\(refreshID.uuidString)") { await load() }
+        .onChange(of: library.activeServerAddress(sourceID)) { _, _ in
+            guard loading || errorMessage != nil else { return }
+            Task { await load(reset: jellyfinItems.isEmpty && plexItems.isEmpty, retry: true) }
+        }
         .refreshable { await load() }
         .navigationDestination(item: $selectedItemID) { id in
             Group {
@@ -117,7 +122,7 @@ struct MobileServerCatalogView: View {
         }
     }
 
-    private func load(reset: Bool = true) async {
+    private func load(reset: Bool = true, retry: Bool = false) async {
         guard let sourceID else { return }
         if reset {
             nextStart = 0
@@ -125,16 +130,19 @@ struct MobileServerCatalogView: View {
             jellyfinItems = []
             plexItems = []
         }
-        guard hasMore, !loading else { return }
+        guard hasMore, reset || retry || !loading else { return }
+        let request = UUID()
+        loadID = request
         loading = true
         errorMessage = nil
-        defer { loading = false }
+        defer { if loadID == request { loading = false } }
         do {
             if catalog.hasPrefix("jellyfin:"),
                let source = library.jellyfinSources.first(where: { $0.id == sourceID }),
                let token = try KeychainPasswordStore.jellyfinToken(for: sourceID) {
                 let page = try await JellyfinClient.browsePage(source: source, token: token,
                                                                 start: nextStart)
+                guard request == loadID, !Task.isCancelled else { return }
                 let known = Set(jellyfinItems.map(\.id))
                 jellyfinItems += page.filter { !known.contains($0.id) }
                 nextStart += 60
@@ -145,6 +153,7 @@ struct MobileServerCatalogView: View {
                 let requestedAt = Date()
                 let page = try await PlexClient.browsePage(source: source, token: token,
                                                            start: nextStart)
+                guard request == loadID, !Task.isCancelled else { return }
                 let known = Set(plexItems.map(\.ratingKey))
                 plexItems += page.filter { !known.contains($0.ratingKey) }
                 nextStart += 40
@@ -154,6 +163,7 @@ struct MobileServerCatalogView: View {
                 errorMessage = "无法读取服务器授权，请在片源页面更新登录凭据。"
             }
         } catch {
+            guard request == loadID, !Task.isCancelled else { return }
             errorMessage = "无法读取服务器内容：\(error.localizedDescription)"
         }
     }

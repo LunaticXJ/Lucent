@@ -15,7 +15,14 @@ struct AggregateLibraryConfigurationView: View {
     @State private var configNameDraft = ""
     @State private var browsingConfigSource: LibraryFileSource?
     @State private var showConfigSourceBrowser = false
-    @State private var browsingConfigStorage: LibraryStorage?
+    #if os(iOS)
+    private enum ImportAction {
+        case add
+        case browse(LibraryStorage)
+    }
+    @State private var pendingImport: ImportAction?
+    #endif
+    @State private var browsingConfigStorage: (id: UUID, selecting: Bool)?
     @State private var showConfigStorageBrowser = false
     @State private var renamingConfigStorage: LibraryStorage?
     @State private var removingConfigStorage: LibraryStorage?
@@ -25,7 +32,7 @@ struct AggregateLibraryConfigurationView: View {
     @State private var configSourceName = ""
 
     private var displayLibraryName: String {
-        libraryDisplayName.isEmpty ? "我的媒体库" : libraryDisplayName
+        libraryDisplayName.isEmpty ? "我的媒体库".lucentLocalized : libraryDisplayName
     }
     private var libraryMovieCount: Int {
         library.localCatalogCards.filter { $0.identity?.seriesName == nil }.count
@@ -65,21 +72,13 @@ struct AggregateLibraryConfigurationView: View {
     private var desktopConfiguration: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                libraryConfigInfoCard
+                dashboard
                 if library.libraryStorages.isEmpty {
                     desktopSection("存储") { MacSourceEmptyRow("尚未添加存储") }
                 } else {
                     VStack(alignment: .leading, spacing: MacSourceLayout.sectionSpacing) {
                         Text("存储").font(.headline).accessibilityAddTraits(.isHeader)
-                        LazyVGrid(columns: StorageSourceCard.columns, alignment: .leading, spacing: StorageSourceCard.spacing) {
-                            ForEach(library.libraryStorages) { storage in
-                                StorageSourceCard(storage: storage, sourceCount: library.fileSources.filter { $0.storageID == storage.id }.count,
-                                    browse: { browsingConfigStorage = storage; showConfigStorageBrowser = true },
-                                    edit: { editStorage(storage.id) },
-                                    rename: { configStorageName = storage.name; renamingConfigStorage = storage },
-                                    remove: { removingConfigStorage = storage })
-                            }
-                        }
+                        storageGrid
                     }
                 }
                 desktopSection("文件源", outlined: true) {
@@ -126,7 +125,7 @@ struct AggregateLibraryConfigurationView: View {
         #else
         Form {
             Section {
-                libraryConfigInfoCard
+                dashboard
                     .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
                     .listRowBackground(Color.clear)
             }
@@ -134,7 +133,9 @@ struct AggregateLibraryConfigurationView: View {
                 if library.libraryStorages.isEmpty {
                     configEmptyHint("尚未添加", icon: "externaldrive.badge.plus")
                 } else {
-                    ForEach(library.libraryStorages) { storage in configStorageRow(storage) }
+                    storageGrid
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
                 }
             } header: {
                 Text("存储")
@@ -152,7 +153,7 @@ struct AggregateLibraryConfigurationView: View {
         .modifier(LucentSettingsPageStyle())
         #endif
         }
-        .modifier(ConfigurationPageChrome(embedded: embedded))
+        .modifier(ConfigurationPageChrome(embedded: embedded, title: displayLibraryName))
         .toolbar {
             if !embedded {
                 ToolbarItem(placement: .primaryAction) {
@@ -170,6 +171,36 @@ struct AggregateLibraryConfigurationView: View {
             Button("保存") { libraryDisplayName = configNameDraft.trimmingCharacters(in: .whitespaces) }
             Button("取消", role: .cancel) { }
         }
+        #if os(iOS)
+        .sheet(isPresented: $showLibraryStorageManager, onDismiss: {
+            guard let action = pendingImport else { return }
+            pendingImport = nil
+            switch action {
+            case .add:
+                addStorage()
+            case .browse(let storage):
+                browsingConfigStorage = (storage.id, selecting: true)
+                showConfigStorageBrowser = true
+            }
+        }) {
+            MobileSourceChooser(title: "选择存储", showsDone: false) {
+                Section {
+                    ForEach(library.libraryStorages) { storage in
+                        MobileSourceChoice(title: Text(verbatim: storage.name), icon: storage.icon) {
+                            pendingImport = .browse(storage)
+                            showLibraryStorageManager = false
+                        }
+                    }
+                    if library.libraryStorages.isEmpty {
+                        MobileSourceChoice(title: Text("添加存储"), icon: "externaldrive.badge.plus") {
+                            pendingImport = .add
+                            showLibraryStorageManager = false
+                        }
+                    }
+                }
+            }
+        }
+        #else
         .navigationDestination(isPresented: $showLibraryStorageManager) {
             StorageManagementView(add: {
                 addStorage()
@@ -179,6 +210,7 @@ struct AggregateLibraryConfigurationView: View {
                 .environmentObject(library)
                 .lucentSecondaryPage()
         }
+        #endif
         .navigationDestination(isPresented: $showConfigSourceBrowser) {
             if let source = browsingConfigSource {
                 StorageDirectoryBrowser(storageID: source.storageID,
@@ -196,7 +228,7 @@ struct AggregateLibraryConfigurationView: View {
         #else
         .navigationDestination(isPresented: $showConfigStorageBrowser) {
             if let storage = browsingConfigStorage {
-                StorageDirectoryBrowser(storageID: storage.id, root: .root, allowsSelection: false)
+                StorageDirectoryBrowser(storageID: storage.id, root: .root, startsInSelectionMode: storage.selecting)
                     .environmentObject(library).lucentSecondaryPage()
             }
         }
@@ -240,10 +272,12 @@ struct AggregateLibraryConfigurationView: View {
     }
 
     @ViewBuilder private func configurationActions() -> some View {
+        #if !os(iOS)
         Button("重命名", systemImage: "pencil") {
             configNameDraft = libraryDisplayName
             renamingConfigLibrary = true
         }
+        #endif
         Button("添加存储", systemImage: "externaldrive.badge.plus") {
             addStorage()
         }
@@ -252,15 +286,44 @@ struct AggregateLibraryConfigurationView: View {
         }
     }
 
+    #if os(iOS)
+    private func metric(_ label: LocalizedStringKey, _ symbol: String, _ count: Int) -> some View {
+        VStack(spacing: 6) {
+            Image(systemName: symbol).font(.body).foregroundStyle(.secondary)
+            Text(count, format: .number).font(.headline.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.65)
+            Text(label).font(.caption).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .combine)
+    }
+    #endif
+
+    private var dashboard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            libraryConfigInfoCard
+            LibraryDashboardStatus()
+                .padding(.horizontal, 16)
+        }
+    }
+
     private var libraryConfigInfoCard: some View {
         VStack(alignment: .leading, spacing: 14) {
+            #if os(iOS)
+            HStack(spacing: 4) {
+                metric("电影", "film", libraryMovieCount)
+                Divider()
+                metric("剧集", "tv", librarySeriesCount)
+                Divider()
+                metric("视频", "play.rectangle.on.rectangle", libraryConfigVideoCount)
+                Divider()
+                metric("待匹配", LucentUI.unmatchedMediaSymbol, libraryConfigUnmatchedCount)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            #else
             HStack(spacing: 14) {
                 libraryBadgeIcon
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(displayLibraryName).font(.headline).lineLimit(1)
-                    Text("电影 \(libraryMovieCount) · 剧集 \(librarySeriesCount) · 文件 \(libraryConfigVideoCount) · 待匹配 \(libraryConfigUnmatchedCount)")
-                        .font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
-                }
+                Text("电影 \(libraryMovieCount) · 剧集 \(librarySeriesCount) · 视频 \(libraryConfigVideoCount) · \(Image(systemName: LucentUI.unmatchedMediaSymbol)) 待匹配 \(libraryConfigUnmatchedCount)")
+                    .font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
                 Spacer(minLength: 0)
                 #if os(macOS)
                 MacSourceActionPopover(showsButton: dashboardHovered) { dismiss in
@@ -281,21 +344,7 @@ struct AggregateLibraryConfigurationView: View {
                 }
                 #endif
             }
-            if libraryConfigScanning { ProgressView("正在扫描文件源").font(.footnote) }
-            if let status = library.catalogProcessingStatus {
-                HStack(alignment: .top, spacing: 8) {
-                    if library.enrichingMetadata {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Image(systemName: status.contains("完成") ? "checkmark.circle" : "info.circle")
-                            .foregroundStyle(.secondary)
-                    }
-                    Text(status)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
+            #endif
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -326,46 +375,25 @@ struct AggregateLibraryConfigurationView: View {
             .padding(.vertical, 10)
     }
 
-    private func configStorageRow(_ storage: LibraryStorage) -> some View {
-        // Same look and long-press menu as the storage management page.
-        Button { browsingConfigStorage = storage; showConfigStorageBrowser = true } label: {
-            HStack(spacing: 14) {
-                Image(systemName: storage.icon).font(.title2).frame(width: 34)
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(storage.name).font(.headline).foregroundStyle(.primary)
-                    Text(storage.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    Text("\(library.fileSources.filter { $0.storageID == storage.id }.count) 个文件源 · \(library.storageConnectionStates[storage.id] ?? "未检查")")
-                        .font(.caption2).foregroundStyle(.secondary)
-                }
-                Spacer()
-                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+    private var storageGrid: some View {
+        LazyVGrid(columns: StorageSourceCard.columns, alignment: .leading, spacing: StorageSourceCard.spacing) {
+            ForEach(library.libraryStorages) { storage in
+                StorageSourceCard(storage: storage, sourceCount: library.fileSources.filter { $0.storageID == storage.id }.count,
+                    browse: { browsingConfigStorage = (storage.id, selecting: false); showConfigStorageBrowser = true },
+                    edit: { editStorage(storage.id) },
+                    rename: { configStorageName = storage.name; renamingConfigStorage = storage },
+                    remove: { removingConfigStorage = storage })
             }
-            .padding(.vertical, 7)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .contextMenu {
-            Button("浏览与导入", systemImage: "folder") { browsingConfigStorage = storage; showConfigStorageBrowser = true }
-            Button("重命名", systemImage: "pencil") { configStorageName = storage.name; renamingConfigStorage = storage }
-            Button("移除存储", systemImage: "trash", role: .destructive) { removingConfigStorage = storage }
         }
     }
 
     private func configFileSourceRow(_ source: LibraryFileSource) -> some View {
         let storage = library.libraryStorages.first { $0.id == source.storageID }
-        let contents = library.localLibraryItems.filter { source.itemIDs.contains($0.id) && $0.missingSince == nil }
         return HStack(spacing: 12) {
             Button { browsingConfigSource = source; showConfigSourceBrowser = true } label: {
                 HStack(spacing: 12) {
                     Image(systemName: "folder").font(.title2).frame(width: 28).foregroundStyle(.secondary)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(source.name).font(.subheadline.weight(.semibold)).lineLimit(1)
-                        Text("\(storage?.name ?? "存储已移除") / \(source.path.isEmpty ? "根目录" : source.path)")
-                            .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                        Text(source.needsConfirmation ? "旧配置待确认" : "\(contents.count) 个视频")
-                            .font(.caption2)
-                            .foregroundStyle(source.needsConfirmation ? Color.orange : Color.secondary)
-                    }
+                    FileSourceSummary(source: source, storage: storage, spacing: 3)
                     Spacer(minLength: 0)
                 }
                 .contentShape(Rectangle())
@@ -373,7 +401,9 @@ struct AggregateLibraryConfigurationView: View {
             .buttonStyle(.plain)
             .foregroundStyle(.primary)
             Toggle("启用\(source.name)", isOn: Binding(get: { library.isFileSourceIncluded(source.id) },
-                set: { library.setFileSourceIncluded($0, id: source.id) })).labelsHidden()
+                set: { library.setFileSourceIncluded($0, id: source.id) }))
+                .labelsHidden()
+                .fixedSize()
         }
         .padding(.vertical, 6)
         .contentShape(Rectangle())
@@ -390,14 +420,33 @@ struct AggregateLibraryConfigurationView: View {
     }
 }
 
+struct LibraryDashboardStatus: View {
+    @EnvironmentObject private var library: LibraryStore
+
+    var body: some View {
+        let scanning = library.fileSourceIDs.contains(where: library.isScanningFileSource)
+        let status = library.catalogProcessingStatus?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if scanning || !status.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                if scanning { Text("正在扫描文件源") }
+                if !status.isEmpty { Text(status.lucentLocalized) }
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 private struct ConfigurationPageChrome: ViewModifier {
     let embedded: Bool
+    let title: String
 
     func body(content: Content) -> some View {
         if embedded {
             content
         } else {
-            content.lucentPageTitle("配置聚合媒体库")
+            content.navigationTitle(title)
                 .lucentNavigationTitleStyle()
                 .lucentSecondaryPage()
         }
@@ -453,6 +502,21 @@ struct MacSourceEmptyRow: View {
                 RoundedRectangle(cornerRadius: LucentUI.sectionRadius)
                     .strokeBorder(.separator, lineWidth: 1)
             }
+    }
+}
+#endif
+
+#if os(iOS) || os(tvOS)
+struct LibraryCardArtwork: View {
+    var body: some View {
+        Image("LibraryBrand")
+            .renderingMode(.original)
+            .resizable()
+            .scaledToFit()
+            .frame(width: 320, height: 208)
+            .frame(width: 284, height: 196)
+            .accessibilityHidden(true)
+            .allowsHitTesting(false)
     }
 }
 #endif

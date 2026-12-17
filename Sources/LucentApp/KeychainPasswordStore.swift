@@ -140,22 +140,6 @@ enum KeychainPasswordStore {
         removeSecret(service: "com.lucent.app.cloud-client-secret", account: id.uuidString)
     }
 
-    static func playbackServiceSecret(_ key: String) throws -> String? {
-        try getSecret(service: "com.lucent.app.playback-services", account: key)
-    }
-
-    static func setPlaybackServiceSecret(_ value: String, key: String) throws {
-        try setSecret(value, service: "com.lucent.app.playback-services", account: key)
-    }
-
-    static func setOpenSubtitlesAPIKey(_ value: String) throws {
-        try setSecret(value, service: "com.lucent.app.subtitles", account: "opensubtitles-api-key")
-    }
-
-    static func openSubtitlesAPIKey() throws -> String? {
-        try getSecret(service: "com.lucent.app.subtitles", account: "opensubtitles-api-key")
-    }
-
     static func setPlexToken(_ token: String, for id: UUID) throws {
         try setSecret(token, service: "com.lucent.app.plex", account: id.uuidString)
     }

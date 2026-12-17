@@ -9,6 +9,10 @@ final class LocalMediaCache: @unchecked Sendable {
     private let lock = NSLock()
     private let root: URL
     private let blockSize = 1_048_576
+    private let metadataLock = NSLock()
+    private let maintenance = DispatchQueue(label: "com.lucent.video-cache.trim", qos: .utility)
+    private var trimScheduled = false
+    private var bytesSinceTrim = 0
     private var activeKeys: [String: Int] = [:]
 
     private init() {
@@ -174,12 +178,24 @@ final class LocalMediaCache: @unchecked Sendable {
         guard hasSpace(for: result.data.count) else { return }
         try? FileManager.default.createDirectory(at: videoDirectory, withIntermediateDirectories: true)
         let sizeURL = videoDirectory.appendingPathComponent(id + ".size")
-        let previous = (try? String(contentsOf: sizeURL, encoding: .utf8)).flatMap(UInt64.init)
-        if let previous, previous != result.totalSize { removeBlocks(id: id) }
-        try? String(result.totalSize).write(to: sizeURL, atomically: true, encoding: .utf8)
+        // Publish metadata once per version. Refreshing a stale timestamp
+        // without dropping the old blocks would revive stale media bytes.
+        let valid = metadataLock.withLock {
+            let previous = (try? String(contentsOf: sizeURL, encoding: .utf8)).flatMap(UInt64.init)
+            let date = try? sizeURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+            if previous == result.totalSize, let date, Date().timeIntervalSince(date) < 7 * 24 * 3600 {
+                return true
+            }
+            if previous != nil { removeBlocks(id: id) }
+            do {
+                try String(result.totalSize).write(to: sizeURL, atomically: true, encoding: .utf8)
+                return true
+            } catch { return false }
+        }
+        guard valid else { return }
         let blockURL = videoDirectory.appendingPathComponent("\(id)-\(start).bin")
-        try? result.data.write(to: blockURL, options: .atomic)
-        trimVideo()
+        guard (try? result.data.write(to: blockURL, options: .atomic)) != nil else { return }
+        trimVideo(written: result.data.count)
     }
 
     func sizes() -> (images: UInt64, video: UInt64) {
@@ -216,19 +232,39 @@ final class LocalMediaCache: @unchecked Sendable {
             try? FileManager.default.removeItem(at: file.url)
         }
     }
-    private func trimVideo() {
-        trim(directory: videoDirectory, limit: UInt64(videoLimitGB) * 1_073_741_824,
-             protected: lock.withLock { Set(activeKeys.keys) })
-    }
-    private func trim(directory: URL, limit: UInt64, protected: Set<String>) {
-        lock.withLock {
-            let entries = files(directory).filter { $0.url.pathExtension != "size" }
+    // Coalesce writes; never enumerate the cache on a range-read or UI thread.
+    private func trimVideo(written: Int = 0) {
+        let schedule = lock.withLock {
+            bytesSinceTrim += written
+            guard !trimScheduled, written == 0 || bytesSinceTrim >= 32 * blockSize else { return false }
+            trimScheduled = true
+            return true
+        }
+        guard schedule else { return }
+        maintenance.async { [self] in
+            let active = lock.withLock {
+                bytesSinceTrim = 0
+                trimScheduled = false
+                return Set(activeKeys.keys)
+            }
+            let limit = UInt64(videoLimitGB) * 1_073_741_824
+            let entries = files(videoDirectory).filter { $0.url.pathExtension == "bin" }
             var total = entries.reduce(UInt64(0)) { $0 + $1.size }
-            for entry in entries.sorted(by: { $0.date < $1.date }) where total > limit {
-                if protected.contains(where: { entry.url.lastPathComponent.hasPrefix($0 + "-") ||
-                    entry.url.lastPathComponent == $0 + ".size" }) { continue }
-                try? FileManager.default.removeItem(at: entry.url)
-                total -= entry.size
+            guard total > limit else { return }
+            // Evict inactive media first, then old blocks of long-running streams.
+            let ordered = entries.sorted { lhs, rhs in
+                let a = active.contains(String(lhs.url.lastPathComponent.prefix(64)))
+                let b = active.contains(String(rhs.url.lastPathComponent.prefix(64)))
+                return a != b ? !a : lhs.date < rhs.date
+            }
+            for entry in ordered {
+                guard total > limit else { break }
+                guard let date = try? entry.url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+                      date == entry.date else { continue }
+                do {
+                    try FileManager.default.removeItem(at: entry.url)
+                    total -= entry.size
+                } catch { continue }
             }
         }
     }

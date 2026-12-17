@@ -24,9 +24,9 @@ import SwiftUI
             .flatMap { try? JSONDecoder().decode([String].self, from: $0) } ?? []
     }
     static func contextKey(in library: LibraryStore) -> String {
-        let servers = library.embySources.map { "emby|\($0.id)|\($0.baseAddress)|\($0.userID)" }
-            + library.jellyfinSources.map { "jellyfin|\($0.id)|\($0.baseAddress)|\($0.userID)" }
-            + library.plexSources.map { "plex|\($0.id)|\($0.baseAddress)" }
+        let servers = library.embySources.map { "emby|\($0.id)|\($0.primaryAddress)|\($0.userID)" }
+            + library.jellyfinSources.map { "jellyfin|\($0.id)|\($0.primaryAddress)|\($0.userID)" }
+            + library.plexSources.map { "plex|\($0.id)|\($0.primaryAddress)" }
         return ([library.activeProfile?.id.uuidString ?? "default", LocalizationPreferences.current.contentID] + servers).joined(separator: ";")
     }
     func prepare(in library: LibraryStore) {
@@ -153,6 +153,7 @@ struct NativeSearchView: View {
             }.padding(NativeLayout.pageInset)
         }.background(LucentUI.page)
             #if os(tvOS)
+            .ignoresSafeArea(.container, edges: .horizontal)
             .toolbar(.hidden, for: .navigationBar)
             #else
             .lucentPageTitle(model.submitted.isEmpty ? "搜索" : "搜索：\(model.submitted)")

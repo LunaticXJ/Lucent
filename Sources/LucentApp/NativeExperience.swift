@@ -23,17 +23,17 @@ extension EnvironmentValues {
 
 // Only the moving mask and the home actions observe scroll position.
 @MainActor @Observable
-final class TVHomeScrollPosition {
+final class TVArtworkScrollPosition {
     var offset: CGFloat = 0
 }
 
 private extension EnvironmentValues {
     @Entry var focusTelevisionHomeTab: () -> Void = {}
-    @Entry var televisionHomeScrollPosition: TVHomeScrollPosition?
+    @Entry var televisionHomeScrollPosition: TVArtworkScrollPosition?
 }
 
 private struct TelevisionHomeActionsOffset: ViewModifier {
-    let position: TVHomeScrollPosition
+    let position: TVArtworkScrollPosition
 
     func body(content: Content) -> some View {
         content.offset(y: -position.offset)
@@ -43,7 +43,7 @@ private struct TelevisionHomeActionsOffset: ViewModifier {
 
 enum NativeLayout {
     #if os(tvOS)
-    static let pageInset: CGFloat = 60
+    static let pageInset = LucentUI.pageInset
     /// Child pages hide the tab bar and draw their own title row. This band
     /// puts that row's visible bottom edge on the system tab bar's bottom edge.
     static let sourceHeaderBottom: CGFloat = 116
@@ -100,8 +100,9 @@ struct NativeAppShell<Home: View, Sources: View, Search: View, Settings: View>: 
     @AppStorage("lucent.home.selectedCatalog") private var selectedCatalog = "auto"
     @State private var showFavorites = false
     @AppStorage("lucent.library.displayName") private var libraryDisplayName = ""
-    @State private var televisionHomeScrollPosition = TVHomeScrollPosition()
+    @State private var televisionHomeScrollPosition = TVArtworkScrollPosition()
     @State private var tabFocus = TelevisionTabFocus()
+    @FocusState private var favoritesFocused: Bool
 
     #endif
     @ViewBuilder let home: () -> Home
@@ -155,8 +156,17 @@ struct NativeAppShell<Home: View, Sources: View, Search: View, Settings: View>: 
                                            alignment: .leading)
                                     .modifier(TelevisionHomeActionsOffset(position: televisionHomeScrollPosition))
                                     .focusSection()
+                                    .onAppear {
+                                        tabFocus.homeVisible = true
+                                        Task { @MainActor in refreshHomeTabFocus() }
+                                    }
+                                    .onDisappear {
+                                        tabFocus.homeVisible = false
+                                        updateHomeTabFocus(nil)
+                                    }
                                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
                                         tabFocus.actionsFrame = $0
+                                        refreshHomeTabFocus()
                                     }
                                     .frame(maxHeight: .infinity, alignment: .topLeading)
                                     .ignoresSafeArea(edges: .top)
@@ -165,12 +175,10 @@ struct NativeAppShell<Home: View, Sources: View, Search: View, Settings: View>: 
             }.tabItem { Label("首页", systemImage: "house") }.tag(NativeAppPage.home)
             sources().tabItem { Label("片源", systemImage: "externaldrive") }.tag(NativeAppPage.sources)
             NavigationStack { search() }.tabItem { Label("搜索", systemImage: "magnifyingglass") }.tag(NativeAppPage.search)
-            GeometryReader { geometry in
-                NavigationStack {
-                    TVSettingsLayout(title: "设置", symbol: "play.rectangle.on.rectangle") { settings() }
-                }
-                .environment(\.tvSettingsPageWidth, geometry.size.width)
-            }.tabItem { Label("设置", systemImage: "gearshape") }.tag(NativeAppPage.settings)
+            NavigationStack {
+                TVSettingsLayout(title: "设置", symbol: "play.rectangle.on.rectangle") { settings() }
+            }
+            .tabItem { Label("设置", systemImage: "gearshape") }.tag(NativeAppPage.settings)
         }
         .onReceive(NotificationCenter.default.publisher(for: UIFocusSystem.didUpdateNotification)) {
             updateHomeNavigationFocus($0)
@@ -192,6 +200,7 @@ struct NativeAppShell<Home: View, Sources: View, Search: View, Settings: View>: 
 
     #if os(tvOS)
     private final class TelevisionTabFocus {
+        var homeVisible = false
         var actionsFrame = CGRect.zero
         weak var homeItem: (any UIFocusItem)?
         weak var catalogButton: UIButton?
@@ -199,14 +208,15 @@ struct NativeAppShell<Home: View, Sources: View, Search: View, Settings: View>: 
     }
 
     private func isNativeHomeTabCandidate(_ item: any UIFocusItem) -> Bool {
-        guard let view = item as? UIView, let window = homeWindow, view.window === window else { return false }
-        // 系统标签栏内的焦点项始终算候选，不依赖动作区 frame 是否已更新。
-        var ancestor: UIView? = view
+        guard tabFocus.homeVisible, let window = homeWindow else { return false }
+        // After a navigation pop the tab can be represented by a non-view focus item.
+        var ancestor: (any UIFocusEnvironment)? = item
         while let current = ancestor {
-            if current is UITabBar { return true }
-            ancestor = current.superview
+            if let bar = current as? UITabBar { return bar.window === window }
+            ancestor = current.parentFocusEnvironment
         }
-        guard !tabFocus.actionsFrame.isEmpty else { return false }
+        guard let view = item as? UIView, view.window === window,
+              !tabFocus.actionsFrame.isEmpty else { return false }
         let frame = view.convert(view.bounds, to: window)
         return frame.midX >= tabFocus.actionsFrame.maxX
             && frame.midY >= tabFocus.actionsFrame.minY
@@ -229,7 +239,20 @@ struct NativeAppShell<Home: View, Sources: View, Search: View, Settings: View>: 
 
     private func updateHomeTabFocus(_ item: (any UIFocusItem)?) {
         let homeTab = page == .home && !showFavorites && item.map(isNativeHomeTabCandidate) == true
-        tabFocus.favoritesButton?.tabEntryGuide.isEnabled = homeTab
+        if let favorites = tabFocus.favoritesButton {
+            let catalog = tabFocus.catalogButton
+            let actionsAvailable = page == .home && !showFavorites
+            if actionsAvailable, let catalog, item === favorites {
+                favorites.catalogEntryGuide.preferredFocusEnvironments = [catalog]
+                favorites.catalogEntryGuide.isEnabled = true
+            } else if actionsAvailable, let catalog, item === catalog {
+                favorites.catalogEntryGuide.preferredFocusEnvironments = [favorites]
+                favorites.catalogEntryGuide.isEnabled = true
+            } else {
+                favorites.catalogEntryGuide.isEnabled = false
+                favorites.catalogEntryGuide.preferredFocusEnvironments = []
+            }
+        }
         if homeTab { tabFocus.homeItem = item }
     }
 
@@ -285,7 +308,7 @@ struct NativeAppShell<Home: View, Sources: View, Search: View, Settings: View>: 
     }
 
     private func bridgeTopNavigationFocus(_ notification: Notification) {
-        guard page == .home, !showFavorites,
+        guard tabFocus.homeVisible, page == .home, !showFavorites,
               let context = notification.userInfo?[UIFocusSystem.focusUpdateContextUserInfoKey] as? UIFocusUpdateContext else { return }
         if context.focusHeading.contains(.up), isHomeHero(context.previouslyFocusedItem) {
             returnFocusFromHero()
@@ -298,13 +321,13 @@ struct NativeAppShell<Home: View, Sources: View, Search: View, Settings: View>: 
             Task { @MainActor in
                 guard page == .home, !showFavorites,
                       let current = UIFocusSystem(for: window)?.focusedItem, current === item else { return }
-                focusHomeAction(tabFocus.favoritesButton)
+                favoritesFocused = true
             }
             return
         }
 
         if context.focusHeading.contains(.right), item === tabFocus.catalogButton {
-            focusHomeAction(tabFocus.favoritesButton)
+            favoritesFocused = true
             return
         }
         guard item === tabFocus.favoritesButton else { return }
@@ -338,6 +361,10 @@ struct NativeAppShell<Home: View, Sources: View, Search: View, Settings: View>: 
         let current = televisionCurrentCatalog
         return HStack(spacing: 16) {
             TVHomeCatalogMenuButton(catalogs: televisionCatalogs, current: current,
+                                    lines: library.lineSelection(for: current.id),
+                                    onSwitch: { line in
+                                        if let id = current.sourceID { library.switchLine(line, for: id) }
+                                    },
                                     onSelect: { selectedCatalog = $0 }, onRefresh: { refreshCatalog(current) },
                                     onCreate: { tabFocus.catalogButton = $0 })
                 .frame(width: LucentUI.controlSize, height: LucentUI.controlSize)
@@ -347,6 +374,7 @@ struct NativeAppShell<Home: View, Sources: View, Search: View, Settings: View>: 
                 tabFocus.favoritesButton = button
                 refreshHomeTabFocus()
             })
+                .focused($favoritesFocused)
                 .frame(width: LucentUI.controlSize, height: LucentUI.controlSize)
         }
         .padding(.leading, NativeLayout.pageInset)
@@ -369,27 +397,41 @@ private func tvHomeActionConfiguration(symbol: String) -> UIButton.Configuration
     return configuration
 }
 
+struct TVSortHint: View {
+    var body: some View {
+        HStack(spacing: 7) {
+            Text("点击")
+            Image(systemName: "playpause.fill")
+            Text("排序")
+        }
+        .font(.system(size: 21, weight: .medium))
+        .foregroundStyle(.secondary)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("点击播放暂停键排序")
+        .allowsHitTesting(false)
+    }
+}
+
 private struct TVHomeFavoritesButton: UIViewRepresentable {
     let open: () -> Void
     let onAttach: (FocusButton) -> Void
 
     final class FocusButton: UIButton {
-        let tabEntryGuide = UIFocusGuide()
+        let catalogEntryGuide = UIFocusGuide()
         var onAttach: ((FocusButton) -> Void)?
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
-            tabEntryGuide.owningView?.removeLayoutGuide(tabEntryGuide)
-            tabEntryGuide.isEnabled = false
-            tabEntryGuide.preferredFocusEnvironments = []
+            catalogEntryGuide.owningView?.removeLayoutGuide(catalogEntryGuide)
+            catalogEntryGuide.isEnabled = false
+            catalogEntryGuide.preferredFocusEnvironments = []
             guard let window else { return }
-            tabEntryGuide.preferredFocusEnvironments = [self]
-            window.addLayoutGuide(tabEntryGuide)
+            window.addLayoutGuide(catalogEntryGuide)
             NSLayoutConstraint.activate([
-                tabEntryGuide.leadingAnchor.constraint(equalTo: trailingAnchor),
-                tabEntryGuide.widthAnchor.constraint(equalToConstant: 32),
-                tabEntryGuide.topAnchor.constraint(equalTo: topAnchor),
-                tabEntryGuide.bottomAnchor.constraint(equalTo: bottomAnchor)
+                catalogEntryGuide.trailingAnchor.constraint(equalTo: leadingAnchor),
+                catalogEntryGuide.widthAnchor.constraint(equalToConstant: 16),
+                catalogEntryGuide.topAnchor.constraint(equalTo: topAnchor),
+                catalogEntryGuide.bottomAnchor.constraint(equalTo: bottomAnchor)
             ])
             onAttach?(self)
         }
@@ -420,6 +462,8 @@ private struct TVHomeFavoritesButton: UIViewRepresentable {
 private struct TVHomeCatalogMenuButton: UIViewRepresentable {
     let catalogs: [NativeCatalog]
     let current: NativeCatalog
+    let lines: LibraryStore.LineSelection?
+    let onSwitch: (UUID?) -> Void
     let onSelect: (String) -> Void
     let onRefresh: () -> Void
     let onCreate: (UIButton) -> Void
@@ -427,6 +471,8 @@ private struct TVHomeCatalogMenuButton: UIViewRepresentable {
     final class Coordinator {
         var catalogs: [NativeCatalog] = []
         var current: NativeCatalog?
+        var lines: LibraryStore.LineSelection?
+        var switchLine: ((UUID?) -> Void)?
         var select: ((String) -> Void)?
         var refresh: (() -> Void)?
     }
@@ -442,13 +488,15 @@ private struct TVHomeCatalogMenuButton: UIViewRepresentable {
 
     func updateUIView(_ button: UIButton, context: Context) {
         let coordinator = context.coordinator
+        coordinator.switchLine = onSwitch
         coordinator.select = onSelect
         coordinator.refresh = onRefresh
         // Scrolling updates this view. Keep the same native menu installed
         // throughout presentation and dismissal unless its contents change.
-        guard coordinator.catalogs != catalogs || coordinator.current != current else { return }
+        guard coordinator.catalogs != catalogs || coordinator.current != current || coordinator.lines != lines else { return }
         coordinator.catalogs = catalogs
         coordinator.current = current
+        coordinator.lines = lines
 
         var configuration = tvHomeActionConfiguration(symbol: "rectangle.stack")
         if let image = current.asset.flatMap({ UIImage(named: $0) })?
@@ -471,7 +519,22 @@ private struct TVHomeCatalogMenuButton: UIViewRepresentable {
                                    image: UIImage(systemName: "arrow.clockwise")) { [weak coordinator] _ in
                 coordinator?.refresh?()
             }
-            rows.append(UIMenu(options: .displayInline, children: [refresh]))
+            var actions: [UIMenuElement] = []
+            if let lines {
+                func action(_ title: String, id: UUID?) -> UIAction {
+                    UIAction(title: title, state: lines.selected == id ? .on : .off) { [weak coordinator] _ in
+                        guard coordinator?.lines == lines, id != lines.selected else { return }
+                        coordinator?.switchLine?(id)
+                    }
+                }
+                let choices = [action("主线路".lucentLocalized, id: nil)]
+                    + lines.backups.map { action($0.name, id: $0.id) }
+                actions.append(UIMenu(title: "切换线路".lucentLocalized,
+                                      image: UIImage(systemName: "arrow.triangle.swap"),
+                                      children: choices))
+            }
+            actions.append(refresh)
+            rows.append(UIMenu(options: .displayInline, children: actions))
         }
         button.menu = UIMenu(children: rows)
     }
@@ -490,9 +553,8 @@ struct TVAmbientBackground: View {
 
 struct TVPinnedDetailArtwork<Artwork: View>: View {
     let image: LucentPlatformImage?
-    let scrollOffset: CGFloat
     let foregroundFadeHeight: CGFloat
-    var homeScrollPosition: TVHomeScrollPosition? = nil
+    var artworkPosition: TVArtworkScrollPosition? = nil
     @ViewBuilder let artwork: () -> Artwork
     @State private var softenedArtwork: (source: LucentPlatformImage, image: LucentPlatformImage)?
 
@@ -514,8 +576,8 @@ struct TVPinnedDetailArtwork<Artwork: View>: View {
                 if hasLandscapeArtwork, let image {
                     framedArtwork(image, size: geometry.size)
                         .mask {
-                            TVDetailArtworkFade(scrollOffset: scrollOffset, artworkHeight: foregroundFadeHeight,
-                                                maskHeight: geometry.size.height, homeScrollPosition: homeScrollPosition)
+                            TVDetailArtworkFade(artworkHeight: foregroundFadeHeight,
+                                                maskHeight: geometry.size.height, artworkPosition: artworkPosition)
                         }
                 }
             }
@@ -533,8 +595,8 @@ struct TVPinnedDetailArtwork<Artwork: View>: View {
         .ignoresSafeArea()
         .allowsHitTesting(false)
         .accessibilityHidden(true)
-        .task(id: homeScrollPosition == nil ? nil : image.map(ObjectIdentifier.init)) {
-            guard homeScrollPosition != nil, let image,
+        .task(id: image.map(ObjectIdentifier.init)) {
+            guard let image,
                   let softened = await ArtworkImageDecoder.softenedImage(image), !Task.isCancelled else { return }
             softenedArtwork = (image, softened)
         }
@@ -550,10 +612,9 @@ struct TVPinnedDetailArtwork<Artwork: View>: View {
 }
 
 struct TVDetailArtworkFade: View {
-    let scrollOffset: CGFloat
     let artworkHeight: CGFloat
     var maskHeight: CGFloat? = nil
-    var homeScrollPosition: TVHomeScrollPosition? = nil
+    var artworkPosition: TVArtworkScrollPosition? = nil
 
     // A smoothstep ramp has zero slope where the layers meet.
     private static let stops: [Gradient.Stop] = (0...16).map { step in
@@ -563,7 +624,7 @@ struct TVDetailArtworkFade: View {
 
     var body: some View {
         let height = max(1, maskHeight ?? artworkHeight)
-        let offset = homeScrollPosition?.offset ?? scrollOffset
+        let offset = artworkPosition?.offset ?? 0
         let shift = min(artworkHeight * 1.15, offset / 0.8)
         return LinearGradient(stops: Self.stops,
                               startPoint: UnitPoint(x: 0.5, y: (artworkHeight * 0.64 - shift) / height),
@@ -689,7 +750,6 @@ extension FocusedValues {
 }
 
 extension EnvironmentValues {
-    @Entry var tvSettingsPageWidth: CGFloat?
     @Entry var tvSettingsFocusScope: Namespace.ID?
 }
 
@@ -697,33 +757,32 @@ struct TVSettingsLayout<Content: View>: View {
     let title: String
     let symbol: String
     var illustrationAsset: String? = nil
-    var horizontalInset: CGFloat = 80
+    var horizontalInset: CGFloat = NativeLayout.pageInset
     var initialHelp: LocalizedStringKey? = nil
     private var showsFocusedHelp: Bool { initialHelp != nil }
-    @Environment(\.tvSettingsPageWidth) private var settingsPageWidth
     @Namespace private var settingsFocus
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        if title.isEmpty {
-            columns(settingsWidth: nil, illustrationWidth: nil)
-        } else {
-            GeometryReader { geometry in
-                let pageWidth = settingsPageWidth ?? geometry.size.width
-                let availableWidth = max(0, pageWidth - 2 * horizontalInset)
-                let formWidth = min(900, availableWidth * 0.56)
-                let illustrationWidth = max(0, availableWidth - columnSpacing - formWidth)
+        GeometryReader { geometry in
+            let width = max(0, geometry.size.width - 2 * horizontalInset)
+            let formWidth = min(900, width * 0.56)
+            let illustrationWidth = max(0, width - columnSpacing - formWidth)
+            if title.isEmpty {
                 columns(settingsWidth: formWidth, illustrationWidth: illustrationWidth)
-                    .frame(maxWidth: .infinity)
+                    .labeledContentStyle(TVLeadingFormFields())
+            } else {
+                columns(settingsWidth: formWidth, illustrationWidth: illustrationWidth)
             }
-            .environment(\.tvSettingsFocusScope, showsFocusedHelp ? settingsFocus : nil)
-            .focusScope(settingsFocus)
         }
+        .ignoresSafeArea(.container, edges: .horizontal)
+        .environment(\.tvSettingsFocusScope, showsFocusedHelp ? settingsFocus : nil)
+        .focusScope(settingsFocus)
     }
 
     private let columnSpacing: CGFloat = 90
 
-    private func columns(settingsWidth: CGFloat?, illustrationWidth: CGFloat?) -> some View {
+    private func columns(settingsWidth: CGFloat, illustrationWidth: CGFloat) -> some View {
         HStack(spacing: columnSpacing) {
             VStack(spacing: 28) {
                 if showsFocusedHelp {
@@ -752,24 +811,16 @@ struct TVSettingsLayout<Content: View>: View {
             .frame(maxWidth: .infinity)
             .frame(width: illustrationWidth)
             .accessibilityLabel(Text(LocalizedStringKey(title)))
-            if let settingsWidth {
-                content()
-                    .multilineTextAlignment(.leading)
-                    .scrollClipDisabled()
-                    .padding(.horizontal, 32)
-                    .frame(width: settingsWidth)
-                    .frame(maxHeight: .infinity, alignment: .topLeading)
-                    .focusSection()
-                    #if DEBUG
-                    .modifier(TVSettingsPositionDiagnostics())
-                    #endif
-            } else {
-                content()
-                    .multilineTextAlignment(.leading)
-                    .labeledContentStyle(TVLeadingFormFields())
-                    .frame(maxWidth: 900, maxHeight: .infinity, alignment: .topLeading)
-                    .focusSection()
-            }
+            content()
+                .multilineTextAlignment(.leading)
+                .scrollClipDisabled()
+                .padding(.leading, 32)
+                .frame(width: settingsWidth)
+                .frame(maxHeight: .infinity, alignment: .topLeading)
+                .focusSection()
+                #if DEBUG
+                .modifier(TVSettingsPositionDiagnostics())
+                #endif
         }
         .padding(.horizontal, horizontalInset)
         .background(TVAmbientBackground())
@@ -855,20 +906,18 @@ struct TVSecondaryFormLayout<Content: View>: View {
     @ViewBuilder private var pageContent: some View {
         if storageSymbol != nil || illustrationAsset != nil {
             TVSettingsLayout(title: "", symbol: storageSymbol ?? "server.rack",
-                             illustrationAsset: illustrationAsset, horizontalInset: 0, content: content)
+                             illustrationAsset: illustrationAsset, horizontalInset: LucentUI.pageInset, content: content)
         } else {
             content()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.horizontal, LucentUI.pageInset)
         }
     }
 
     var body: some View {
         pageContent
             .modifier(TVSecondaryPageChrome(title: title, actionSize: .regular,
-                                            horizontalInset: 0, matchesSourceTab: true))
-            .frame(maxWidth: LucentUI.sourceContentWidth)
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, NativeLayout.pageInset)
+                                            horizontalInset: LucentUI.pageInset, matchesSourceTab: true))
             .onExitCommand {
                 guard !cancelDisabled else { return }
                 if let cancel { cancel() } else { dismiss() }
@@ -910,6 +959,12 @@ struct TVSecondaryPageHeader<Trailing: View>: View {
 }
 
 extension View {
+    func tvPageMargins() -> some View {
+        frame(maxWidth: .infinity)
+            .padding(.horizontal, LucentUI.pageInset)
+            .ignoresSafeArea(.container, edges: .horizontal)
+    }
+
     func tvPinnedPageAction<Action: View>(horizontalInset: CGFloat = NativeLayout.pageInset,
                                          @ViewBuilder action: @escaping () -> Action) -> some View {
         overlay(alignment: .topTrailing) {
@@ -944,7 +999,7 @@ struct TVSecondaryPageChrome: ViewModifier {
                     }
                 }
             }
-            .ignoresSafeArea(edges: .top)
+            .ignoresSafeArea(.container, edges: [.top, .horizontal])
             .background(TVAmbientBackground())
             .navigationBarBackButtonHidden(true)
             .toolbar(.hidden, for: .navigationBar)
@@ -1006,19 +1061,23 @@ struct NativeMediaEntry: Identifiable, Sendable {
         if let plex { return library.openPlexItem(sourceID: id, remote: plex) }
         return nil
     }
-    @MainActor func artwork(in library: LibraryStore, landscape: Bool = false) -> URLRequest? {
+    @MainActor func artwork(in library: LibraryStore, landscape: Bool = false, width: Int = 500) -> URLRequest? {
         if let local {
-            let url = library.posterURL(for: local) ?? (landscape ? local.metadata?.backdropPath.flatMap { URL(string: "https://image.tmdb.org/t/p/w1280\($0)") } : nil) ?? local.metadata?.posterURL
+            let backdrop = landscape ? local.metadata?.backdropPath : nil
+            let url = (backdrop ?? local.metadata?.posterPath).flatMap {
+                URL(string: "https://image.tmdb.org/t/p/\(ArtworkSize.tmdb(width, backdrop: backdrop != nil))\($0)")
+            }
+            if let file = library.posterURL(for: local), backdrop == nil || width < 780 { return URLRequest(url: file) }
             return url.map { URLRequest(url: $0) }
         }
         guard let id = catalog.sourceID else { return nil }
         if let source = library.embySources.first(where: { $0.id == id }), let remote,
            let token = try? KeychainPasswordStore.embyToken(for: id) {
-            return EmbyClient.posterRequest(source: source, token: token, itemID: remote.id)
+            return EmbyClient.posterRequest(source: source, token: token, itemID: remote.id, maxWidth: width)
         }
         if let source = library.jellyfinSources.first(where: { $0.id == id }), let remote,
            let token = try? KeychainPasswordStore.jellyfinToken(for: id) {
-            return JellyfinClient.posterRequest(source: source, token: token, itemID: remote.id)
+            return JellyfinClient.posterRequest(source: source, token: token, itemID: remote.id, maxWidth: width)
         }
         if let source = library.plexSources.first(where: { $0.id == id }), let thumb = plex?.thumb,
            let token = try? KeychainPasswordStore.plexToken(for: id) {
@@ -1038,21 +1097,22 @@ struct NativeMediaEntry: Identifiable, Sendable {
         return library.cardMetadata[LibraryStore.cardKey(sourceID: sourceID, itemID: itemID)]?.year
     }
 
-    @MainActor func continuingArtwork(in library: LibraryStore) -> (request: URLRequest?, cacheKey: String, fitsImage: Bool) {
+    @MainActor func continuingArtwork(in library: LibraryStore, width: Int = 960) -> (request: URLRequest?, cacheKey: String, fitsImage: Bool) {
         let embyMovie = isMovie && catalog.id.hasPrefix("emby:")
         if embyMovie, let remote, let id = catalog.sourceID,
            let source = library.embySources.first(where: { $0.id == id }),
            let token = try? KeychainPasswordStore.embyToken(for: id),
-           let request = EmbyClient.landscapeMovieRequest(source: source, token: token, item: remote),
-           let path = request.url?.path {
+           let request = EmbyClient.landscapeMovieRequest(source: source, token: token, item: remote, maxWidth: width) {
+            let path = EmbyClient.artworkCachePath(request, source: source)
             return (request, "native|\(self.id)|\(path)", false)
         }
-        return (artwork(in: library, landscape: true), "native|\(id)|true", embyMovie)
+        return (artwork(in: library, landscape: true, width: width), "native|\(id)|true", embyMovie)
     }
 }
 
 struct NativeMediaCard: View {
     @EnvironmentObject private var library: LibraryStore
+    @Environment(\.displayScale) private var displayScale
     let entry: NativeMediaEntry
     var landscape = false
     var showsProgress = true
@@ -1061,12 +1121,14 @@ struct NativeMediaCard: View {
     var homeCard = false
 
     var body: some View {
+        let points = landscape ? NativeLayout.landscapeWidth : (homeCard ? NativeLayout.posterWidth : NativeLayout.gridMaximum)
+        let width = ArtworkSize.card(points, scale: displayScale)
         let artwork = landscape && isContinuing
-            ? entry.continuingArtwork(in: library)
-            : (request: entry.artwork(in: library, landscape: landscape), cacheKey: "native|\(entry.id)|\(landscape)", fitsImage: false)
+            ? entry.continuingArtwork(in: library, width: width)
+            : (request: entry.artwork(in: library, landscape: landscape, width: width), cacheKey: "native|\(entry.id)|\(landscape)", fitsImage: false)
         VStack(alignment: .leading, spacing: captionSpacing) {
-            LucentRemoteArtwork(request: artwork.request, cacheKey: artwork.cacheKey,
-                                maximumPixels: landscape ? 1280 : 750, fitsImage: artwork.fitsImage)
+            LucentRemoteArtwork(request: artwork.request, cacheKey: "\(artwork.cacheKey)|w\(width)",
+                                maximumPixels: landscape ? width : width * 3 / 2, fitsImage: artwork.fitsImage)
                 .aspectRatio(landscape ? 16.0 / 9 : 2.0 / 3, contentMode: .fit)
                 .frame(width: isContinuing && !homeCard ? NativeLayout.landscapeWidth : nil,
                        height: isContinuing && !homeCard ? NativeLayout.landscapeWidth * 9 / 16 : nil)
@@ -1168,9 +1230,9 @@ struct NativeShelf: Identifiable, Hashable, Sendable {
     private func contextKey(_ catalog: NativeCatalog, _ library: LibraryStore) -> String {
         let id = catalog.sourceID
         let connection: String
-        if let source = library.embySources.first(where: { $0.id == id }) { connection = source.baseAddress + "|" + source.userID }
-        else if let source = library.jellyfinSources.first(where: { $0.id == id }) { connection = source.baseAddress + "|" + source.userID }
-        else if let source = library.plexSources.first(where: { $0.id == id }) { connection = source.baseAddress }
+        if let source = library.embySources.first(where: { $0.id == id }) { connection = source.primaryAddress + "|" + source.userID }
+        else if let source = library.jellyfinSources.first(where: { $0.id == id }) { connection = source.primaryAddress + "|" + source.userID }
+        else if let source = library.plexSources.first(where: { $0.id == id }) { connection = source.primaryAddress }
         else { connection = "" }
         return catalog.id + "|" + connection + "|" + (library.activeProfile?.id.uuidString ?? "default") + "|" + LocalizationPreferences.current.contentID
     }
@@ -1452,6 +1514,7 @@ extension NativeHomeModel {
 #endif
 
 struct NativeHomeView: View {
+    @Environment(\.displayScale) private var artworkScale
     @EnvironmentObject private var library: LibraryStore
     @AppStorage("lucent.home.selectedCatalog") private var selection = "auto"
     @AppStorage("lucent.library.displayName") private var libraryDisplayName = ""
@@ -1677,6 +1740,7 @@ struct NativeHomeView: View {
                     .labelsHidden()
                     if catalog.id != "library" {
                         Divider()
+                        HomeLineMenu(catalogID: catalog.id)
                         Button("刷新首页", systemImage: "arrow.clockwise") { refresh() }
                             .labelStyle(.titleAndIcon)
                     }
@@ -1725,6 +1789,12 @@ struct NativeHomeView: View {
         .task(id: "\(catalog.id)|\(localRebuild)|\(library.activeProfile?.id.uuidString ?? "default")|\(contentLocalizationID)") { await rebuildLocalShelves() }
         .onReceive(library.$catalogStructureRevision.debounce(for: .milliseconds(250), scheduler: RunLoop.main)) { _ in localRebuild = UUID() }
         .onReceive(library.$items.debounce(for: .milliseconds(250), scheduler: RunLoop.main)) { _ in localRebuild = UUID() }
+        .onChange(of: library.activeServerAddress(catalog.sourceID)) { _, _ in
+            guard catalog.sourceID != nil, model.isDisplaying(catalog: catalog, library: library),
+                  model.loading || model.error != nil || !model.shelfErrors.isEmpty else { return }
+            let current = catalog
+            Task { await model.load(catalog: current, library: library, force: true) }
+        }
         .task(id: catalog.id + "|" + (library.activeProfile?.id.uuidString ?? "default") + "|" + contentLocalizationID) { await model.load(catalog: catalog, library: library) }
         #if os(tvOS)
         .task(id: [catalog.id, localProfileKey, contentLocalizationID, String(topShelfEntries != nil)] + (topShelfEntries ?? []).map(\.id)) {
@@ -1976,8 +2046,9 @@ struct NativeHomeView: View {
                     LocalCatalogArtwork(item: item, landscape: true,
                                         backdropOnly: item.metadata?.backdropPath?.isEmpty == false)
                 } else {
-                    LucentRemoteArtwork(request: entry.artwork(in: library, landscape: true),
-                                        cacheKey: "native|\(entry.id)|true", maximumPixels: 1280)
+                    let pixels = ArtworkSize.card(width, scale: artworkScale)
+                    LucentRemoteArtwork(request: entry.artwork(in: library, landscape: true, width: pixels),
+                                        cacheKey: "native|\(entry.id)|true|w\(pixels)", maximumPixels: pixels)
                 }
             }
             .frame(width: width, height: height)
@@ -2069,7 +2140,7 @@ struct NativeHomeView: View {
 
     private var contentInset: CGFloat {
         #if os(tvOS)
-        60
+        NativeLayout.pageInset
         #else
         16
         #endif
@@ -2190,8 +2261,8 @@ struct NativeHomeView: View {
                 let entry = heroes[currentHeroIndex]
                 let height = geometry.size.height * 0.89 + topNavigationInset * 0.11
                 TVPinnedDetailArtwork(image: pinnedHomeArtwork?.id == entry.id ? pinnedHomeArtwork?.image : nil,
-                                      scrollOffset: 0, foregroundFadeHeight: height,
-                                      homeScrollPosition: televisionHomeScrollPosition) {
+                                      foregroundFadeHeight: height,
+                                      artworkPosition: televisionHomeScrollPosition) {
                     let backdrop = entry.local?.metadata?.backdropPath.flatMap {
                         URL(string: "https://image.tmdb.org/t/p/original\($0)")
                     }
@@ -2203,8 +2274,8 @@ struct NativeHomeView: View {
                     .frame(width: geometry.size.width, height: height)
                     .clipped()
                     .mask {
-                        TVDetailArtworkFade(scrollOffset: 0, artworkHeight: height,
-                                            homeScrollPosition: televisionHomeScrollPosition)
+                        TVDetailArtworkFade(artworkHeight: height,
+                                            artworkPosition: televisionHomeScrollPosition)
                     }
                 }
             } else {
@@ -2394,18 +2465,28 @@ struct NativeShelfGrid: View {
 #if !os(iOS)
 struct NativeHeroBackground: View {
     @EnvironmentObject private var library: LibraryStore
+    @Environment(\.displayScale) private var displayScale
     let entry: NativeMediaEntry
     var preferredURL: URL? = nil
     var onImage: ((LucentPlatformImage) -> Void)? = nil
     var body: some View {
+        GeometryReader { proxy in
+            let width = ArtworkSize.hero(width: proxy.size.width, height: proxy.size.height, scale: displayScale)
+            artwork(width: width)
+                .frame(width: proxy.size.width, height: proxy.size.height)
+        }
+    }
+
+    @ViewBuilder private func artwork(width: Int) -> some View {
+        let target = CGSize(width: CGFloat(width), height: CGFloat(width) * 9 / 16)
         if let id = entry.catalog.sourceID,
            let source = library.embySources.first(where: { $0.id == id }), let remote = entry.remote {
-            SeriesArtwork(baseAddress: source.baseAddress, token: try? KeychainPasswordStore.embyToken(for: id), itemID: remote.id, backdrop: true, fallback: nil, preferredURL: preferredURL, maximumWidth: 1800, onImage: onImage)
+            SeriesArtwork(baseAddress: source.baseAddress, sourceID: source.id, token: try? KeychainPasswordStore.embyToken(for: id), itemID: remote.id, backdrop: true, fallback: nil, preferredURL: preferredURL, maximumWidth: width, targetPixelSize: target, onImage: onImage)
         } else if let id = entry.catalog.sourceID,
                   let source = library.jellyfinSources.first(where: { $0.id == id }), let remote = entry.remote {
-            SeriesArtwork(baseAddress: source.baseAddress, token: try? KeychainPasswordStore.jellyfinToken(for: id), itemID: remote.id, backdrop: true, fallback: nil, preferredURL: preferredURL, maximumWidth: 1800, onImage: onImage)
+            SeriesArtwork(baseAddress: source.baseAddress, sourceID: source.id, token: try? KeychainPasswordStore.jellyfinToken(for: id), itemID: remote.id, backdrop: true, fallback: nil, preferredURL: preferredURL, maximumWidth: width, targetPixelSize: target, onImage: onImage)
         } else {
-            LucentRemoteArtwork(request: preferredURL.map { URLRequest(url: $0) } ?? entry.artwork(in: library, landscape: true), cacheKey: "hero|\(entry.id)|\(preferredURL?.absoluteString ?? "")", maximumPixels: 1800, onImage: onImage)
+            LucentRemoteArtwork(request: preferredURL.map { URLRequest(url: $0) } ?? entry.artwork(in: library, landscape: true, width: width), cacheKey: "hero|\(width)|\(entry.id)|\(preferredURL?.absoluteString ?? "")", maximumPixels: width, onImage: onImage)
         }
     }
 }

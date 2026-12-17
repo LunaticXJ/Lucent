@@ -427,16 +427,24 @@ enum EmbyClient {
         return request
     }
 
-    static func posterRequest(source: EmbySource, token: String, itemID: String) -> URLRequest? {
-        imageRequest(source: source, token: token, itemID: itemID, type: "Primary", maxWidth: 500)
+    static func posterRequest(source: EmbySource, token: String, itemID: String, maxWidth: Int = 500) -> URLRequest? {
+        imageRequest(source: source, token: token, itemID: itemID, type: "Primary", maxWidth: maxWidth)
     }
 
-    static func landscapeMovieRequest(source: EmbySource, token: String, item: JellyfinItem) -> URLRequest? {
+    // Preserve the existing main-line cache key even behind a different proxy prefix.
+    static func artworkCachePath(_ request: URLRequest, source: EmbySource) -> String {
+        guard let path = request.url?.path else { return "" }
+        guard source.selectedLineID != nil, let primary = URL(string: source.primaryAddress),
+              let items = path.range(of: "/Items/", options: .backwards) else { return path }
+        return primary.path + path[items.lowerBound...]
+    }
+
+    static func landscapeMovieRequest(source: EmbySource, token: String, item: JellyfinItem, maxWidth: Int = 960) -> URLRequest? {
         if item.imageTags?.thumb?.isEmpty == false {
-            return imageRequest(source: source, token: token, itemID: item.id, type: "Thumb", maxWidth: 960)
+            return imageRequest(source: source, token: token, itemID: item.id, type: "Thumb", maxWidth: maxWidth)
         }
         if item.backdropImageTags?.isEmpty == false {
-            return imageRequest(source: source, token: token, itemID: item.id, type: "Backdrop", index: "0", maxWidth: 960)
+            return imageRequest(source: source, token: token, itemID: item.id, type: "Backdrop", index: "0", maxWidth: maxWidth)
         }
         return nil
     }

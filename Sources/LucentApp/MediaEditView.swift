@@ -62,6 +62,7 @@ struct MediaEditView: View {
                 TextField("片尾开始时间", text: $creditsStart, prompt: lucentFieldPrompt("片尾开始时间", required: false))
             }
             .navigationTitle("编辑资料")
+            .lucentNavigationTitleStyle()
             .toolbar {
                 #if !os(tvOS)
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }

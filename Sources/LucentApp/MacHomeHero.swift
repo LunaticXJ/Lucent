@@ -154,7 +154,7 @@ private struct MacHomeHeroCard: View {
             VStack(spacing: 9) {
                 Button(action: open) {
                     DetailTitleArtwork(url: artwork?.logoURL, title: artwork?.localizedTitle ?? entry.title,
-                                       fallbackRequest: serverLogoRequest, maximumWidth: 300, maximumHeight: 84, foreground: .primary)
+                                       fallbackRequest: serverLogoRequest, sourceID: entry.catalog.sourceID, maximumWidth: 300, maximumHeight: 84, foreground: .primary)
                 }
                 .buttonStyle(.plain)
                 .help("查看详情")
@@ -183,7 +183,7 @@ private struct MacHomeHeroCard: View {
             .padding(.bottom, 38)
         }
         .sheet(isPresented: $synopsis) { LucentSynopsisSheet(title: "简介", text: summary) { synopsis = false } }
-        .task(id: cacheKey) {
+        .task(id: cacheKey + "|" + (library.activeServerAddress(entry.catalog.sourceID) ?? "")) {
             artwork = model.cachedHeroArtwork(cacheKey)
             resolved = artwork != nil
             if let id = entry.catalog.sourceID, let remote = entry.remote {

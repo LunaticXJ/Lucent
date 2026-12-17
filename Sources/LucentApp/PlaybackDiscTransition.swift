@@ -203,13 +203,13 @@ struct PlaybackDiscTransition: View {
             if let source = library.embySources.first(where: { $0.id == sourceID }),
                let token = try? KeychainPasswordStore.embyToken(for: sourceID) {
                 // Reuse the home poster's disk and decoded cache before fetching.
-                for width in [525, 1800] {
+                for width in [LucentUI.catalogPosterRequestWidth * 3 / 2, 525, 1800] {
                     if let cached = ArtworkImageDecoder.cachedImage(key: "\(sourceID)|\(itemID)|false", maximumPixelSize: width) {
                         artwork = cached; return
                     }
                 }
-                request = EmbyClient.posterRequest(source: source, token: token, itemID: itemID)
-                cacheKey = "emby|\(sourceID)|\(itemID)|false|350"
+                request = EmbyClient.posterRequest(source: source, token: token, itemID: itemID, maxWidth: LucentUI.catalogPosterRequestWidth)
+                cacheKey = "emby|\(sourceID)|\(itemID)|false|\(LucentUI.catalogPosterRequestWidth)"
             }
         case .jellyfinItem(let sourceID, let itemID):
             if let source = library.jellyfinSources.first(where: { $0.id == sourceID }),

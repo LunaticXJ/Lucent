@@ -144,6 +144,9 @@ struct NativeSourcesView: View {
     @Binding var chooseServer: Bool
     @State private var pendingServerKind: NativeServerKind?
     @AppStorage("lucent.library.displayName") private var libraryDisplayName = ""
+    private var displayLibraryName: String {
+        libraryDisplayName.isEmpty ? "我的媒体库".lucentLocalized : libraryDisplayName
+    }
     #if os(macOS)
     @State private var libraryStorageManager = false
     @State private var importStorageChooser = false
@@ -186,6 +189,8 @@ struct NativeSourcesView: View {
             }
         }
         .background(LucentUI.page)
+        .navigationTitle(desktopTab == .library && library.activeProfile?.isChild != true
+                         ? displayLibraryName : "片源".lucentLocalized)
         .toolbar {
             if library.activeProfile?.isChild != true {
                 ToolbarItem(placement: .principal) {
@@ -608,7 +613,7 @@ struct NativeSourcesView: View {
                     .padding(.top, 2)
                 }
                 Spacer(minLength: 24)
-                televisionPosterFan
+                LibraryCardArtwork()
             }
             .padding(SourceCardLayout.inset)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -639,69 +644,10 @@ struct NativeSourcesView: View {
         }
     }
 
-    /// 参考样式里的三张倾斜海报占位卡：纯装饰，不参与焦点与无障碍。
-    private var televisionPosterFan: some View {
-        ZStack {
-            televisionPosterPlaceholder(
-                tint: Color(red: 0.13, green: 0.19, blue: 0.30),
-                rotation: -10, offsetX: -80
-            )
-            televisionPosterPlaceholder(
-                tint: Color(red: 0.36, green: 0.51, blue: 0.68),
-                rotation: -2, offsetX: 0
-            )
-            televisionPosterPlaceholder(
-                tint: Color(red: 0.72, green: 0.42, blue: 0.22),
-                rotation: 9, offsetX: 80
-            )
-        }
-        .frame(width: 284, height: 196)
-        .accessibilityHidden(true)
-        .allowsHitTesting(false)
-    }
-
-    private func televisionPosterPlaceholder(tint: Color, rotation: Double, offsetX: CGFloat) -> some View {
-        VStack(spacing: 0) {
-            Circle()
-                .fill(.white.opacity(0.30))
-                .frame(width: 52, height: 52)
-                .padding(.top, 20)
-            Spacer(minLength: 0)
-            televisionPosterMountains
-                .fill(Color.black.opacity(0.32))
-                .frame(width: 130, height: 66)
-            VStack(spacing: 7) {
-                RoundedRectangle(cornerRadius: 3).fill(.white.opacity(0.60)).frame(width: 80, height: 6)
-                RoundedRectangle(cornerRadius: 3).fill(.white.opacity(0.32)).frame(width: 56, height: 6)
-            }
-            .padding(.bottom, 17)
-        }
-        .frame(width: 130, height: 182)
-        .background(
-            LinearGradient(colors: [tint, tint.opacity(0.82)],
-                           startPoint: .top, endPoint: .bottom)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-        .rotationEffect(.degrees(rotation))
-        .offset(x: offsetX)
-    }
-
-    private var televisionPosterMountains: Path {
-        var path = Path()
-        path.move(to: CGPoint(x: 0, y: 66))
-        path.addLine(to: CGPoint(x: 40, y: 14))
-        path.addLine(to: CGPoint(x: 76, y: 66))
-        path.move(to: CGPoint(x: 54, y: 66))
-        path.addLine(to: CGPoint(x: 94, y: 0))
-        path.addLine(to: CGPoint(x: 130, y: 66))
-        path.closeSubpath()
-        return path
-    }
-
     private var televisionLibraryConfiguration: some View {
         ScrollView {
             VStack(spacing: 0) {
-                TVSecondaryPageHeader(title: "聚合媒体库", horizontalInset: 0) { EmptyView() }
+                TVSecondaryPageHeader(title: "\(displayLibraryName)", horizontalInset: 0) { EmptyView() }
                 VStack(spacing: 24) {
                     televisionSourceActions {
                         Button("添加存储", systemImage: "externaldrive.badge.plus") {
@@ -728,9 +674,7 @@ struct NativeSourcesView: View {
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
-        .frame(maxWidth: LucentUI.sourceContentWidth)
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, NativeLayout.pageInset)
+        .tvPageMargins()
         .sheet(isPresented: $addingStorage, onDismiss: {
             let action = televisionPendingStorageAction
             televisionPendingStorageAction = nil
@@ -953,7 +897,6 @@ struct NativeServerEditor: View {
         }
         // Give the native focus effect space outside the scroll view's content bounds.
         .scrollClipDisabled()
-        .padding(.horizontal, 24)
         .lucentTextInput()
         .autocorrectionDisabled()
         .onChange(of: draft.host) { _, _ in draft.absorbPastedAddress() }
@@ -1023,15 +966,15 @@ struct NativeServerEditor: View {
     #endif
     private func load() {
         if let source = library.embySources.first(where: { $0.id == existingID }) {
-            draft = .init(address: source.baseAddress, name: source.name)
+            draft = .init(address: source.primaryAddress, name: source.name)
             if draft.path == "/emby/" { draft.path = "" }
             username = source.username ?? ""
             usesToken = username.isEmpty; userID = source.userID
         } else if let source = library.jellyfinSources.first(where: { $0.id == existingID }) {
-            draft = .init(address: source.baseAddress, name: source.name); username = source.username ?? ""
+            draft = .init(address: source.primaryAddress, name: source.name); username = source.username ?? ""
             usesToken = username.isEmpty
         } else if let source = library.plexSources.first(where: { $0.id == existingID }) {
-            draft = .init(address: source.baseAddress, name: source.name); usesToken = true
+            draft = .init(address: source.primaryAddress, name: source.name); usesToken = true
         } else {
             draft.usesHTTPS = kind == .ugreen
             draft.port = defaultPort

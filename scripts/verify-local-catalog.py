@@ -6,13 +6,17 @@ from pathlib import Path
 import subprocess, tempfile
 root = Path(__file__).resolve().parents[1]
 def read(name): return (root/'Sources/LucentApp'/name).read_text()
+store = read('LibraryStore.swift')
+start = store.index('    nonisolated static func embyAPIAddress(')
+end = store.index('\n    }', store.index('    nonisolated static func isLocalHost(', start)) + 6
+address_helpers = 'enum LibraryStore {\n' + store[start:end] + '\n}'
 jelly_source = read('JellyfinClient.swift')
 jelly = jelly_source.split('enum JellyfinClient {')[0] + jelly_source[jelly_source.index('extension JellyfinItem {'):]
 diag = read('PlaybackDiagnostics.swift')
 features = diag[diag.index('struct PlaybackMediaFeatures:'):diag.index('enum MediaInfoLabels {')]
 collection = read('LocalCatalogCollectionView.swift')
 collection = collection[collection.index('enum LocalCatalogCollection:'):collection.index('struct LocalCatalogArtwork:')]
-source = '\n'.join([read('PlaybackProgressPolicy.swift').split('import SwiftUI')[0], read('LocalizationPreferences.swift'), read('MediaCard.swift'), read('LocalCatalogIndex.swift'), collection, read('AggregateLibraryModels.swift'), read('MediaItem.swift'), jelly, features,
+source = '\n'.join([read('PlaybackProgressPolicy.swift').split('import SwiftUI')[0], read('LocalizationPreferences.swift'), read('MediaCard.swift'), read('LocalCatalogIndex.swift'), collection, address_helpers, read('AggregateLibraryModels.swift'), read('MediaItem.swift'), jelly, features,
     'enum MediaInfoLabels { static func known(_ value: String?) -> String? { value } }',
     read('LocalLibraryCatalog.swift'), read('MediaNameParser.swift'), read('TMDBService.swift').split('// Keep the canonical URL')[0].replace('TMDBRoutes.shared','FixtureSession.shared')])
 source += r'''

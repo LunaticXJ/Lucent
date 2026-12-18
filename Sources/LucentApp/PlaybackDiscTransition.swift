@@ -233,7 +233,7 @@ struct PlaybackDiscTransition: View {
         let imageRequest = request
         let key = cacheKey ?? "disc|\(current.id)|\(url.path)"
         guard let data = try? await LocalMediaCache.shared.imageData(key: key, fetch: {
-            let (data, response) = try await URLSession.shared.data(for: imageRequest)
+            let (data, response) = try await TMDBRoutes.shared.data(for: imageRequest)
             guard (response as? HTTPURLResponse)?.statusCode == 200, data.count < 5_000_000 else { throw URLError(.badServerResponse) }
             return data
         }), !Task.isCancelled else { return }

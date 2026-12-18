@@ -2428,11 +2428,7 @@ struct LibraryView: View {
                                 if let url = library.posterURL(for: item) {
                                     LocalPosterView(url: url)
                                 } else if let url = item.metadata?.posterURL {
-                                    AsyncImage(url: url) { image in
-                                        image.resizable().scaledToFill()
-                                    } placeholder: {
-                                        Image(systemName: "film")
-                                    }
+                                    LucentRemoteArtwork(request: URLRequest(url: url), cacheKey: "tmdb|\(url.absoluteString)", fitsImage: false)
                                 } else {
                                     Image(systemName: "film")
                                 }

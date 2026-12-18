@@ -79,6 +79,9 @@ enum TMDBService {
     static func detailArtwork(remote: JellyfinItem?, metadata: MediaMetadata?,
                               title: String, television: Bool, language: String,
                               token: String, displayWidthPixels: Int) async throws -> DetailArtwork {
+        if let remote, remote.imageTags?.primary != nil || remote.backdropImageTags?.isEmpty == false {
+            return DetailArtwork(posterURL: nil, logoURL: nil)
+        }
         let id: Int
         if let matched = artworkID(remote: remote, metadata: metadata) {
             id = matched
@@ -117,7 +120,7 @@ enum TMDBService {
         let cacheKey = "tmdb-artwork-v1|\(mediaType)|\(id)|\(locale)|\(region)"
         let artworkRequest = request
         let data = try await LocalMediaCache.shared.imageData(key: cacheKey) {
-            let (data, response) = try await URLSession.shared.data(for: artworkRequest)
+            let (data, response) = try await TMDBRoutes.shared.data(for: artworkRequest)
             guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
                 throw TMDBError.requestFailed
             }
@@ -167,13 +170,13 @@ enum TMDBService {
         }
         let backdrops = (images.backdrops ?? []).filter { $0.width > $0.height }
         let backdrop = best(backdrops.filter { $0.iso_639_1 == nil }) ?? best(backdrops)
-        let posterSize = displayWidthPixels <= 780 ? "w780" : "original"
+        let posterSize = "w780"
         let logoSize = displayWidthPixels <= 780 ? "w500" : displayWidthPixels <= 1920 ? "w780" : "original"
         let localizedTitle = (television ? details.name : details.title)?.trimmingCharacters(in: .whitespacesAndNewlines)
         return DetailArtwork(posterURL: url(poster, size: posterSize),
                              logoURL: url(logo, size: logoSize),
                              localizedTitle: localizedTitle?.isEmpty == false ? localizedTitle : nil,
-                             backdropURL: url(backdrop, size: displayWidthPixels <= 780 ? "w780" : "original"))
+                             backdropURL: url(backdrop, size: "w1280"))
     }
     private struct CatalogResponse: Decodable {
         struct Genre: Decodable { let id: Int?; let name: String }
@@ -231,7 +234,7 @@ enum TMDBService {
         var request = URLRequest(url: components.url!)
         request.timeoutInterval = 20
         if let authorization { request.setValue(authorization, forHTTPHeaderField: "Authorization") }
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await TMDBRoutes.shared.data(for: request)
         guard let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode) else { throw TMDBError.requestFailed }
         return data
     }
@@ -244,7 +247,7 @@ enum TMDBService {
         var request = URLRequest(url: components.url!); request.timeoutInterval = 20
         if let authorization { request.setValue(authorization, forHTTPHeaderField: "Authorization") }
         try Task.checkCancellation()
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await TMDBRoutes.shared.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw TMDBError.requestFailed }
         if http.statusCode == 404 { return nil }
         guard (200..<300).contains(http.statusCode) else { throw TMDBError.http(http.statusCode) }
@@ -309,7 +312,7 @@ enum TMDBService {
         var request = URLRequest(url: components.url!)
         if let authorization { request.setValue(authorization, forHTTPHeaderField: "Authorization") }
         request.timeoutInterval = 15
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await TMDBRoutes.shared.data(for: request)
         guard let response = response as? HTTPURLResponse,
               (200..<300).contains(response.statusCode) else {
             throw TMDBError.requestFailed
@@ -325,7 +328,7 @@ enum TMDBService {
         var request = URLRequest(url: components.url!)
         if let authorization { request.setValue(authorization, forHTTPHeaderField: "Authorization") }
         request.timeoutInterval = 15
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await TMDBRoutes.shared.data(for: request)
         guard let response = response as? HTTPURLResponse,
               (200..<300).contains(response.statusCode) else { throw TMDBError.requestFailed }
         return try JSONDecoder().decode(Extras.self, from: data)
@@ -342,5 +345,109 @@ private enum TMDBError: LocalizedError {
         case .http(let code): "TMDB 请求失败（HTTP \(code)）。"
         case .requestFailed: "无法获取 TMDB 资料，请检查令牌和网络连接。"
         }
+    }
+}
+
+// Keep the canonical URL as the artwork cache key across route changes.
+private final class TMDBRedirectGuard: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
+actor TMDBRoutes {
+    static let shared = TMDBRoutes()
+    private let relay = "https://tmdb.398000.xyz"
+    private let session = URLSession(configuration: .ephemeral, delegate: TMDBRedirectGuard(), delegateQueue: nil)
+    private var blocked: [String: Date] = [:]
+    private var fastest: String?
+    private var refresh = Date.distantPast
+    private var probe: Task<String?, Never>?
+
+    static func valid(_ value: String) -> Bool {
+        if value.isEmpty { return true }
+        guard let c = URLComponents(string: value), c.scheme == "https",
+              !(c.host ?? "").isEmpty, c.user == nil, c.password == nil,
+              c.query == nil, c.fragment == nil, c.url != nil else { return false }
+        return true
+    }
+
+    private func best(_ hosts: [String]) async -> String? {
+        if refresh > Date() { return fastest }
+        if let probe { return await probe.value }
+        let task = Task { [session] in
+            await withTaskGroup(of: String?.self) { group -> String? in
+                for host in hosts {
+                    group.addTask {
+                        guard let url = URL(string: host + "/3/configuration"),
+                              let (_, response) = try? await session.data(for: URLRequest(url: url, timeoutInterval: 2)),
+                              let http = response as? HTTPURLResponse, [200,401].contains(http.statusCode),
+                              http.mimeType == "application/json" else { return nil }
+                        return host
+                    }
+                }
+                for await result in group {
+                    if let result { group.cancelAll(); return result }
+                }
+                return nil
+            }
+        }
+        probe = task
+        fastest = await task.value
+        refresh = Date().addingTimeInterval(600)
+        probe = nil
+        return fastest
+    }
+
+    func data(for original: URLRequest) async throws -> (Data, URLResponse) {
+        guard let url = original.url, let host = url.host,
+              ["api.themoviedb.org","image.tmdb.org"].contains(host),
+              url.scheme == "https", original.httpMethod == "GET",
+              original.value(forHTTPHeaderField: "X-Emby-Token") == nil,
+              let parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return try await URLSession.shared.data(for: original)
+        }
+        let image = host == "image.tmdb.org"
+        let prefs = UserDefaults.standard
+        let custom = prefs.string(forKey: image ? "tmdbImageBase" : "tmdbAPIBase") ?? ""
+        var routes = image ? ["https://image.tmdb.org"] : ["https://api.tmdb.org","https://api.themoviedb.org"]
+        if !image, custom.isEmpty, let winner = await best(routes), winner == routes.last { routes.reverse() }
+        if !custom.isEmpty, Self.valid(custom) {
+            let base = custom.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            routes.removeAll { $0 == base }
+            routes.insert(base, at: 0)
+        }
+        if prefs.object(forKey: "tmdbRelayEnabled") as? Bool != false, !routes.contains(relay) { routes.append(relay) }
+        let key = image ? "image|" : "api|"
+        let ready = routes.filter { (blocked[key + $0] ?? .distantPast) <= Date() }
+        var failure: Error = URLError(.cannotConnectToHost)
+        for base in ready + routes.filter({ !ready.contains($0) }) {
+            try Task.checkCancellation()
+            guard let target = URL(string: base + parts.percentEncodedPath + (parts.percentEncodedQuery.map { "?" + $0 } ?? "")) else { continue }
+            var request = original
+            request.url = target
+            request.timeoutInterval = base == relay ? 10 : 4
+            if base == relay { request.setValue("Lucent", forHTTPHeaderField: "X-Lucent-Client") }
+            do {
+                let (bytes, response) = try await session.data(for: request)
+                guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+                let status = http.statusCode
+                if status == 429 || (400..<500).contains(status) && (status == 404 || http.mimeType == "application/json") {
+                    return (bytes, response)
+                }
+                guard status == 200, !bytes.isEmpty,
+                      image ? http.mimeType?.hasPrefix("image/") == true : http.mimeType == "application/json"
+                else { throw URLError(.badServerResponse) }
+                blocked[key + base] = nil
+                return (bytes, response)
+            } catch {
+                try Task.checkCancellation()
+                failure = error
+                blocked[key + base] = Date().addingTimeInterval(120)
+            }
+        }
+        throw failure
     }
 }

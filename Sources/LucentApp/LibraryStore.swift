@@ -2413,7 +2413,7 @@ final class LibraryStore: ObservableObject {
                 do {
                     _ = try await LocalMediaCache.shared.imageData(key: "tmdb|\(url.absoluteString)") {
                         var request = URLRequest(url: url); request.timeoutInterval = 12
-                        let (data, response) = try await URLSession.shared.data(for: request)
+                        let (data, response) = try await TMDBRoutes.shared.data(for: request)
                         guard (response as? HTTPURLResponse)?.statusCode == 200, data.count <= 15_000_000 else { throw URLError(.badServerResponse) }
                         return data
                     }
@@ -2605,7 +2605,7 @@ final class LibraryStore: ObservableObject {
         guard let item = items.first(where: { $0.id == id }),
               posterURL(for: item) == nil else { return }
         let request: URLRequest?
-        if let url = item.metadata?.posterURL {
+        if item.serverPosterKey == nil, let url = item.metadata?.posterURL {
             request = URLRequest(url: url)
         } else {
             guard let key = item.serverPosterKey else { return }
@@ -2627,7 +2627,18 @@ final class LibraryStore: ObservableObject {
         }
         guard let request else { return }
         do {
-            let (temporary, response) = try await URLSession.shared.download(for: request)
+            let temporary: URL
+            let response: URLResponse
+            let onlinePoster = request.url?.host == "image.tmdb.org"
+            if onlinePoster {
+                let result = try await TMDBRoutes.shared.data(for: request)
+                temporary = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                response = result.1
+                try result.0.write(to: temporary)
+            } else {
+                (temporary, response) = try await URLSession.shared.download(for: request)
+            }
+            defer { if onlinePoster { try? FileManager.default.removeItem(at: temporary) } }
             guard let response = response as? HTTPURLResponse,
                   (200..<300).contains(response.statusCode),
                   response.mimeType?.hasPrefix("image/") == true,

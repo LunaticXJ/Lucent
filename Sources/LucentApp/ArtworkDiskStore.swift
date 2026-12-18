@@ -8,7 +8,7 @@ actor ArtworkDiskStore {
     private let lifetime: TimeInterval
     private let limit: Int
     private let trimInterval: TimeInterval
-    init(root: URL? = nil, lifetime: TimeInterval = 7 * 86400, limit: Int = 300 * 1024 * 1024, trimInterval: TimeInterval = 60) {
+    init(root: URL? = nil, lifetime: TimeInterval = 7 * 86400, limit: Int = 1024 * 1024 * 1024, trimInterval: TimeInterval = 60) {
         self.root = root ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("LucentMediaCache/Artwork", isDirectory: true)
         self.lifetime = lifetime; self.limit = limit; self.trimInterval = trimInterval

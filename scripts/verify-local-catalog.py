@@ -14,7 +14,7 @@ collection = read('LocalCatalogCollectionView.swift')
 collection = collection[collection.index('enum LocalCatalogCollection:'):collection.index('struct LocalCatalogArtwork:')]
 source = '\n'.join([read('PlaybackProgressPolicy.swift').split('import SwiftUI')[0], read('LocalizationPreferences.swift'), read('MediaCard.swift'), read('LocalCatalogIndex.swift'), collection, read('AggregateLibraryModels.swift'), read('MediaItem.swift'), jelly, features,
     'enum MediaInfoLabels { static func known(_ value: String?) -> String? { value } }',
-    read('LocalLibraryCatalog.swift'), read('MediaNameParser.swift'), read('TMDBService.swift').replace('URLSession.shared','FixtureSession.shared')])
+    read('LocalLibraryCatalog.swift'), read('MediaNameParser.swift'), read('TMDBService.swift').split('// Keep the canonical URL')[0].replace('TMDBRoutes.shared','FixtureSession.shared')])
 source += r'''
 struct LocalMediaCache: Sendable {
  static let shared = LocalMediaCache()

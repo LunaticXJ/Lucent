@@ -87,7 +87,7 @@ struct SeriesArtwork: View {
                 data = await Task.detached(priority: .utility) { try? Data(contentsOf: fallback) }.value
             } else {
                 data = try? await LocalMediaCache.shared.imageData(key: "tmdb|\(fallback.absoluteString)", fetch: {
-                    let (data, response) = try await URLSession.shared.data(from: fallback)
+                    let (data, response) = try await TMDBRoutes.shared.data(for: URLRequest(url: fallback))
                     guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
                     return data
                 })
@@ -107,7 +107,7 @@ struct SeriesArtwork: View {
             preferredImage = nil
             guard let data = try? await LocalMediaCache.shared.imageData(
                     key: "tmdb|\(preferredURL.absoluteString)", fetch: {
-                        let (data, response) = try await URLSession.shared.data(from: preferredURL)
+                        let (data, response) = try await TMDBRoutes.shared.data(for: URLRequest(url: preferredURL))
                         guard (response as? HTTPURLResponse)?.statusCode == 200 else {
                             throw URLError(.badServerResponse)
                         }
@@ -225,7 +225,7 @@ struct DetailTitleArtwork: View {
     }
     private func load(_ request: URLRequest, key: String) async -> LucentPlatformImage? {
         guard let data = try? await LocalMediaCache.shared.imageData(key: key, fetch: {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await TMDBRoutes.shared.data(for: request)
             guard (response as? HTTPURLResponse)?.statusCode == 200, data.count < 5_000_000 else { throw URLError(.badServerResponse) }
             return data
         }), !Task.isCancelled else { return nil }
@@ -341,6 +341,17 @@ struct SeriesDetailView: View {
     @State private var selectedEpisodeIDs: Set<String> = []
     @State private var loading = false
     @State private var loadError: String?
+    @State private var supplement: MediaMetadata?
+    private var displayOverview: String? {
+        if let text = page?.series.overview, !text.isEmpty { return text }
+        return supplement?.summary
+    }
+    private var displayPeople: [JellyfinItem.Person]? {
+        if let people = page?.series.people, !people.isEmpty { return people }
+        return supplement?.cast?.map {
+            .init(id: "tmdb-" + String($0.id), name: $0.name, role: $0.character, primaryImageTag: $0.profilePath)
+        }
+    }
     @State private var artwork: TMDBService.DetailArtwork?
     @State private var artworkResolved = false
     @State private var artworkRetriedID: Int?
@@ -508,7 +519,7 @@ struct SeriesDetailView: View {
                     #endif
                     VStack(alignment: .leading, spacing: sectionSpacing) {
                         #if os(iOS)
-                        if let summary = page?.series.overview ?? (isSeriesEntry ? item.metadata?.summary ?? item.serverSummary : nil),
+                        if let summary = displayOverview ?? (isSeriesEntry ? item.metadata?.summary ?? item.serverSummary : nil),
                            !summary.isEmpty { synopsisPreview(summary, title: "剧集简介", lines: 3) }
                         else if loading {
                             VStack(alignment: .leading, spacing: 8) {
@@ -607,6 +618,14 @@ struct SeriesDetailView: View {
             }
         }
         #endif
+        .task(id: "\(page?.series.id ?? "")|\(contentLocalizationID)") {
+            supplement = nil
+            guard remoteID != nil, let remote = page?.series,
+                  remote.overview?.isEmpty != false || remote.people?.isEmpty != false,
+                  let id = TMDBService.artworkID(remote: remote, metadata: nil) else { return }
+            let extra = try? await TMDBService.catalog(id: id, television: true, token: KeychainPasswordStore.metadataToken)
+            if !Task.isCancelled { supplement = extra }
+        }
         .task(id: item.id) {
             guard loadedDetailItemID != item.id || page == nil else { return }
             selectedEpisodeID = nil
@@ -734,14 +753,14 @@ struct SeriesDetailView: View {
         #elseif os(macOS)
         let preferredPoster: URL? = remoteID == nil && item.metadata?.backdropPath == nil ? artwork?.posterURL : nil
         #else
-        let preferredPoster = artwork?.posterURL
+        let preferredPoster = (remoteID != nil) ? nil : artwork?.posterURL
         #endif
-        let catalogBackdrop = needsParentSeriesArtwork ? nil : item.metadata?.backdropPath.flatMap { URL(string: "https://image.tmdb.org/t/p/original\($0)") }
+        let catalogBackdrop = needsParentSeriesArtwork ? nil : item.metadata?.backdropPath.flatMap { URL(string: "https://image.tmdb.org/t/p/w1280\($0)") }
         #if os(tvOS)
         let fallbackArtwork = catalogBackdrop ?? artwork?.backdropURL ?? artwork?.posterURL
         let fitPortraitArtwork = true
         #else
-        let fallbackArtwork = catalogBackdrop
+        let fallbackArtwork = catalogBackdrop ?? artwork?.backdropURL ?? artwork?.posterURL
         let fitPortraitArtwork = false
         #endif
         return ZStack {
@@ -790,7 +809,7 @@ struct SeriesDetailView: View {
             heroArtwork(width: width, height: height, pull: pull)
             #endif
             #if os(tvOS)
-            let summary = page?.series.overview ?? item.metadata?.summary ?? item.serverSummary ?? ""
+            let summary = displayOverview ?? item.metadata?.summary ?? item.serverSummary ?? ""
             let heroLoading = loading
             let titleArtwork = artwork ?? featuredArtwork?.artwork
             TVDetailHero(summary: summary, information: details, metadata: televisionMetadata, rating: page?.series.communityRating ?? item.metadata?.rating,
@@ -824,10 +843,10 @@ struct SeriesDetailView: View {
                 }
             }
             #elseif os(macOS)
-            MacMediaDetailHero(summary: page?.series.overview ?? item.metadata?.summary ?? item.serverSummary ?? "",
+            MacMediaDetailHero(summary: displayOverview ?? item.metadata?.summary ?? item.serverSummary ?? "",
                                information: details, genres: page?.series.genres ?? item.metadata?.genres ?? [],
                                rating: page?.series.communityRating ?? item.metadata?.rating, ink: detailInk,
-                               showSynopsis: { synopsisSheet = .init(title: "剧集简介", text: page?.series.overview ?? item.metadata?.summary ?? item.serverSummary ?? "") }) {
+                               showSynopsis: { synopsisSheet = .init(title: "剧集简介", text: displayOverview ?? item.metadata?.summary ?? item.serverSummary ?? "") }) {
                 DetailTitleArtwork(url: artwork?.logoURL, title: artwork?.localizedTitle ?? seriesName,
                                    fallbackRequest: titleLogoRequest, sourceID: server?.sourceID, maximumWidth: LucentUI.detailTitleWidth,
                                    maximumHeight: LucentUI.detailTitleHeight, foreground: detailInk)
@@ -1286,7 +1305,7 @@ struct SeriesDetailView: View {
     }
 
     @ViewBuilder private var castSection: some View {
-        if let people = page?.series.people?.filter({ $0.role != nil || !$0.name.isEmpty }), !people.isEmpty {
+        if let people = displayPeople?.filter({ $0.role != nil || !$0.name.isEmpty }), !people.isEmpty {
             VStack(alignment: .leading, spacing: LucentUI.detailTitleSpacing(14)) {
                 Text("演职人员").lucentDetailSectionHeading(detailInk)
                 LucentDetailCastLayout {
@@ -1296,7 +1315,7 @@ struct SeriesDetailView: View {
                                 if person.primaryImageTag != nil {
                                     SeriesArtwork(baseAddress: server?.base, sourceID: server?.sourceID, token: server?.token,
                                                   itemID: person.id, backdrop: false, fallback: nil,
-                                                  preferredURL: server == nil ? person.primaryImageTag.flatMap { URL(string: "https://image.tmdb.org/t/p/w185\($0)") } : nil)
+                                                  preferredURL: (server == nil || person.id?.hasPrefix("tmdb-") == true) ? person.primaryImageTag.flatMap { URL(string: "https://image.tmdb.org/t/p/w185\($0)") } : nil)
                                 } else {
                                     RoundedRectangle(cornerRadius: 13)
                                         .fill(.white.opacity(0.12))
@@ -1794,6 +1813,11 @@ struct SeriesDetailView: View {
     }
 
     private func loadArtwork(remote: JellyfinItem?) async {
+        if remoteID != nil {
+            artworkResolved = true
+            guard let remote, remote.imageTags?.primary == nil,
+                  remote.backdropImageTags?.isEmpty != false else { return }
+        }
         guard !needsParentSeriesArtwork || remote != nil else { return }
         let token = KeychainPasswordStore.metadataToken
         let remoteArtworkID = TMDBService.artworkID(remote: remote, metadata: nil)

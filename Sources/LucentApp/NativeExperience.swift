@@ -1478,7 +1478,7 @@ extension NativeHomeModel {
                     data = try Data(contentsOf: url)
                 } else {
                     data = try await LocalMediaCache.shared.imageData(key: artwork.cacheKey) {
-                        let (data, response) = try await URLSession.shared.data(for: imageRequest)
+                        let (data, response) = try await TMDBRoutes.shared.data(for: imageRequest)
                         guard let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode) else {
                             throw URLError(.badServerResponse)
                         }
@@ -2264,7 +2264,7 @@ struct NativeHomeView: View {
                                       foregroundFadeHeight: height,
                                       artworkPosition: televisionHomeScrollPosition) {
                     let backdrop = entry.local?.metadata?.backdropPath.flatMap {
-                        URL(string: "https://image.tmdb.org/t/p/original\($0)")
+                        URL(string: "https://image.tmdb.org/t/p/w1280\($0)")
                     }
                     NativeHeroBackground(entry: entry, preferredURL: backdrop) { image in
                         guard heroes.indices.contains(currentHeroIndex), heroes[currentHeroIndex].id == entry.id else { return }

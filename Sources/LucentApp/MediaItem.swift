@@ -446,7 +446,7 @@ struct MediaMetadata: Codable, Equatable, Sendable {
 
     var posterURL: URL? {
         guard let posterPath, posterPath.hasPrefix("/") else { return nil }
-        return URL(string: "https://image.tmdb.org/t/p/w500\(posterPath)")
+        return URL(string: "https://image.tmdb.org/t/p/w342\(posterPath)")
     }
     var originalPosterURL: URL? {
         guard let posterPath, posterPath.hasPrefix("/") else { return nil }

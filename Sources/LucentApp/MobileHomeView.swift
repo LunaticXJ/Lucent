@@ -217,7 +217,7 @@ struct EmbyArtwork: View {
             if let preferredURL = resolvedURL,
                let data = try? await LocalMediaCache.shared.imageData(
                    key: "tmdb|\(preferredURL.absoluteString)", fetch: {
-                       let (data, response) = try await URLSession.shared.data(from: preferredURL)
+                       let (data, response) = try await TMDBRoutes.shared.data(for: URLRequest(url: preferredURL))
                        guard (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) == true
                        else { throw URLError(.badServerResponse) }
                        return data

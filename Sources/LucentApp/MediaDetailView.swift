@@ -226,11 +226,7 @@ struct MediaDetailView: View {
                                 LocalPosterView(url: localURL)
                                     .frame(maxWidth: .infinity, minHeight: 180)
                             } else if let posterURL = item.metadata?.posterURL {
-                                AsyncImage(url: posterURL) { image in
-                                    image.resizable().scaledToFit()
-                                } placeholder: {
-                                    ProgressView()
-                                }
+                                LucentRemoteArtwork(request: URLRequest(url: posterURL), cacheKey: "tmdb|\(posterURL.absoluteString)", fitsImage: true)
                                 .frame(maxWidth: .infinity, minHeight: 180)
                             } else {
                                 Image(systemName: "film.stack")

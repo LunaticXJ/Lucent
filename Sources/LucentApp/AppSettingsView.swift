@@ -34,6 +34,11 @@ struct AppSettingsView: View {
     @AppStorage("lucent.player.seekInterval") private var seekInterval = 10.0
     @AppStorage("lucent.player.showRemainingTime") private var showRemainingTime = false
     @AppStorage("lucent.player.videoScaleMode") private var videoScaleMode = VideoScaleMode.fit.rawValue
+    @AppStorage("tmdbRelayEnabled") private var tmdbRelayEnabled = true
+    @AppStorage("tmdbAPIBase") private var apiBase = ""
+    @AppStorage("tmdbImageBase") private var imageBase = ""
+    @State private var apiDraft = UserDefaults.standard.string(forKey: "tmdbAPIBase") ?? ""
+    @State private var imageDraft = UserDefaults.standard.string(forKey: "tmdbImageBase") ?? ""
     @State private var metadataTokenInput = ""
     @State private var metadataTokenConfigured = false
     @State private var metadataTokenStatus: String?
@@ -316,6 +321,17 @@ struct AppSettingsView: View {
 
     private var metadataSection: some View {
         Section("在线元数据") {
+            Toggle("直连失败时使用 TMDB 备用服务", isOn: $tmdbRelayEnabled)
+            Text("备用服务 tmdb.398000.xyz 和自定义 API 服务可读取查询内容与 TMDB 凭据。请仅使用可信的 HTTPS 地址，留空恢复自动选择。地址无需包含 /3 或 /t/p。")
+                .font(.footnote).foregroundStyle(.secondary)
+            TextField("TMDB API 地址", text: $apiDraft).autocorrectionDisabled().lucentTextInput()
+            TextField("TMDB 图片地址", text: $imageDraft).autocorrectionDisabled().lucentTextInput()
+            Button("保存 TMDB 地址") {
+                apiBase = apiDraft
+                imageBase = imageDraft
+            }.disabled(!TMDBRoutes.valid(apiDraft) || !TMDBRoutes.valid(imageDraft) ||
+                       (apiBase == apiDraft && imageBase == imageDraft))
+
             LabeledContent("自定义 TMDB", value: metadataTokenConfigured ? "令牌已配置".lucentLocalized : "尚未配置".lucentLocalized)
             SecureField("API 密钥或读取令牌", text: $metadataTokenInput, prompt: lucentFieldPrompt("API 密钥或读取令牌", required: false))
                     .tvSettingHelp("TMDB 令牌", "填写 TMDB 凭据，用于匹配影片资料和图片。")

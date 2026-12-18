@@ -823,7 +823,7 @@ struct LucentRemoteArtwork: View {
                     data = await Task.detached(priority: .utility) { try? Data(contentsOf: url) }.value
                 } else {
                     data = try? await LocalMediaCache.shared.imageData(key: cacheKey) {
-                        let (data, response) = try await URLSession.shared.data(for: request)
+                        let (data, response) = try await TMDBRoutes.shared.data(for: request)
                         guard let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode) else { throw URLError(.badServerResponse) }
                         return data
                     }

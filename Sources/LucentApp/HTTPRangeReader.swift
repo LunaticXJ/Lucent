@@ -4,6 +4,8 @@ import Foundation
 // Bind the current URLSession task only for the lifetime of this range read.
 final class RangeCancellation: @unchecked Sendable {
     @TaskLocal static var current: RangeCancellation?
+    private(set) var usedHTTP = false
+    var onVideoBytes: (@Sendable (Int) -> Void)?
     private let lock = NSLock()
     private var cancelled = false
     private var task: URLSessionTask?
@@ -18,6 +20,7 @@ final class RangeCancellation: @unchecked Sendable {
     }
 
     func bind(_ value: URLSessionTask?) {
+        if value != nil { usedHTTP = true }
         let stop = lock.withLock { task = value; return cancelled }
         if stop { value?.cancel() }
     }
@@ -35,7 +38,7 @@ enum HTTPRangeReader {
 
     static func read(request original: URLRequest, offset: UInt64,
                      length: Int) throws -> SMBScanner.RangeResult {
-        guard length > 0, length <= 1_048_576,
+        guard length > 0, length <= 4 * 1_048_576,
               offset <= UInt64.max - UInt64(length), let url = original.url else {
             throw HTTPRangeError.invalidRange
         }
@@ -219,6 +222,7 @@ private final class SignedRedirectCache: @unchecked Sendable {
 
 private final class LimitedRangeDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     let semaphore = DispatchSemaphore(value: 0)
+    private let onVideoBytes = RangeCancellation.current?.onVideoBytes
     private let maximumBytes: Int
     private let originalURL: URL
     private let range: String
@@ -266,6 +270,7 @@ private final class LimitedRangeDelegate: NSObject, URLSessionDataDelegate, @unc
             return
         }
         bytes.append(data)
+        onVideoBytes?(data.count)
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {

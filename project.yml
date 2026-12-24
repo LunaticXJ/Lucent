@@ -9,6 +9,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: '6.0'
+    LUCENT_ENVIRONMENT: staging
+    LUCENT_STAGING_HOST: lucent.398000.xyz
     CURRENT_PROJECT_VERSION: '6078'
 packages:
   SwiftSMB:
@@ -58,6 +60,8 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
+        LucentEnvironment: "$(LUCENT_ENVIRONMENT)"
+        LucentStagingHost: "$(LUCENT_STAGING_HOST)"
         NSLocalNetworkUsageDescription: Lucent 需要访问你添加的局域网媒体片源和弹幕服务器。
         NSBonjourServices: [_smb._tcp]
         NSAppTransportSecurity:
@@ -104,6 +108,8 @@ targets:
         CFBundleURLTypes:
           - CFBundleURLSchemes: [lucent-tv]
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LucentEnvironment: "$(LUCENT_ENVIRONMENT)"
+        LucentStagingHost: "$(LUCENT_STAGING_HOST)"
         NSLocalNetworkUsageDescription: Lucent 需要访问你添加的局域网媒体片源和弹幕服务器。
         NSBonjourServices: [_smb._tcp]
         NSAppTransportSecurity:
@@ -169,6 +175,8 @@ targets:
         CFBundleDisplayName: Lucent
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSBonjourServices: [_smb._tcp]
+        LucentEnvironment: "$(LUCENT_ENVIRONMENT)"
+        LucentStagingHost: "$(LUCENT_STAGING_HOST)"
         NSLocalNetworkUsageDescription: Lucent 需要发现和访问你添加的局域网媒体片源和弹幕服务器。
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true

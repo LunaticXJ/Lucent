@@ -46,12 +46,59 @@ struct PlaybackProgressTracker {
     }
 }
 
+/// Escalate only after consecutive samples without playback or forward reads.
+/// A suspended task does not accumulate stalled samples while the app is away.
+struct ForegroundPlaybackRecovery {
+    enum Action { case wait, resumed, reactivateAudio, reposition, reopen }
+    let position: Double
+    private var bufferedEnd: Double
+    private var stalledSamples = 0
+    private var reactivated = false
+    private var repositioned = false
+
+    init(position: Double, bufferedEnd: Double) {
+        self.position = position
+        self.bufferedEnd = bufferedEnd
+    }
+
+    // Sample twice per second. Avoid counting a seek landing as playback.
+    mutating func sample(clock: Double, buffered: Double, seeking: Bool, failed: Bool) -> Action {
+        if failed { return .reopen }
+        if !seeking && clock > position + 0.1 { return .resumed }
+        if buffered.isFinite && buffered > bufferedEnd + 0.05 {
+            bufferedEnd = buffered
+            stalledSamples = 0
+            return .wait
+        }
+        stalledSamples += 1
+        if !reactivated && stalledSamples >= 6 {
+            reactivated = true
+            return .reactivateAudio
+        }
+        if !repositioned && stalledSamples >= 20 && !seeking {
+            repositioned = true
+            stalledSamples = 0
+            return .reposition
+        }
+        if stalledSamples >= (repositioned ? 24 : 60) { return .reopen }
+        return .wait
+    }
+}
+
 enum PlaybackLogHistory {
+    static var directory: URL? {
+        #if os(tvOS)
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+        #else
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+        #endif
+    }
+
     /// Retain ten prior sessions, bounded to 1 MiB per file. The source logs
     /// already contain engine-redacted text; no new media URLs are recorded.
     static func archiveLatest() {
         let fm = FileManager.default
-        guard let documents = fm.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
+        guard let documents = directory else { return }
         let history = documents.appendingPathComponent("PlaybackHistory", isDirectory: true)
         do {
             try fm.createDirectory(at: history, withIntermediateDirectories: true)

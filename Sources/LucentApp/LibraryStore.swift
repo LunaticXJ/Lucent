@@ -273,8 +273,9 @@ final class LibraryStore: ObservableObject {
         networkObserver = NotificationCenter.default.addObserver(forName: NetworkUsagePolicy.changed, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                if NetworkUsagePolicy.shared.route == .cellular && !NetworkUsagePolicy.allowsDownloads {
-                    for id in Array(self.downloading) { await self.pauseDownload(id: id) }
+                if !self.canTransfer {
+                    for id in Array(self.workers.keys) { await self.pauseDownload(id: id, network: true) }
+                    self.scheduleDownloads()
                 }
                 if NetworkUsagePolicy.syncPermitted(on: NetworkUsagePolicy.shared.route, allowed: NetworkUsagePolicy.allowsSync) {
                     self.scheduleSync(); self.scheduleTraktSync()
@@ -289,6 +290,7 @@ final class LibraryStore: ObservableObject {
         scheduleMetadataEnrichment()
         Task { [weak self] in
             _ = await NetworkUsagePolicy.shared.readyRoute()
+            self?.restoreInterruptedDownloads()
             await self?.resumeServerStateSync()
         }
     }
@@ -1270,13 +1272,26 @@ final class LibraryStore: ObservableObject {
         }
     }
 
+    private func openedServerItem(at index: Int, remote: JellyfinItem) -> MediaItem {
+        var local = items[index]
+        let date = remote.remoteStateDate
+        guard local.shouldUseProgress(from: remote, dated: date) else { return local }
+        local.position = Double(remote.userData?.playbackPositionTicks ?? 0) / 10_000_000
+        local.watched = remote.userData?.played ?? false
+        local.stateUpdatedAt = date
+        if let ticks = remote.runTimeTicks, ticks > 0 { local.duration = Double(ticks) / 10_000_000 }
+        items[index] = local
+        save()
+        return local
+    }
+
     func openJellyfinItem(sourceID: UUID, remote: JellyfinItem) -> MediaItem {
-        if let existing = items.first(where: {
+        if let index = items.firstIndex(where: {
             if case .jellyfinItem(let id, let itemID) = $0.location {
                 return id == sourceID && itemID == remote.id
             }
             return false
-        }) { return existing }
+        }) { return openedServerItem(at: index, remote: remote) }
         let item = Self.makeServerMediaItem(remote, location: .jellyfinItem(sourceID: sourceID, itemID: remote.id))
         items.insert(item, at: 0)
         save()
@@ -1448,7 +1463,7 @@ final class LibraryStore: ObservableObject {
             }
             return false
         }) {
-            return items[index]
+            return openedServerItem(at: index, remote: remote)
         }
         let item = Self.makeServerMediaItem(remote, location: .embyItem(sourceID: sourceID, itemID: remote.id))
         items.insert(item, at: 0)
@@ -2042,7 +2057,7 @@ final class LibraryStore: ObservableObject {
         item.duration = remote.runTimeTicks.map { Double($0) / 10_000_000 }
         item.position = Double(remote.userData?.playbackPositionTicks ?? 0) / 10_000_000
         item.watched = remote.userData?.played ?? false
-        item.stateUpdatedAt = remote.remoteStateDate ?? Date()
+        item.stateUpdatedAt = remote.remoteStateDate
         item.serverSummary = remote.overview
         item.serverPosterKey = remote.imageTags?.primary
         item.serverFileExtension = remote.fileExtension
@@ -2086,7 +2101,7 @@ final class LibraryStore: ObservableObject {
         scheduleTraktSync()
     }
 
-    func serverEpisodeForWatchedUpdate(_ remote: JellyfinItem, sourceID: UUID, emby: Bool) -> MediaItem {
+    func makeServerEpisode(_ remote: JellyfinItem, sourceID: UUID, emby: Bool) -> MediaItem {
         let location: MediaLocation = emby
             ? .embyItem(sourceID: sourceID, itemID: remote.id)
             : .jellyfinItem(sourceID: sourceID, itemID: remote.id)
@@ -2496,19 +2511,8 @@ final class LibraryStore: ObservableObject {
     }
 
     func hasPausedDownload(id: UUID) -> Bool {
-        FileManager.default.fileExists(atPath: resumeURL(for: id).path) ||
+        downloadJobs[id]?.active == false || FileManager.default.fileExists(atPath: resumeURL(for: id).path) ||
             FileManager.default.fileExists(atPath: smbPartialURL(for: id).path)
-    }
-
-    func restoreInterruptedDownloads() {
-        let route = NetworkUsagePolicy.shared.route
-        guard route != .unknown, route != .cellular || NetworkUsagePolicy.allowsDownloads else { return }
-        guard !restoredInterruptedDownloads else { return }
-        restoredInterruptedDownloads = true
-        let paused = userPausedDownloadIDs
-        for item in items where hasPausedDownload(id: item.id) && !paused.contains(item.id.uuidString) {
-            Task { await download(id: item.id) }
-        }
     }
 
     private func resumeURL(for id: UUID) -> URL {
@@ -2661,12 +2665,188 @@ final class LibraryStore: ObservableObject {
         }
     }
 
+    @Published private(set) var downloadJobs: [UUID: DownloadJob] = [:]
+    private var workers: [UUID: Task<Void, Never>] = [:]
+    private var pausing: Set<UUID> = []
+    private var retryTimers: [UUID: Task<Void, Never>] = [:]
+    private var lastCheckpoint: TimeInterval = 0
+    private var batchDepth = 0
+    private var lastSpaceCheck: TimeInterval = 0
+    var downloadsFolder: URL { fileURL.deletingLastPathComponent().appendingPathComponent("Downloads", isDirectory: true) }
+    private var queueURL: URL { downloadsFolder.appendingPathComponent("tasks.json") }
+    private var canTransfer: Bool {
+        let route = NetworkUsagePolicy.shared.route
+        return route == .wifi || route == .wired || (route == .cellular && NetworkUsagePolicy.allowsDownloads)
+    }
+
+    private func checkpoint() {
+        guard batchDepth == 0 else { return }
+        do {
+            if !FileManager.default.fileExists(atPath: downloadsFolder.path) {
+                var folder = downloadsFolder
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                var options = URLResourceValues()
+                options.isExcludedFromBackup = true
+                try folder.setResourceValues(options)
+            }
+            try JSONEncoder().encode(downloadJobs).write(to: queueURL, options: .atomic)
+        } catch { errorMessage = error.localizedDescription }
+    }
+
+    func restoreInterruptedDownloads() {
+        if !restoredInterruptedDownloads {
+            restoredInterruptedDownloads = true
+            let saved = (try? JSONDecoder().decode([UUID: DownloadJob].self, from: Data(contentsOf: queueURL))) ?? [:]
+            let paused = userPausedDownloadIDs
+            var restored: [UUID: DownloadJob] = [:]
+            for item in items {
+                let id = item.id
+                guard saved[id] != nil || hasPausedDownload(id: id), downloadedURL(for: item) == nil else { continue }
+                var job = saved[id] ?? DownloadJob()
+                if job.phase == .paused && job.message == "继续时将重新开始" { job.message = nil }
+                if job.active { job.phase = paused.contains(id.uuidString) ? .paused : .waiting }
+                job.rate = 0
+                job.sampled = 0
+                restored[id] = job
+            }
+            downloadJobs = restored
+        }
+        scheduleDownloads()
+    }
+
+    func updateDownloads(_ ids: [UUID], pause: Bool) async {
+        guard pause else {
+            _ = await enqueueDownloads(ids)
+            return
+        }
+        batchDepth += 1
+        defer {
+            batchDepth -= 1
+            scheduleDownloads()
+            checkpoint()
+        }
+        for id in ids {
+            await pauseDownload(id: id)
+        }
+    }
+
+    func scheduleDownloads() {
+        guard batchDepth == 0 else { return }
+        let limit = min(5, max(1, DownloadOptions.value(DownloadOptions.tasks, 2)))
+        let allowed = canTransfer
+        let ordered = downloadJobs.filter { $0.value.active }.sorted { $0.value.created < $1.value.created }
+        for (id, job) in ordered where workers[id] == nil && !pausing.contains(id) {
+            if !allowed {
+                retryTimers.removeValue(forKey: id)?.cancel()
+                if job.phase != .network { downloadJobs[id]?.phase = .network }
+                continue
+            }
+            if retryTimers[id] != nil { continue }
+            if workers.count >= limit {
+                if job.phase != .waiting { downloadJobs[id]?.phase = .waiting }
+                continue
+            }
+            downloadJobs[id]?.phase = .running
+            downloadJobs[id]?.sampled = 0
+            downloadJobs[id]?.rate = 0
+            workers[id] = Task { [weak self] in
+                guard let self else { return }
+                if !Task.isCancelled { await performDownload(id: id) }
+                workers[id] = nil
+                if downloadJobs[id] == nil {
+                    clearPartial(id)
+                } else if downloadJobs[id]?.phase == .running {
+                    downloadJobs[id]?.phase = .failed
+                    downloading.remove(id)
+                }
+                checkpoint()
+                scheduleDownloads()
+            }
+        }
+        downloading = Set(downloadJobs.filter { $0.value.active }.keys)
+    }
+
+    private func recordBytes(_ id: UUID, _ bytes: Int64, _ total: Int64) {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard var job = downloadJobs[id], job.phase == .running,
+              job.sample(bytes, total, now: now) else { return }
+        downloadJobs[id] = job
+        downloadProgress[id] = job.fraction
+        if now - lastCheckpoint > 4 {
+            lastCheckpoint = now
+            checkpoint()
+        }
+        if now - lastSpaceCheck > 1 {
+            lastSpaceCheck = now
+            if (try? DownloadOptions.checkSpace(downloadsFolder)) == nil {
+                let active = Array(workers.keys)
+                Task {
+                    await updateDownloads(active, pause: true)
+                    for id in active where downloadJobs[id]?.phase == .paused {
+                        downloadJobs[id]?.message = "可用空间不足"
+                    }
+                    checkpoint()
+                }
+            }
+        }
+    }
+
     func download(id: UUID) async {
+        _ = await enqueueDownloads([id])
+    }
+
+    func resolveDownloadEpisodes(_ episodes: [JellyfinItem], sourceID: UUID, emby: Bool) -> [UUID] {
+        var index: [String: UUID] = [:]
+        for item in items {
+            switch item.location {
+            case .embyItem(let source, let key) where emby && source == sourceID: index[key] = item.id
+            case .jellyfinItem(let source, let key) where !emby && source == sourceID: index[key] = item.id
+            default: continue
+            }
+        }
+        var additions: [MediaItem] = []
+        let ids = episodes.map { episode -> UUID in
+            if let id = index[episode.id] { return id }
+            let entry = makeServerEpisode(episode, sourceID: sourceID, emby: emby)
+            additions.append(entry)
+            index[episode.id] = entry.id
+            return entry.id
+        }
+        if !additions.isEmpty {
+            items.insert(contentsOf: additions, at: 0)
+            save()
+        }
+        return ids
+    }
+
+    func enqueueDownloads(_ ids: [UUID]) async -> Int {
+        guard !ids.isEmpty else { return 0 }
         _ = await NetworkUsagePolicy.shared.readyRoute()
-        do { try NetworkUsagePolicy.shared.requireDownloadAllowed() }
-        catch { errorMessage = error.localizedDescription; return }
-        guard let item = items.first(where: { $0.id == id }), !downloading.contains(id) else { return }
-        userPausedDownloadIDs.remove(id.uuidString)
+        if !restoredInterruptedDownloads { restoreInterruptedDownloads() }
+        let requested = Set(ids)
+        var eligible = Set(items.lazy.filter {
+            requested.contains($0.id) && $0.supportsDownload && self.downloadedURL(for: $0) == nil
+        }.map(\.id))
+        var paused = userPausedDownloadIDs
+        var jobs = downloadJobs
+        var added = 0
+        for id in ids where eligible.remove(id) != nil && jobs[id]?.active != true && workers[id] == nil && !pausing.contains(id) {
+            paused.remove(id.uuidString)
+            var job = jobs[id] ?? DownloadJob()
+            job.restart()
+            jobs[id] = job
+            added += 1
+        }
+        guard added > 0 else { return 0 }
+        userPausedDownloadIDs = paused
+        downloadJobs = jobs
+        scheduleDownloads()
+        checkpoint()
+        return added
+    }
+
+    private func performDownload(id: UUID) async {
+        guard let item = items.first(where: { $0.id == id }) else { downloadJobs[id] = nil; return }
         let extensionName: String
         switch item.location {
         case .remote(let url): extensionName = url.pathExtension
@@ -2676,7 +2856,7 @@ final class LibraryStore: ObservableObject {
             case .cloudFile(_, _, let filename): extensionName = (filename as NSString).pathExtension
         case .bookmark, .folderFile: return
         }
-        let safeExtension = extensionName.range(of: "^[A-Za-z0-9]{1,8}$", options: .regularExpression) == nil
+        let safeExtension = ["partial", "resume", "chunks", "ranges"].contains(extensionName.lowercased()) || extensionName.range(of: "^[A-Za-z0-9]{1,8}$", options: .regularExpression) == nil
             ? "mp4" : extensionName.lowercased()
         let name = "\(id.uuidString).\(safeExtension)"
         let directory = fileURL.deletingLastPathComponent().appendingPathComponent("Downloads", isDirectory: true)
@@ -2685,7 +2865,6 @@ final class LibraryStore: ObservableObject {
         cancelledDownloads.remove(id)
         downloadProgress[id] = 0
         defer {
-            downloading.remove(id)
             downloadProgress[id] = nil
             downloadOperations[id] = nil
             smbDownloadOperations[id] = nil
@@ -2694,6 +2873,8 @@ final class LibraryStore: ObservableObject {
         }
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try DownloadOptions.checkSpace(directory)
+            try NetworkUsagePolicy.shared.requireDownloadAllowed()
             let temporary: URL
             if case .smbFile = item.location { temporary = smbPartialURL(for: id) }
             else { temporary = directory.appendingPathComponent(UUID().uuidString + ".partial") }
@@ -2749,8 +2930,8 @@ final class LibraryStore: ObservableObject {
                 let progressStore = self
                 let transfer = Task.detached(priority: .utility) {
                     try SMBDownloader.copy(source: source, password: password, path: path,
-                                           to: temporary) { fraction in
-                        Task { @MainActor in progressStore.downloadProgress[id] = fraction }
+                                           to: temporary) { count, total in
+                        Task { @MainActor in progressStore.recordBytes(id, count, total) }
                     }
                 }
                 smbDownloadOperations[id] = transfer
@@ -2772,40 +2953,73 @@ final class LibraryStore: ObservableObject {
                 items[index].downloadFileName = name
                 save()
             }
+            downloadJobs[id] = nil
         } catch {
-            if error is NetworkUsageError || (!NetworkUsagePolicy.allowsDownloads && NetworkUsagePolicy.shared.route == .cellular) {
-                userPausedDownloadIDs.insert(id.uuidString)
-                errorMessage = NetworkUsageError.downloadsRestricted.localizedDescription
-            } else if !Task.isCancelled && !cancelledDownloads.contains(id) && !(error is CancellationError) {
-                errorMessage = "下载失败：\(error.localizedDescription)"
+            guard downloadJobs[id]?.phase == .running else { return }
+            downloadJobs[id]?.rate = 0
+            if error is NetworkUsageError || !canTransfer {
+                downloadJobs[id]?.phase = .network
+            } else if (error as? CocoaError)?.code == .fileWriteOutOfSpace {
+                downloadJobs[id]?.phase = .paused
+                downloadJobs[id]?.message = "可用空间不足"
+            } else if let delay = downloadJobs[id]?.retryDelay(for: error, limit: DownloadOptions.value(DownloadOptions.retries, 3)) {
+                downloadJobs[id]?.phase = delay == 0 ? .waiting : .retrying
+                if delay > 0 {
+                    retryTimers[id] = Task { [weak self] in
+                        do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+                        guard let self, !Task.isCancelled else { return }
+                        self.retryTimers[id] = nil
+                        self.scheduleDownloads()
+                    }
+                }
+            } else {
+                downloadJobs[id]?.phase = .failed
+                downloadJobs[id]?.message = error.localizedDescription
             }
         }
     }
 
-    func cancelDownload(id: UUID) {
-        userPausedDownloadIDs.remove(id.uuidString)
-        if downloading.contains(id) { cancelledDownloads.insert(id) }
-        downloadOperations[id]?.cancel()
-        smbDownloadOperations[id]?.cancel()
-        try? FileManager.default.removeItem(at: resumeURL(for: id))
-        pausedSMBDownloads.remove(id)
-        if !downloading.contains(id) { try? FileManager.default.removeItem(at: smbPartialURL(for: id)) }
-        objectWillChange.send()
+    private func clearPartial(_ id: UUID) {
+        let resume = resumeURL(for: id)
+        RangeDownload.clear(resume)
+        try? FileManager.default.removeItem(at: resume)
+        try? FileManager.default.removeItem(at: smbPartialURL(for: id))
     }
 
-    func pauseDownload(id: UUID) async {
-        userPausedDownloadIDs.insert(id.uuidString)
-        if let operation = smbDownloadOperations[id] {
-            pausedSMBDownloads.insert(id)
-            cancelledDownloads.insert(id)
-            operation.cancel()
-            return
-        }
-        guard let operation = downloadOperations[id] else { return }
+    func cancelDownload(id: UUID) {
+        retryTimers.removeValue(forKey: id)?.cancel()
+        userPausedDownloadIDs.remove(id.uuidString)
+        downloadJobs[id] = nil
+        downloading.remove(id)
+        if workers[id] != nil { cancelledDownloads.insert(id) }
+        downloadOperations[id]?.cancel()
+        smbDownloadOperations[id]?.cancel()
+        workers[id]?.cancel()
+        if workers[id] == nil { clearPartial(id) }
+        checkpoint()
+    }
+
+    func pauseDownload(id: UUID, network: Bool = false) async {
+        guard downloadJobs[id]?.active == true else { return }
+        retryTimers.removeValue(forKey: id)?.cancel()
+        if !network { userPausedDownloadIDs.insert(id.uuidString) }
+        downloadJobs[id]?.phase = network ? .network : .paused
+        downloadJobs[id]?.rate = 0
+        downloading.remove(id)
+        checkpoint()
+        guard let worker = workers[id], !pausing.contains(id) else { return }
+        pausing.insert(id)
         cancelledDownloads.insert(id)
-        if !(await operation.pause()) {
-            errorMessage = "此服务器不支持继续下载，请重新开始。"
+        if let operation = downloadOperations[id] {
+            await operation.pause()
+        } else {
+            if smbDownloadOperations[id] != nil { pausedSMBDownloads.insert(id) }
+            worker.cancel()
         }
+        await worker.value
+        pausing.remove(id)
+        if downloadJobs[id] == nil { clearPartial(id) }
+        scheduleDownloads()
     }
 
     func removeDownload(id: UUID) {
@@ -2821,10 +3035,27 @@ final class LibraryStore: ObservableObject {
     }
 
     private func copyHTTP(_ request: URLRequest, to destination: URL, id: UUID) async throws {
+        let report: @Sendable (Int64, Int64) -> Void = { [weak self] count, total in
+            Task { @MainActor [weak self] in self?.recordBytes(id, count, total) }
+        }
+        try Task.checkCancellation()
+        let resume = resumeURL(for: id)
+        if try await RangeDownload.copy(request, file: resume, destination: destination, progress: report) { return }
+        try Task.checkCancellation()
+        RangeDownload.clear(resume)
         let operation = HTTPDownloader()
         downloadOperations[id] = operation
-        try await operation.download(request, to: destination, resumeURL: resumeURL(for: id)) { [weak self] fraction in
-            Task { @MainActor [weak self] in self?.downloadProgress[id] = fraction }
+        let resuming = FileManager.default.fileExists(atPath: resume.path)
+        do {
+            try await operation.download(request, to: destination, resumeURL: resume, progress: report)
+        } catch {
+            guard resuming, !cancelledDownloads.contains(id), !Task.isCancelled,
+                  (error as? URLError).map({ ![.cancelled, .notConnectedToInternet, .networkConnectionLost, .timedOut].contains($0.code) }) == true ||
+                  (error as? CocoaError)?.code == .fileReadUnknown else { throw error }
+            try? FileManager.default.removeItem(at: resume)
+            let fresh = HTTPDownloader()
+            downloadOperations[id] = fresh
+            try await fresh.download(request, to: destination, resumeURL: resume, progress: report)
         }
     }
 
@@ -3721,4 +3952,26 @@ extension LibraryStore {
         return serverIDs.contains(selection) ? selection : "library"
     }
 
+}
+
+extension MediaItem {
+    func shouldUseProgress(from remote: JellyfinItem, dated date: Date?) -> Bool {
+        PlaybackProgressPolicy.usesServerProgress(localDate: stateUpdatedAt, localPosition: position,
+            localWatched: watched, remoteDate: date, ticks: remote.userData?.playbackPositionTicks,
+            played: remote.userData?.played)
+    }
+}
+
+@MainActor func homeResumeCandidate(_ remote: JellyfinItem, sourceID: UUID?, localItems: [MediaItem]) -> Bool {
+    if let sourceID, let local = localItems.first(where: { item in
+        switch item.location {
+        case .embyItem(let id, let remoteID), .jellyfinItem(let id, let remoteID): return id == sourceID && remoteID == remote.id
+        default: return false
+        }
+    }), !local.shouldUseProgress(from: remote, dated: remote.remoteStateDate) {
+        return local.isInProgress
+    }
+    return PlaybackProgressPolicy.current.resumePosition(
+        position: Double(remote.userData?.playbackPositionTicks ?? 0) / 10_000_000,
+        duration: remote.runTimeTicks.map { Double($0) / 10_000_000 }, watched: remote.userData?.played == true) > 0
 }

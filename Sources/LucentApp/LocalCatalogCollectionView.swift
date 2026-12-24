@@ -253,7 +253,7 @@ struct LocalCatalogCollectionView: View {
 
     private var gridRowSpacing: CGFloat {
         #if os(tvOS)
-        48
+        TVMorePageLayout.gridSpacing
         #else
         22
         #endif
@@ -261,7 +261,7 @@ struct LocalCatalogCollectionView: View {
 
     private var gridCaptionSpacing: CGFloat {
         #if os(tvOS)
-        30
+        TVMorePageLayout.captionSpacing
         #else
         7
         #endif
@@ -277,7 +277,7 @@ struct LocalCatalogCollectionView: View {
                 let overviewColumns = MacLibraryGrid.columns(landscape: true)
                 let columns = MacLibraryGrid.columns(landscape: collection == .continueWatching)
                 #elseif os(tvOS)
-                let overviewColumns = Array(repeating: GridItem(.flexible(), spacing: 48, alignment: .top), count: LucentUI.libraryOverviewColumnCount)
+                let overviewColumns = TVMorePageLayout.overviewColumns
                 let columns = collection == .continueWatching
                     ? overviewColumns
                     : Array(repeating: GridItem(.flexible(), spacing: 48, alignment: .top), count: LucentUI.libraryColumnCount)

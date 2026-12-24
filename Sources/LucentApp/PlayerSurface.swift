@@ -1,4 +1,5 @@
 import AVKit
+import CoreImage
 import SwiftUI
 
 enum VideoScaleMode: String, CaseIterable {
@@ -115,6 +116,16 @@ extension AVPlayer {
 #endif
 
 #if os(iOS) || os(tvOS)
+private extension AVPlayer {
+    func configureBackgroundTransport() {
+        #if os(tvOS)
+        audiovisualBackgroundPlaybackPolicy = .pauses
+        #else
+        audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
+        #endif
+    }
+}
+
 /// Sodalite's native route presents AetherEngine's AVPlayer through AVKit;
 /// AetherPlayerView is reserved for its software display layer.
 struct AetherAVKitSurface: UIViewControllerRepresentable {
@@ -132,7 +143,7 @@ struct AetherAVKitSurface: UIViewControllerRepresentable {
         // Disable AVKit's controls before player binding or gravity can load its view.
         controller.showsPlaybackControls = false
         controller.player = detachForPictureInPicture ? nil : player
-        player?.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
+        player?.configureBackgroundTransport()
         controller.videoGravity = videoGravity
         #if os(tvOS)
         controller.view.isUserInteractionEnabled = false
@@ -168,7 +179,7 @@ struct PlayerSurface: UIViewControllerRepresentable {
         // Disable AVKit's controls before player binding or gravity can load its view.
         controller.showsPlaybackControls = false
         controller.player = detachForPictureInPicture ? nil : player
-        player.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
+        player.configureBackgroundTransport()
         controller.videoGravity = videoGravity
         #if os(tvOS)
         controller.view.isUserInteractionEnabled = false
@@ -248,12 +259,17 @@ final class PlayerWindowController: NSObject, ObservableObject, @preconcurrency 
     var onFailure: ((String) -> Void)?
 
     func bind(_ player: AVPlayer?, gravity: AVLayerVideoGravity) {
-        sourceView.playerLayer.videoGravity = gravity
+        if sourceView.playerLayer.videoGravity != gravity { sourceView.playerLayer.videoGravity = gravity }
         guard sourceView.playerLayer.player !== player else { return }
         stop()
         sourceView.playerLayer.player = player
+        #if os(tvOS)
+        player?.configureBackgroundTransport()
+        #else
         guard let player, AVPictureInPictureController.isPictureInPictureSupported() else { return }
-        player.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
+        #if os(iOS)
+        player.configureBackgroundTransport()
+        #endif
         let controller = AVPictureInPictureController(playerLayer: sourceView.playerLayer)
         controller?.delegate = self
         #if os(iOS)
@@ -273,6 +289,75 @@ final class PlayerWindowController: NSObject, ObservableObject, @preconcurrency 
                 else if status == .paused { self.onTransport?(false) }
             }
         }
+        #endif
+    }
+
+    // Keep a sibling of the video layers mounted even while AVKit detaches
+    // its item. Only the copied image survives, never a decoder surface.
+    #if os(macOS)
+    let resumeView: NSView = {
+        let view = NSView()
+        view.wantsLayer = true
+        view.layer?.masksToBounds = true
+        return view
+    }()
+    #else
+    let resumeView = UIImageView()
+    #endif
+    @Published private(set) var hasResumePicture = false
+
+    func holdPicture(_ image: CGImage?) {
+        guard image != nil || hasResumePicture else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        #if os(macOS)
+        resumeView.layer?.contents = image
+        resumeView.layer?.backgroundColor = image == nil ? nil : NSColor.black.cgColor
+        #else
+        resumeView.image = image.map { UIImage(cgImage: $0) }
+        resumeView.backgroundColor = image == nil ? .clear : .black
+        #endif
+        CATransaction.commit()
+        hasResumePicture = image != nil
+    }
+
+    func pausedImage(for player: AVPlayer) -> CGImage? {
+        let layer = sourceView.playerLayer
+        guard layer.player === player, let pixels = layer.displayedPixelBuffer() else { return nil }
+        return stillImage(pixels)
+    }
+
+    // Read from the visible layer first. AVKit may have already stopped
+    // presenting it by the time the app resigns active.
+    func departureImage(for player: AVPlayer) async -> CGImage? {
+        let layer = sourceView.playerLayer
+        guard !active, layer.player === player, let item = player.currentItem else { return nil }
+
+        // Like Aether's captureDisplayedFrame, attach a transient output only
+        // for this read. Never hold a decoder buffer across suspension.
+        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [
+            kCVPixelBufferIOSurfacePropertiesKey as String: [String: String]()
+        ])
+        item.add(output)
+        defer { item.remove(output) }
+        for _ in 0..<30 {
+            guard !Task.isCancelled, player.currentItem === item, !active else { return nil }
+            let time = player.rate == 0 ? item.currentTime() : output.itemTime(forHostTime: CACurrentMediaTime())
+            if time.isNumeric, let pixels = output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: nil) {
+                return stillImage(pixels)
+            }
+            do { try await Task.sleep(for: .milliseconds(8)) } catch { return nil }
+        }
+        return nil
+    }
+
+    private func stillImage(_ pixels: CVPixelBuffer) -> CGImage? {
+        let image = CIImage(cvPixelBuffer: pixels, options: [.toneMapHDRtoSDR: true])
+        let scale = min(1, 1280 / max(1, image.extent.width))
+        let small = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        let context = CIContext(options: [.useSoftwareRenderer: true, .cacheIntermediates: false])
+        return context.createCGImage(small, from: small.extent.integral, format: .RGBA8,
+                                     colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
     }
 
     func start() {
@@ -332,7 +417,44 @@ struct PlayerWindowSurface: NSViewRepresentable {
     }
     func updateNSView(_ view: PlayerWindowSourceView, context: Context) { controller.bind(player, gravity: gravity) }
 }
+struct ResumePictureSurface: NSViewRepresentable {
+    let controller: PlayerWindowController
+    let mode: VideoScaleMode
+
+    func makeNSView(context: Context) -> NSView { controller.resumeView }
+    func updateNSView(_ view: NSView, context: Context) {
+        view.layer?.contentsGravity = switch mode {
+        case .fit: .resizeAspect
+        case .fill: .resizeAspectFill
+        case .stretch: .resize
+        }
+    }
+}
 #else
+struct ResumePictureSurface: UIViewRepresentable {
+    let controller: PlayerWindowController
+    let mode: VideoScaleMode
+
+    func makeUIView(context: Context) -> UIImageView {
+        let view = controller.resumeView
+        view.isUserInteractionEnabled = false
+        view.clipsToBounds = true
+        return view
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIImageView, context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions()
+    }
+
+    func updateUIView(_ view: UIImageView, context: Context) {
+        view.contentMode = switch mode {
+        case .fit: .scaleAspectFit
+        case .fill: .scaleAspectFill
+        case .stretch: .scaleToFill
+        }
+    }
+}
+
 final class PlayerWindowSourceView: UIView {
     override class var layerClass: AnyClass { AVPlayerLayer.self }
     var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }

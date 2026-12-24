@@ -866,11 +866,73 @@ extension View {
 }
 #endif
 
+extension HorizontalAlignment {
+    private enum DetailPlayCenter: AlignmentID {
+        static func defaultValue(in dimensions: ViewDimensions) -> CGFloat {
+            dimensions[HorizontalAlignment.center]
+        }
+    }
+
+    static let detailPlayCenter = HorizontalAlignment(DetailPlayCenter.self)
+}
+
+struct LucentResumeProgress {
+    let position: Double
+    let fraction: Double
+
+    init?(position: Double, duration: Double?) {
+        guard position > 0, position < Double(Int.max) else { return nil }
+        self.position = position
+        if let duration, duration.isFinite, duration > 0 {
+            fraction = min(position / duration, 1)
+        } else {
+            fraction = 0
+        }
+    }
+
+    var time: String {
+        let time = Int(position)
+        if time >= 3600 { return String(format: "%d:%02d:%02d", time / 3600, time / 60 % 60, time % 60) }
+        return String(format: "%02d:%02d", time / 60, time % 60)
+    }
+}
+
+extension View {
+    func lucentResumeFill(_ fraction: Double, focused: Bool = false) -> some View {
+        overlay {
+            if fraction > 0 {
+                GeometryReader { bounds in
+                    let width = bounds.size.width * min(fraction, 1)
+                    if focused {
+                        // tvOS draws its focus lift outside the layout bounds. Use the
+                        // rendered button alpha instead of a second, unscaled capsule.
+                        let bleed = bounds.size.height
+                        Rectangle()
+                            .fill(.black.opacity(0.24))
+                            .frame(width: width + bleed, height: bounds.size.height + 2 * bleed)
+                            .offset(x: -bleed, y: -bleed)
+                            .blendMode(.sourceAtop)
+                    } else {
+                        Rectangle()
+                            .fill(.primary.opacity(0.20))
+                            .frame(width: width)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .clipShape(Capsule())
+                    }
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+        }
+    }
+}
+
 struct LucentPlayButton: View {
-    var resumeTime: String? = nil
+    var resume: LucentResumeProgress?
+    private var resumeTime: String? { resume?.time }
     var episodeLabel: String? = nil
     var startingTitle: String? = nil
-    var showsPlaybackDetails = true
+    var progressFocused = false
     var enabled = true
     var isLoading = false
     let action: () -> Void
@@ -913,15 +975,13 @@ struct LucentPlayButton: View {
                     .hidden().accessibilityHidden(true)
                     VStack(spacing: 2) {
                         Text(LocalizedStringKey(resumeTime == nil ? "开始播放" : "继续播放")).font(titleFont)
-                        if showsPlaybackDetails {
-                            if let episodeLabel {
-                                Text(resumeTime.map { "\(episodeLabel) \($0)" } ?? episodeLabel)
-                                    .font(.caption).monospacedDigit()
-                            } else if let resumeTime {
-                                Text("上次播放到：\(resumeTime)").font(.caption)
-                            } else if let startingTitle, !startingTitle.isEmpty {
-                                Text(startingTitle).font(.caption).lineLimit(1)
-                            }
+                        if let episodeLabel {
+                            Text(resumeTime.map { "\(episodeLabel) \($0)" } ?? episodeLabel)
+                                .font(.caption).monospacedDigit()
+                        } else if let resumeTime {
+                            Text("上次播放到：\(resumeTime)").font(.caption)
+                        } else if let startingTitle, !startingTitle.isEmpty {
+                            Text(startingTitle).font(.caption).lineLimit(1)
                         }
                     }
                 }
@@ -936,6 +996,13 @@ struct LucentPlayButton: View {
         #else
         .lucentNativeGlassButton(expands: true)
         #endif
+            .lucentResumeFill(resume?.fraction ?? 0, focused: progressFocused)
+            #if os(tvOS)
+            // Keep sourceAtop isolated from the poster behind the button.
+            .compositingGroup()
+            #endif
+            // Export the button center before the tvOS focus row expands to full width.
+            .alignmentGuide(.detailPlayCenter) { $0[HorizontalAlignment.center] }
             .frame(maxWidth: maximumWidth, minHeight: minimumHeight)
             .disabled(!enabled || isLoading)
             .opacity(isLoading ? 0 : enabled ? 1 : 0.45)
@@ -1370,12 +1437,14 @@ struct MacMediaDetailHero<Title: View, Actions: View>: View {
     @ViewBuilder let title: () -> Title
     @ViewBuilder let actions: () -> Actions
 
+    private let actionWidth: CGFloat = 260
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .detailPlayCenter, spacing: 12) {
             title()
-                .frame(maxWidth: 310, alignment: .leading)
+                .frame(maxWidth: actionWidth)
             HStack(alignment: .bottom, spacing: 24) {
-                actions().frame(width: 260)
+                actions().frame(width: actionWidth)
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 9) {
                         if let rating, rating > 0 {

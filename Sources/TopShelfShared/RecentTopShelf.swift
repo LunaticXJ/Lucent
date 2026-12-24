@@ -22,6 +22,8 @@ struct RecentTopShelf: Codable, Equatable {
     static let group = "group.com.lucent.app.tvos"
     static var directory: URL? {
         FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)?
+            .appendingPathComponent("Library", isDirectory: true)
+            .appendingPathComponent("Caches", isDirectory: true)
             .appendingPathComponent("TopShelf", isDirectory: true)
     }
     static let homeURL = URL(string: "lucent-tv://home")
@@ -36,7 +38,7 @@ struct RecentTopShelf: Codable, Equatable {
 
     static func emptyArtwork(in directory: URL) -> URL? {
         guard let name = try? String(contentsOf: emptyArtworkSelection(in: directory), encoding: .utf8),
-              ["AppIconTVGraphiteIce", "AppIconTVGraphiteRose"].contains(name) else { return nil }
+              ["AppIconTV", "AppIconTVGraphiteIce", "AppIconTVGraphiteRose"].contains(name) else { return nil }
         let image = emptyArtworkDirectory(in: directory).appendingPathComponent(name + ".jpg")
         return FileManager.default.fileExists(atPath: image.path) ? image : nil
     }

@@ -18,7 +18,8 @@ def block(marker):
 
 swift = '''import Foundation
 extension String { var lucentLocalized: String { self } }
-struct Episode {
+struct Episode: Sendable {
+ var remoteStateDate: Date? { lastPlayedAt }
  let id: String
  let parentIndexNumber: Int?
  let indexNumber: Int?
@@ -28,20 +29,26 @@ struct Episode {
 }
 typealias JellyfinItem = Episode
 struct Entry { let id: UUID }
-struct Local { let lastPlayedAt: Date? }
+enum ServerEpisodeClient { struct SeriesPage: Sendable { let episodes: [Episode] } }
+enum MediaIdentity { static func specialEpisodeTitle(_ n: Int) -> String { String(n) } }
 final class Fixture {
  var selectedEpisodeID: String? = nil
  var remoteID: String? = nil
  var item = Entry(id: UUID())
  var isSeriesEntry = false
- var episodes: [Episode] = []
+ var episodeIndex = EpisodeIndex()
+ var progress = EpisodeProgress()
+ var episodes: [Episode] = [] {
+    didSet {
+        episodeIndex = EpisodeIndex(.init(episodes: episodes))
+        progress.resumeID = episodes.first { $0.progress > 0 && !$0.watched }?.id
+    }
+ }
  var season = 1
- var episodePage = 0
- func episodeWatched(_ episode: Episode) -> Bool { episode.watched }
- func episodeProgressSeconds(_ episode: Episode) -> Double { episode.progress }
- func localItem(for episode: Episode) -> Local? { episode.lastPlayedAt.map { Local(lastPlayedAt: $0) } }
+ let episodeRangeSize = 10
 '''
-for marker in ['private var seasonEpisodes:', 'private var shownEpisodes:', 'private var activeEpisode:',
+for marker in ['private struct EpisodeIndex:', 'private struct EpisodeProgress', 'private var episodePage:',
+               'private var seasonEpisodes:', 'private var activeEpisode:',
                'private var activeEpisodeLabel:', 'private func revealActiveEpisode(']:
     swift += block(marker) + '\n'
 swift += '''}
@@ -53,12 +60,12 @@ swift += '''}
   precondition(f.activeEpisode?.id == "ep-18", "The opened episode outranks a different unfinished episode")
   f.revealActiveEpisode()
   precondition(f.season == 2 && f.episodePage == 1)
-  precondition(f.shownEpisodes.contains { $0.id == "ep-18" })
+  precondition(f.seasonEpisodes.contains { $0.id == "ep-18" })
   precondition(f.activeEpisodeLabel == "第2季·第18集")
   f.selectedEpisodeID = "ep-24"
   precondition(f.activeEpisode?.id == "ep-24", "Explicit selection outranks the opened episode")
   f.revealActiveEpisode()
-  precondition(f.episodePage == 2 && f.shownEpisodes.contains { $0.id == "ep-24" })
+  precondition(f.episodePage == 2 && f.seasonEpisodes.contains { $0.id == "ep-24" })
   f.selectedEpisodeID = nil
   f.isSeriesEntry = true
   precondition(f.activeEpisode?.id == "ep-2", "Series entries retain resumable episode selection")

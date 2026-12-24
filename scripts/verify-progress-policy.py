@@ -42,7 +42,45 @@ final class Store {
 '''+write+'\n}\n'
 checks = r'''
 func check(_ value: @autoclosure () -> Bool, _ name: String) { precondition(value(), name) }
+let order = [(1, 1), (1, 2), (1, 2), (2, 0), (2, 1)]
+check(NextEpisodePolicy.nextIndex(in: order, after: (1, 1)) == 1, "next episode")
+check(NextEpisodePolicy.nextIndex(in: order, after: (1, 2)) == 4, "next season, skip duplicates and series entries")
+check(NextEpisodePolicy.nextIndex(in: order, after: (2, 1)) == nil, "last episode")
+check(!NextEpisodePolicy.shouldPrompt(position: 949, duration: 1000, inCredits: false, remaining: 5), "before prompt")
+check(NextEpisodePolicy.shouldPrompt(position: 950, duration: 1000, inCredits: false, remaining: 5), "prompt threshold")
+check(NextEpisodePolicy.shouldPrompt(position: 800, duration: 1000, inCredits: true, remaining: 1), "credits override")
+check(!NextEpisodePolicy.shouldPrompt(position: 950, duration: 1000, inCredits: false, remaining: 2), "custom threshold")
+check(!NextEpisodePolicy.shouldPrompt(position: 1, duration: 0, inCredits: false, remaining: 5), "unknown duration")
+var recovery = ForegroundPlaybackRecovery(position: 100, bufferedEnd: 105)
+func sample(_ clock: Double = 100, _ end: Double = 105, seeking: Bool = false, failed: Bool = false) -> ForegroundPlaybackRecovery.Action {
+    recovery.sample(clock: clock, buffered: end, seeking: seeking, failed: failed)
+}
+check(sample(100.5) == .resumed, "foreground retains active decoder")
+for i in 1...80 {
+    check(sample(100, 105 + Double(i)) == .wait, "growing cache protects paused clock")
+}
+recovery = ForegroundPlaybackRecovery(position: 100, bufferedEnd: 105)
+for i in 1...19 {
+    check(sample() == (i == 6 ? .reactivateAudio : .wait), "no reload after six seconds")
+}
+check(sample() == .reposition, "seek existing transport first")
+for _ in 1...23 { check(sample() == .wait, "allow local recovery to complete") }
+check(sample() == .reopen, "bounded fallback on dead connection")
+recovery = ForegroundPlaybackRecovery(position: 100, bufferedEnd: 105)
+check(sample(101, seeking: true) == .wait, "pending seek is not confirmed playback")
+check(sample(failed: true) == .reopen, "terminal failure")
 let policy = PlaybackProgressPolicy()
+let old = Date(timeIntervalSince1970: 10)
+let recent = Date(timeIntervalSince1970: 20)
+func useRemote(_ local: Date?, _ position: Double, _ remote: Date?, _ ticks: Int64?) -> Bool {
+    PlaybackProgressPolicy.usesServerProgress(localDate: local, localPosition: position, localWatched: false,
+        remoteDate: remote, ticks: ticks, played: false)
+}
+check(useRemote(nil, 0, nil, 100), "undated server checkpoint fills empty item")
+check(!useRemote(nil, 200, nil, 0), "empty undated detail preserves checkpoint")
+check(!useRemote(recent, 0, old, 100), "local reset wins")
+check(useRemote(old, 200, recent, 100), "newer server rewind wins")
+check(!useRemote(old, 200, recent, nil), "missing position preserves checkpoint")
 check(policy.state(position: 49.99, duration: 1000) == .beginning, "before minimum")
 check(policy.state(position: 50, duration: 1000) == .resumable(50), "minimum inclusive")
 check(policy.state(position: 899.99, duration: 1000) == .resumable(899.99), "before completion")

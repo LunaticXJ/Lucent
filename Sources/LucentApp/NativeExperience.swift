@@ -644,7 +644,7 @@ struct TVDetailHero<Title: View, Actions: View>: View {
 
     var body: some View {
         ZStack(alignment: .bottomLeading) {
-            VStack(alignment: .leading, spacing: 30) {
+            VStack(alignment: .detailPlayCenter, spacing: 30) {
                 Group {
                     if isTitleLoading {
                         DetailSkeletonBlock().frame(width: 330, height: 94)
@@ -654,7 +654,7 @@ struct TVDetailHero<Title: View, Actions: View>: View {
                         title()
                     }
                 }
-                .frame(width: 480, alignment: .leading)
+                .frame(width: 480)
                 actions()
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -926,6 +926,12 @@ struct TVSecondaryFormLayout<Content: View>: View {
 }
 
 enum TVMorePageLayout {
+    static let gridSpacing: CGFloat = 48
+    static let captionSpacing: CGFloat = 30
+    static var overviewColumns: [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: gridSpacing, alignment: .top),
+              count: LucentUI.libraryOverviewColumnCount)
+    }
     static let gridTopInset: CGFloat = 18
 }
 
@@ -1214,8 +1220,9 @@ struct NativeShelf: Identifiable, Hashable, Sendable {
         if !preserve { localHeroDate = Date() }
         localHeroContext = context
     }
+    static let homeShelfLimit = 24
     private enum RootResult: Sendable {
-        case latest([JellyfinItem]), resume([JellyfinItem]), libraries([JellyfinItem]), failure(String?)
+        case latest([JellyfinItem]), resume([JellyfinItem], Int), libraries([JellyfinItem]), failure(String?)
     }
     private var generation = UUID()
     private var displayedContext: String?
@@ -1253,7 +1260,7 @@ struct NativeShelf: Identifiable, Hashable, Sendable {
                     values.map { .init(catalog: catalog, remote: $0.legacyPresentation, plex: nil, local: nil) }
                 }
                 let roots: [NativeShelf] = [
-                    .init(id: "continue", title: "继续观看", entries: entries(seed.continuing), landscape: true),
+                    .init(id: "continue", title: "继续观看", entries: entries(seed.continuing.filter { homeResumeCandidate($0.legacyPresentation, sourceID: id, localItems: library.items) }), landscape: true),
                     .init(id: "latest", title: "最近入库", entries: entries(seed.latest)),
                     .init(id: "libraries", title: "我的媒体", entries: entries(seed.views), landscape: true)
                 ]
@@ -1275,20 +1282,29 @@ struct NativeShelf: Identifiable, Hashable, Sendable {
         let publishIncrementally = shelves.isEmpty
         do {
             var result: [NativeShelf] = []
+            var resumeTotal = 0
             if let id = catalog.sourceID, let source = library.embySources.first(where: { $0.id == id }) {
                 guard let token = try KeychainPasswordStore.embyToken(for: id), !token.isEmpty else { throw URLError(.userAuthenticationRequired) }
                 var new: [JellyfinItem] = []
                 var continuing: [JellyfinItem] = []
                 var libraries: [JellyfinItem] = []
+                var seenItems = Set<String>()
+                var seenSeries = Set<String>()
+                var resumeOffset = 0
+                let pageSize = Self.homeShelfLimit * 2
+                let loadResume: @Sendable (Int) async -> RootResult = { offset in
+                    do {
+                        let page = try await EmbyClient.resumePage(source: source, token: token,
+                                                                   startIndex: offset, limit: pageSize)
+                        return .resume(page.items, page.totalCount)
+                    } catch { return .failure(Task.isCancelled ? nil : error.localizedDescription) }
+                }
                 await withTaskGroup(of: RootResult.self) { group in
                     group.addTask {
                         do { return .latest(try await EmbyClient.latest(source: source, token: token)) }
                         catch { return .failure(Task.isCancelled ? nil : error.localizedDescription) }
                     }
-                    group.addTask {
-                        do { return .resume(try await EmbyClient.resume(source: source, token: token).items) }
-                        catch { return .failure(Task.isCancelled ? nil : error.localizedDescription) }
-                    }
+                    group.addTask { await loadResume(0) }
                     group.addTask {
                         do { return .libraries(try await EmbyClient.browse(source: source, token: token, parentID: nil).items) }
                         catch { return .failure(Task.isCancelled ? nil : error.localizedDescription) }
@@ -1297,7 +1313,24 @@ struct NativeShelf: Identifiable, Hashable, Sendable {
                         guard generation == request, !Task.isCancelled else { group.cancelAll(); return }
                         switch value {
                         case .latest(let values): new = values
-                        case .resume(let values): continuing = values
+                        case .resume(let values, let total):
+                            resumeTotal = total
+                            let previousCount = seenItems.count
+                            for value in values {
+                                guard seenItems.insert(value.id).inserted,
+                                      homeResumeCandidate(value, sourceID: id, localItems: library.items) else { continue }
+                                if value.type == "Episode", let series = value.seriesId, !series.isEmpty,
+                                   !seenSeries.insert(series).inserted { continue }
+                                continuing.append(value)
+                                if continuing.count == Self.homeShelfLimit { break }
+                            }
+                            // Emby counts individual episodes. Page by raw rows, even if every
+                            // row in this page was filtered out. Stop if the server ignores StartIndex.
+                            resumeOffset += values.count
+                            if continuing.count < Self.homeShelfLimit, resumeOffset < total,
+                               seenItems.count > previousCount {
+                                group.addTask { [resumeOffset] in await loadResume(resumeOffset) }
+                            }
                         case .libraries(let values): libraries = values
                         case .failure(let message): if let message { error = message }
                         }
@@ -1383,7 +1416,7 @@ struct NativeShelf: Identifiable, Hashable, Sendable {
                 let artwork = await startupCache.read(id: id, context: context)?.artworks ?? [:]
                 guard generation == request, !Task.isCancelled else { return }
                 await startupCache.write(id: id, value: .init(version: 1, context: context, savedAt: Date(),
-                    views: views, latest: latest, continuing: continuing, continuingTotal: continuing.count,
+                    views: views, latest: latest, continuing: continuing, continuingTotal: max(continuing.count, resumeTotal),
                     shelves: categories, artworks: artwork, selectedHeroID: nil))
             }
         } catch is CancellationError { return }
@@ -1436,11 +1469,19 @@ extension NativeHomeModel {
                 guard !Task.isCancelled, library.activeProfile?.id == profileID else { return }
                 if let poster = await topShelfPoster(for: entry, directory: directory, profileID: profileID, library: library) {
                     posters.append(poster)
+                    // Make the first poster available even if tvOS suspends the app mid-batch.
+                    if posters.count == 1, previous?.posters.isEmpty != false {
+                        guard !Task.isCancelled, library.activeProfile?.id == profileID else { return }
+                        let first = RecentTopShelf(catalogID: catalogID, profileID: profileID, posters: posters)
+                        try first.write(to: directory)
+                        previous = first
+                        TVTopShelfContentProvider.topShelfContentDidChange()
+                    }
                 } else if let cached = previous?.posters.first(where: {
                     $0.id == entry.id && !$0.filename.hasPrefix("captioned-") && !$0.filename.hasPrefix("wide-compact-")
                 }),
                           FileManager.default.fileExists(atPath: directory.appendingPathComponent(cached.filename).path) {
-                    posters.append(cached)
+                    posters.append(.init(id: entry.id, title: topShelfTitle(for: entry, library: library), filename: cached.filename))
                 }
             }
             guard !Task.isCancelled, library.activeProfile?.id == profileID else { return }
@@ -1455,8 +1496,23 @@ extension NativeHomeModel {
                 try? FileManager.default.removeItem(at: file)
             }
         } catch {
-            // Keep the last complete snapshot if the shared container cannot be updated.
+            NSLog("Top Shelf snapshot write failed (%ld)", (error as NSError).code)
         }
+    }
+
+    private func topShelfTitle(for entry: NativeMediaEntry, library: LibraryStore) -> String {
+        let card = entry.continuingItem
+        let title = card?.seriesName ?? entry.plex?.grandparentTitle ?? card?.name ?? entry.title
+        if card?.kind == "Episode" || entry.plex?.type == "episode",
+           let episode = card?.episode ?? entry.plex?.index, episode > 0 {
+            let heading = title + " " + String(format: "%02lld", episode)
+            let name = (card?.name ?? entry.title).split(whereSeparator: { $0.isNewline }).joined(separator: " ")
+                .trimmingCharacters(in: .whitespaces)
+            return name.isEmpty || name == title ? heading : heading + "." + name
+        }
+        let subtitle = card.flatMap { HomeContinuingCaption.subtitle(for: $0, cachedYear: entry.cachedYear(in: library)) }
+            ?? entry.yearText ?? "继续观看".lucentLocalized
+        return title + "\n" + subtitle
     }
 
     private func topShelfPoster(for entry: NativeMediaEntry, directory: URL, profileID: UUID?, library: LibraryStore) async -> RecentTopShelf.Poster? {
@@ -1464,10 +1520,6 @@ extension NativeHomeModel {
         guard var request = artwork.request, let url = request.url else { return nil }
         request.timeoutInterval = 8
         let imageRequest = request
-        let card = entry.continuingItem
-        let title = card?.seriesName ?? card?.name ?? entry.title
-        let subtitle = card.flatMap { HomeContinuingCaption.subtitle(for: $0, cachedYear: entry.cachedYear(in: library)) }
-            ?? entry.yearText ?? "继续观看".lucentLocalized
         let key = "\(profileID?.uuidString ?? "default")|\(artwork.cacheKey)|\(url.absoluteString)|\(artwork.fitsImage)"
         let filename = "wide-" + SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined() + ".jpg"
         let destination = directory.appendingPathComponent(filename)
@@ -1505,7 +1557,7 @@ extension NativeHomeModel {
                 }
                 try jpeg.write(to: destination, options: .atomic)
             }
-            return .init(id: entry.id, title: title + "\n" + subtitle, filename: filename)
+            return .init(id: entry.id, title: topShelfTitle(for: entry, library: library), filename: filename)
         } catch {
             return nil
         }
@@ -1553,6 +1605,7 @@ struct NativeHomeView: View {
         return !model.isDisplaying(catalog: catalog, library: library) || model.loading
     }
 
+    @State private var heroLogo: (id: String, request: URLRequest)?
     @State private var heroArtworkContext: String?
     @State private var detailArtworkSeed: (id: UUID, value: TVHomeArtworkSeed)?
     @State private var pinnedHomeArtwork: (id: String, image: LucentPlatformImage)?
@@ -1628,7 +1681,7 @@ struct NativeHomeView: View {
         return Array(shelves.first { $0.id == shelfID }?.entries.prefix(Self.homeShelfLimit) ?? [])
     }
     #endif
-    private static let homeShelfLimit = 24
+    private static let homeShelfLimit = NativeHomeModel.homeShelfLimit
     private var visibleShelves: [NativeShelf] {
         #if os(macOS)
         return shelves.filter { $0.id == "continue" } + shelves.filter { $0.id == "libraries" }
@@ -2324,7 +2377,22 @@ struct NativeHomeView: View {
         }
     }
 
+    private func serverHeroLogo(_ entry: NativeMediaEntry) -> URLRequest? {
+        guard let remote = entry.remote, let id = entry.catalog.sourceID,
+              let address = library.activeServerAddress(id) else { return nil }
+        let token: String?
+        if library.embySources.contains(where: { $0.id == id }) {
+            token = try? KeychainPasswordStore.embyToken(for: id)
+        } else if library.jellyfinSources.contains(where: { $0.id == id }) {
+            token = try? KeychainPasswordStore.jellyfinToken(for: id)
+        } else { return nil }
+        guard let token else { return nil }
+        return ServerDetailClient.logoRequest(baseAddress: address, token: token,
+            itemID: remote.type == "Episode" ? (remote.seriesId ?? remote.id) : remote.id)
+    }
+
     private func televisionHero(_ entry: NativeMediaEntry) -> some View {
+        let artwork = heroArtworkContext == "\(entry.id)|\(contentLocalizationID)" ? heroArtwork : nil
         let genres = entry.remote?.genres ?? entry.local?.metadata?.genres ?? []
         let type = genres.isEmpty
             ? (entry.isMovie ? "电影".lucentLocalized : "剧集".lucentLocalized)
@@ -2332,10 +2400,15 @@ struct NativeHomeView: View {
 
         return VStack(alignment: .leading, spacing: 20) {
             DetailTitleArtwork(
-                url: heroArtwork?.logoURL,
-                title: heroArtwork?.localizedTitle ?? entry.title,
-                maximumWidth: 500, maximumHeight: 180, foreground: .white
+                url: artwork?.logoURL,
+                title: artwork?.localizedTitle ?? entry.title,
+                fallbackRequest: heroLogo?.id == entry.id ? heroLogo?.request : nil,
+                sourceID: entry.catalog.sourceID, maximumWidth: 500, maximumHeight: 180
             )
+            .id(entry.id)
+            .task(id: "\(entry.id)|\(library.activeServerAddress(entry.catalog.sourceID) ?? "")") {
+                heroLogo = serverHeroLogo(entry).map { (id: entry.id, request: $0) }
+            }
             HStack(spacing: 18) {
                 if let rating = entry.rating, rating > 0 {
                     HStack(spacing: 7) {

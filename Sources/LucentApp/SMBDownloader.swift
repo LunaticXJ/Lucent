@@ -2,7 +2,7 @@ import Foundation
 
 enum SMBDownloader {
     static func copy(source: SMBSource, password: String?, path: String, to destination: URL,
-                     progress: @escaping @Sendable (Double) -> Void) throws {
+                     progress: @escaping @Sendable (Int64, Int64) -> Void) throws {
         try NetworkUsagePolicy.shared.requireDownloadAllowed()
         let first = try SMBScanner.readRange(source: source, password: password, path: path,
                                              offset: 0, length: 1_048_576)
@@ -18,7 +18,7 @@ enum SMBDownloader {
         if let available = try? destination.deletingLastPathComponent()
             .resourceValues(forKeys: [.volumeAvailableCapacityKey])
             .volumeAvailableCapacity,
-           first.totalSize - UInt64(existingSize) > UInt64(max(0, available - 100_000_000)) {
+           first.totalSize - UInt64(existingSize) > UInt64(max(0, available - Int(DownloadOptions.reserved))) {
             throw SMBDownloadError.insufficientSpace
         }
         guard existingSize > 0 || FileManager.default.createFile(atPath: destination.path, contents: nil) else {
@@ -33,7 +33,7 @@ enum SMBDownloader {
         } else {
             try handle.seekToEnd()
         }
-        progress(Double(offset) / Double(first.totalSize))
+        progress(Int64(offset), Int64(first.totalSize))
         while offset < first.totalSize {
             try Task<Never, Never>.checkCancellation()
             try NetworkUsagePolicy.shared.requireDownloadAllowed()
@@ -42,7 +42,7 @@ enum SMBDownloader {
             guard !next.data.isEmpty, next.totalSize == first.totalSize else { throw CocoaError(.fileReadUnknown) }
             try handle.write(contentsOf: next.data)
             offset += UInt64(next.data.count)
-            progress(Double(offset) / Double(first.totalSize))
+            progress(Int64(offset), Int64(first.totalSize))
         }
     }
 }

@@ -72,6 +72,10 @@ struct MovieDetailView: View {
         serverConnection
     }
 
+    private var titleLogoRequest: URLRequest? {
+        server.flatMap { ServerDetailClient.logoRequest(baseAddress: $0.base, token: $0.token, itemID: $0.itemID) }
+    }
+
     private func resolveServer() -> (base: String, user: String, token: String, itemID: String, sourceID: UUID)? {
         switch item.location {
         case .embyItem(let sourceID, let itemID):
@@ -89,15 +93,18 @@ struct MovieDetailView: View {
     private var source: JellyfinItem.MediaSource? { detail?.mediaSources?.first }
     private var streams: [JellyfinItem.MediaSource.Stream] { source?.mediaStreams ?? [] }
     private var video: JellyfinItem.MediaSource.Stream? { streams.first { $0.type == "Video" } }
-    private var progressSeconds: Double {
+    private var resume: LucentResumeProgress? {
         let local = library.items.first { $0.id == item.id } ?? item
-        if let updated = local.stateUpdatedAt, updated >= (detail?.remoteStateDate ?? .distantPast) { return local.resumePosition }
-        return PlaybackProgressPolicy.current.resumePosition(
-            position: Double(detail?.userData?.playbackPositionTicks ?? 0) / 10_000_000,
-            duration: detail?.runTimeTicks.map { Double($0) / 10_000_000 } ?? local.duration,
-            watched: detail?.userData?.played ?? local.watched)
+        let remoteDuration = detail?.runTimeTicks.map { Double($0) / 10_000_000 }
+        guard let detail, local.shouldUseProgress(from: detail, dated: detail.remoteStateDate) else {
+            return LucentResumeProgress(position: local.resumePosition, duration: local.duration ?? remoteDuration)
+        }
+        let duration = remoteDuration ?? local.duration
+        let position = PlaybackProgressPolicy.current.resumePosition(
+            position: Double(detail.userData?.playbackPositionTicks ?? 0) / 10_000_000,
+            duration: duration, watched: detail.userData?.played ?? false)
+        return LucentResumeProgress(position: position, duration: duration)
     }
-    private var isInProgress: Bool { progressSeconds > 0 }
 
     var body: some View {
         GeometryReader { geometry in
@@ -254,21 +261,38 @@ struct MovieDetailView: View {
             guard artworkResolved, artwork?.posterURL == nil, let detail else { return }
             Task { await loadArtwork(remote: detail) }
         }
+        #if !os(tvOS)
+        .downloadNotice($downloadFeedback)
+        #endif
         .sheet(isPresented: $overviewExpanded) {
             LucentSynopsisSheet(title: "简介", text: displayOverview ?? item.metadata?.summary ?? item.serverSummary ?? "") { overviewExpanded = false }
         }
     }
 
+    #if !os(tvOS)
+    @State private var downloadFeedback: DownloadNotice?
+    #endif
+
     private var navigationActions: some View {
         Menu {
-                        Button(item.watched ? "标记为未观看" : "标记为已看完", systemImage: item.watched ? "eye.slash" : "checkmark.circle") {
-                            if item.watched { library.markUnwatched(id: item.id) }
-                            else { library.markWatched(id: item.id) }
-                        }
-                        Button(item.isFavorite ? "取消收藏" : "收藏", systemImage: item.isFavorite ? "heart.slash" : "heart") {
-                            library.toggleFavorite(id: item.id)
-                        }
-
+            Button(item.watched ? "标记为未观看" : "标记为已看完", systemImage: item.watched ? "eye.slash" : "checkmark.circle") {
+                if item.watched { library.markUnwatched(id: item.id) }
+                else { library.markWatched(id: item.id) }
+            }
+            Button(item.isFavorite ? "取消收藏" : "收藏", systemImage: item.isFavorite ? "heart.slash" : "heart") {
+                library.toggleFavorite(id: item.id)
+            }
+            #if !os(tvOS)
+            if item.supportsDownload {
+                Button("下载", systemImage: "arrow.down.circle") {
+                    Task {
+                        let added = await library.enqueueDownloads([item.id])
+                        downloadFeedback = DownloadNotice(added: added)
+                    }
+                }
+                .disabled(library.downloadedURL(for: item) != nil || library.downloadJobs[item.id]?.active == true)
+            }
+            #endif
         } label: { Image(systemName: "ellipsis") }
         #if os(macOS)
         .menuIndicator(.hidden)
@@ -374,10 +398,11 @@ struct MovieDetailView: View {
             TVDetailHero(summary: summary, information: technicalSummary, metadata: televisionMetadata, rating: detail?.communityRating ?? item.metadata?.rating,
                          isLoading: heroLoading, isTitleLoading: !artworkResolved && featuredArtwork?.artwork == nil) {
                 DetailTitleArtwork(url: titleArtwork?.logoURL, title: titleArtwork?.localizedTitle ?? detail?.name ?? item.title,
-                                   maximumWidth: 480, maximumHeight: 160, foreground: .white)
+                                   fallbackRequest: titleLogoRequest, sourceID: server?.sourceID,
+                                   maximumWidth: 480, maximumHeight: 160)
             } actions: {
                 VStack(alignment: .leading, spacing: 20) {
-                    LucentPlayButton(resumeTime: isInProgress ? clock(progressSeconds) : nil, showsPlaybackDetails: false, isLoading: heroLoading) { play() }
+                    LucentPlayButton(resume: resume, progressFocused: detailPlayFocused, isLoading: heroLoading) { play() }
                         .focused($detailPlayFocused)
                         .prefersDefaultFocus(true, in: detailFocusScope)
                         .task(id: !heroLoading) {
@@ -408,11 +433,11 @@ struct MovieDetailView: View {
                                rating: detail?.communityRating ?? item.metadata?.rating, ink: detailInk,
                                showSynopsis: { overviewExpanded = true }) {
                 DetailTitleArtwork(url: artwork?.logoURL, title: artwork?.localizedTitle ?? detail?.name ?? item.title,
-                                   fallbackRequest: server.flatMap { ServerDetailClient.logoRequest(baseAddress: $0.base, token: $0.token, itemID: $0.itemID) }, sourceID: server?.sourceID,
-                                   maximumWidth: LucentUI.detailTitleWidth, maximumHeight: LucentUI.detailTitleHeight, foreground: detailInk)
+                                   fallbackRequest: titleLogoRequest, sourceID: server?.sourceID,
+                                   maximumWidth: LucentUI.detailTitleWidth, maximumHeight: LucentUI.detailTitleHeight)
             } actions: {
                 VStack(spacing: 8) {
-                    LucentPlayButton(resumeTime: isInProgress ? clock(progressSeconds) : nil,
+                    LucentPlayButton(resume: resume,
                                      isLoading: detail == nil && loadError == nil) { play() }
                     HStack(spacing: 42) {
                         Button {
@@ -435,13 +460,13 @@ struct MovieDetailView: View {
                 }
             }
             #else
-            VStack(spacing: 12) {
+            VStack(alignment: .detailPlayCenter, spacing: 12) {
                 Group {
                 if artworkResolved {
                     DetailTitleArtwork(url: artwork?.logoURL,
                                        title: artwork?.localizedTitle ?? detail?.name ?? item.title,
-                                       fallbackRequest: server.flatMap { ServerDetailClient.logoRequest(baseAddress: $0.base, token: $0.token, itemID: $0.itemID) }, sourceID: server?.sourceID,
-                                       maximumWidth: LucentUI.detailTitleWidth, maximumHeight: LucentUI.detailTitleHeight, foreground: detailInk)
+                                       fallbackRequest: titleLogoRequest, sourceID: server?.sourceID,
+                                       maximumWidth: LucentUI.detailTitleWidth, maximumHeight: LucentUI.detailTitleHeight)
                 } else {
                     Color.clear.frame(height: 100)
                 }
@@ -469,7 +494,7 @@ struct MovieDetailView: View {
                             .foregroundStyle(detailInk.lucentDetailSecondary(0.8))
                     }
                 }
-                LucentPlayButton(resumeTime: isInProgress ? clock(progressSeconds) : nil,
+                LucentPlayButton(resume: resume,
                                  isLoading: detail == nil && loadError == nil) { play() }
                 #if os(tvOS)
                 .prefersDefaultFocus(true, in: detailFocusScope)
@@ -564,19 +589,13 @@ struct MovieDetailView: View {
                                  isSeries: false, foreground: detailInk)
     }
 
-    private func clock(_ seconds: Double) -> String {
-        let time = Int(max(0, seconds))
-        if time >= 3600 { return String(format: "%d:%02d:%02d", time / 3600, time / 60 % 60, time % 60) }
-        return String(format: "%02d:%02d", time / 60, time % 60)
-    }
+
 
     private func play() {
-        var selected = item
-        if let ticks = detail?.userData?.playbackPositionTicks {
-            // The detail endpoint can still report 0 while local progress is ahead.
-            selected.position = max(selected.position, Double(ticks) / 10_000_000)
-        }
-        if let duration = detail?.runTimeTicks {
+        var selected = library.items.first { $0.id == item.id } ?? item
+        selected.position = resume?.position ?? 0
+        if selected.position > 0 { selected.watched = false }
+        if let duration = detail?.runTimeTicks, duration > 0 {
             selected.duration = Double(duration) / 10_000_000
         }
         onPlay(selected)

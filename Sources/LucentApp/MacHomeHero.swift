@@ -154,7 +154,7 @@ private struct MacHomeHeroCard: View {
             VStack(spacing: 9) {
                 Button(action: open) {
                     DetailTitleArtwork(url: artwork?.logoURL, title: artwork?.localizedTitle ?? entry.title,
-                                       fallbackRequest: serverLogoRequest, sourceID: entry.catalog.sourceID, maximumWidth: 300, maximumHeight: 84, foreground: .primary)
+                                       fallbackRequest: serverLogoRequest, sourceID: entry.catalog.sourceID, maximumWidth: 300, maximumHeight: 84)
                 }
                 .buttonStyle(.plain)
                 .help("查看详情")

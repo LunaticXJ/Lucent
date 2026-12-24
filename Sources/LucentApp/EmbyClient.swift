@@ -293,6 +293,16 @@ enum EmbyClient {
     }
 
     static func resume(source: EmbySource, token: String, limit: Int = 12) async throws -> BrowsePage {
+        let page = try await resumePage(source: source, token: token, startIndex: 0, limit: limit)
+        var seenSeries = Set<String>()
+        let items = page.items.filter { item in
+            guard item.type == "Episode", let seriesID = item.seriesId, !seriesID.isEmpty else { return true }
+            return seenSeries.insert(seriesID).inserted
+        }
+        return BrowsePage(items: items, totalCount: page.totalCount)
+    }
+
+    static func resumePage(source: EmbySource, token: String, startIndex: Int, limit: Int) async throws -> BrowsePage {
         var request = try makeRequest(baseAddress: source.baseAddress,
                                       path: "Users/\(source.userID)/Items", token: token)
         var components = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!
@@ -301,6 +311,7 @@ enum EmbyClient {
             URLQueryItem(name: "Filters", value: "IsResumable"),
             URLQueryItem(name: "SortBy", value: "DatePlayed"),
             URLQueryItem(name: "SortOrder", value: "Descending"),
+            URLQueryItem(name: "StartIndex", value: String(startIndex)),
             URLQueryItem(name: "Limit", value: String(limit)),
             URLQueryItem(name: "IncludeItemTypes", value: "Movie,Episode,Video"),
             URLQueryItem(name: "Fields", value: "ProductionYear"),
@@ -308,12 +319,7 @@ enum EmbyClient {
         ]
         request.url = components.url
         let page = try JSONDecoder().decode(Page.self, from: await fetch(request))
-        var seenSeries = Set<String>()
-        let items = page.items.filter { item in
-            guard item.type == "Episode", let seriesID = item.seriesId, !seriesID.isEmpty else { return true }
-            return seenSeries.insert(seriesID).inserted
-        }
-        return BrowsePage(items: items, totalCount: page.totalRecordCount)
+        return BrowsePage(items: page.items, totalCount: page.totalRecordCount)
     }
 
     static func mediaCounts(source: EmbySource, token: String) async throws -> (movies: Int, series: Int) {

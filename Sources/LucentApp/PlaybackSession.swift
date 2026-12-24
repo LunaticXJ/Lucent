@@ -140,6 +140,19 @@ final class PlaybackSession: ObservableObject {
     @Published var duration: Double = 0
     /// Furthest media position the active engine has buffered, for the seek bar's loading range.
     @Published private(set) var bufferedTime: Double = 0
+    #if os(tvOS)
+    private var preSeekBufferEnd: Double?
+    #endif
+
+    // Keep presentation separate from the engine's recovery and buffering decisions.
+    var displayedBufferedTime: Double {
+        #if os(tvOS)
+        if let previous = preSeekBufferEnd, isSeekingPlayback || awaitingSeekProgress {
+            if isSeekingPlayback || bufferedTime <= currentTime { return previous }
+        }
+        #endif
+        return bufferedTime
+    }
     let player = AVPlayer()
     private var mpvEngineStorage: MPVPlaybackEngine?
     @Published private(set) var videoScaleMode = VideoScaleMode(
@@ -169,7 +182,7 @@ final class PlaybackSession: ObservableObject {
                     guard let self else { return }
                     self.aetherRoutingLog.append(line)
                     if self.aetherRoutingLog.count > 160 { self.aetherRoutingLog.removeFirst() }
-                    if let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
+                    if let folder = PlaybackLogHistory.directory {
                         try? self.aetherRoutingLog.joined(separator: "\n").write(
                             to: folder.appendingPathComponent("AetherRouting.log"),
                             atomically: true, encoding: .utf8)
@@ -177,6 +190,10 @@ final class PlaybackSession: ObservableObject {
                 }
             }
             aetherEngineStorage = try? AetherEngine()
+            #if os(tvOS)
+            aetherEngineStorage?.backgroundPlaybackEnabled = false
+            aetherEngineStorage?.backgroundTeardownGraceSeconds = 10
+            #endif
             aetherEngineStorage?.videoGravity = videoScaleMode.videoGravity
         }
         return aetherEngineStorage
@@ -213,6 +230,38 @@ final class PlaybackSession: ObservableObject {
     private var timeObserver: Any?
     private var scopedURL: URL?
     private var smbServer: RangeHTTPServer?
+    struct TransferSample {
+        let proxy: Int64
+        let reader: Int64
+        let stream: Int64
+        let mpvRate: Double?
+        let time = ProcessInfo.processInfo.systemUptime
+
+        var hasReceivedData: Bool { proxy > 0 || reader > 0 || stream > 0 || mpvRate != nil }
+
+        func speed(since last: Self) -> Double? {
+            let elapsed = time - last.time
+            guard elapsed > 0, elapsed < 2 else { return nil }
+            let received = max(0, proxy - last.proxy) + max(0, reader - last.reader) + max(0, stream - last.stream)
+            return received > 0 ? Double(received) / elapsed : mpvRate
+        }
+    }
+
+    func transferSample() -> TransferSample {
+        let proxy = smbServer?.networkBytes ?? 0
+        let direct = useAether ? aetherEngineStorage?.directNetworkBytes ?? 0 : 0
+        let native = useAether ? aetherAVPlayer : player
+        var stream: Int64 = 0
+        if !useMPV, direct == 0, let item = native?.currentItem,
+           let url = (item.asset as? AVURLAsset)?.url, !url.isFileURL,
+           let host = url.host, !["localhost", "127.0.0.1", "::1", "[::1]"].contains(host) {
+            for event in item.accessLog()?.events ?? [] {
+                stream += max(0, event.numberOfBytesTransferred)
+            }
+        }
+        return TransferSample(proxy: proxy, reader: direct, stream: stream,
+                              mpvRate: useMPV ? mpvEngineStorage?.directNetworkSpeed : nil)
+    }
     private var loadingTask: Task<Void, Never>?
     private var subtitleTask: Task<Void, Never>?
     private var subtitleDeliveryTask: Task<Void, Never>?
@@ -249,6 +298,28 @@ final class PlaybackSession: ObservableObject {
     private var isClosed = false
     private var sourceLoadGeneration = UUID()
     private let item: MediaItem
+    var needsReshapedStill: Bool {
+        let profile = aetherEngineStorage?.sourceDVProfile ?? activeDolbyVisionProfile
+        if let profile { return profile == 5 || profile == 10 }
+        return serverDolbyVision || diagnostics.detectedDolbyVision || aetherEngineStorage?.videoFormat == .dolbyVision
+    }
+
+    var resumeFrameKey: String {
+        let profile = library?.activeProfileID?.uuidString ?? "default"
+        return "sdr-v2|\(profile)|\(item.id)|\(serverMediaSourceID ?? "default")|\(plexPartID ?? -1)|\(plexMediaIndex)"
+    }
+
+    private static var recentEmbyVersion: (key: String, date: Date, version: JellyfinItem.MediaSource)?
+
+    private var vodSegments: Int? {
+        PlaybackBufferPolicy.current.vodSegments(route: NetworkUsagePolicy.shared.route)
+    }
+
+    private var aetherSegments: Int? {
+        // Aether clamps to four segments. Keep cellular at its minimum.
+        NetworkUsagePolicy.shared.route == .cellular ? 4 : vodSegments
+    }
+
     private let serverMediaSourceID: String?
     private var activeEmbyMediaSourceID: String?
     private let serverContainer: String?
@@ -260,8 +331,6 @@ final class PlaybackSession: ObservableObject {
     private var automaticTranscodeBitrate: Int?
     private var directPlaybackFailure: String?
     private var directReconnectAttempts = 0
-    private var lastMPVAdvanceAt = Date()
-    private var lastMPVPosition: Double = 0
     private var audioStreamIndex: Int?
     private var subtitleStreamIndex: Int?
     private let plexPartID: Int?
@@ -504,7 +573,25 @@ final class PlaybackSession: ObservableObject {
                 }
                 var activeServer: RangeHTTPServer?
                 do {
-                    let versions = try? await EmbyClient.versions(source: source, token: token, itemID: itemID)
+                    // Reuse only the last authenticated version in this process.
+                    // Refresh its metadata while the local range server starts.
+                    let key = "\(sourceID)|\(source.userID)|\(itemID)|\(self?.serverMediaSourceID ?? "default")"
+                    let recent = Self.recentEmbyVersion
+                    let canResume = (self?.currentTime ?? 0) > 0 && self?.vodSegments != nil && recent?.key == key &&
+                        Date().timeIntervalSince(recent?.date ?? .distantPast) < 300 &&
+                        LocalMediaCache.shared.videoLimitGB > 0
+                    let requestedID = self?.serverMediaSourceID
+                    let refresh = Task {
+                        let result = try? await EmbyClient.versions(source: source, token: token, itemID: itemID)
+                        if let version = result?.first(where: { $0.id == requestedID }) ?? result?.first,
+                           version.id != nil, requestedID == nil || requestedID == version.id {
+                            Self.recentEmbyVersion = (key, Date(), version)
+                        } else if Self.recentEmbyVersion?.key == key {
+                            Self.recentEmbyVersion = nil
+                        }
+                        return result
+                    }
+                    let versions = canResume ? recent.map { [$0.version] } : await refresh.value
                     guard !Task.isCancelled, let self, self.sourceLoadGeneration == generation else { return }
                     let selected = versions?.first(where: { $0.id == self.serverMediaSourceID })
                         ?? versions?.first
@@ -523,10 +610,12 @@ final class PlaybackSession: ObservableObject {
                     // A STRM entry names a link, not the linked video's container.
                     // Expose it as an opaque stream so MPV probes the actual bytes.
                     let container = declaredContainer.lowercased() == "strm" ? "bin" : declaredContainer
+                    var cacheKey = "emby|\(sourceID)|\(itemID)|\(mediaSourceID ?? "default")"
+                    cacheKey += "|\(source.userID)|\(selected?.size ?? -1)"
                     let server = RangeHTTPServer(fileExtension: container,
-                        cacheKey: "emby|\(sourceID)|\(itemID)|\(mediaSourceID ?? "default")",
+                        cacheKey: cacheKey,
                         maxReadAttempts: 1,
-                        blockLength: 1_048_576,
+                        blockLength: RangeHTTPServer.embyBlockLength,
                         readRange: { offset, length in
                             try EmbyClient.readRange(source: source, token: token, itemID: itemID,
                                                      offset: offset, length: length,
@@ -684,6 +773,15 @@ final class PlaybackSession: ObservableObject {
         }
     }
 
+    // Share the same authenticated byte cache for inspection, AVPlayer and
+    // Aether. Keep playlists, transcodes and opaque redirects on their origin.
+    private func cachedPlaybackURL(_ url: URL) -> URL {
+        guard vodSegments != nil, embyAetherProxyURL != nil,
+              LocalMediaCache.shared.videoLimitGB > 0,
+              !["bin", "strm", "m3u8", "mpd"].contains(url.pathExtension.lowercased()) else { return url }
+        return mpvPlaybackURL(url)
+    }
+
     private func play(url: URL, probe: SourceProbe? = nil, probeAttempted: Bool = false) {
         guard !isClosed else { return }
         // File suffixes do not establish native compatibility: MP4 can contain hev1.
@@ -694,7 +792,7 @@ final class PlaybackSession: ObservableObject {
             nativeInspectionTask?.cancel()
             isPreparing = true
             let generation = sourceLoadGeneration
-            let asset = AVURLAsset(url: url)
+            let asset = AVURLAsset(url: cachedPlaybackURL(url))
             nativeInspectionTask = Task { [weak self] in
                 let info = await withTaskCancellationHandler {
                     await NativePlaybackMediaInfo.read(asset: asset, selectedAudioSubtype: nil)
@@ -809,10 +907,10 @@ final class PlaybackSession: ObservableObject {
         if nativeEnhancedRoute {
             // Aether's hev1 remuxer also uses libavformat. Give it the same
             // system-network-backed file bytes that avoid the observed CDN TLS failure.
-            let nativeURL = requiresHEVCRemux ? mpvPlaybackURL(url) : url
+            let nativeURL = requiresHEVCRemux ? mpvPlaybackURL(url) : cachedPlaybackURL(url)
             if nativeURL == embyAetherProxyURL {
                 diagnostics.delivery = "Emby · 本机 Range 代理"
-                handoverTrace("Aether hev1 transport=system-range")
+                handoverTrace("Aether transport=system-range")
             }
             playWithAether(url: nativeURL)
             return
@@ -822,7 +920,13 @@ final class PlaybackSession: ObservableObject {
             return
         }
         player.allowsExternalPlayback = true
-        let playerItem = AVPlayerItem(url: url)
+        let playbackURL = cachedPlaybackURL(url)
+        if playbackURL == embyAetherProxyURL { diagnostics.delivery = "Emby · 本机 Range 代理" }
+        let playerItem = AVPlayerItem(url: playbackURL)
+        if !url.isFileURL, !["m3u8", "mpd"].contains(url.pathExtension.lowercased()) {
+            if NetworkUsagePolicy.shared.route == .cellular { playerItem.preferredForwardBufferDuration = 12 }
+            else if let vodSegments { playerItem.preferredForwardBufferDuration = Double(vodSegments * 4) }
+        }
         playerItem.preferredPeakBitRate = preferredPeakBitRate
         player.replaceCurrentItem(with: playerItem)
         playerItemStatusObservation = playerItem.observe(\.status, options: [.new]) { [weak self] item, _ in
@@ -1189,7 +1293,7 @@ final class PlaybackSession: ObservableObject {
         let line = "\(Date().timeIntervalSince1970) \(event) flags A=\(useAether) M=\(useMPV) reverse=\(switchingToAether) task=\(mpvTransitionTask != nil) preparing=\(isPreparing) pending=\(aetherInitialLoadPending) surface=\(aetherSurfaceReady) time=\(currentTime) native=[state=\(String(describing: native?.state)) time=\(native?.currentTime ?? -1) rate=\(av?.rate ?? -1) volume=\(native?.volume ?? -1) muted=\(av?.isMuted ?? false) delivery=\(String(describing: native?.audioDelivery))] mpv=[\(mpvEngineStorage?.diagnosticState ?? "nil")] error=\(message ?? "none")"
         auditLines.append(line)
         NSLog("Lucent audit %@", line)
-        if let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
+        if let folder = PlaybackLogHistory.directory {
             try? auditLines.joined(separator: "\n").write(to: folder.appendingPathComponent("PlaybackAudit.log"), atomically: true, encoding: .utf8)
         }
     }
@@ -1256,6 +1360,7 @@ final class PlaybackSession: ObservableObject {
                                   objectAudioRendering: .apac(layout), confirmAtmos: true,
                                   preferredAudioLanguages: audioStreamIndex == nil ? LocalizationPreferences.current.audioTrackLanguages : [],
                                   preferredSubtitleLanguages: hasSidecarSubtitle || subtitleStreamIndex != nil ? [] : LocalizationPreferences.current.subtitleTrackLanguages,
+                                  forwardBufferSegments: aetherSegments,
                                   autoplay: false)
         aetherLoadTask = Task { [weak self] in
             do {
@@ -1363,10 +1468,10 @@ final class PlaybackSession: ObservableObject {
         let time = engine.currentTime
         let length = engine.duration
         if length.isFinite && length > 0 { duration = length }
-        guard observeProgress(time, ready: engine.isSessionReady && engine.state != .loading && engine.state != .seeking) else { return }
-        currentTime = time
         bufferedTime = engine.bufferedPosition
         isBuffering = engine.isBuffering
+        guard observeProgress(time, ready: engine.isSessionReady && engine.state != .loading && engine.state != .seeking) else { return }
+        currentTime = time
         if chapters.isEmpty, !engine.mediaChapters.isEmpty {
             chapters = engine.mediaChapters.map { .init(index: $0.id, title: $0.name, start: $0.startSeconds) }
             if segments.isEmpty { segments = PlaybackSegmentClient.fromChapters(chapters, duration: duration) }
@@ -1530,7 +1635,7 @@ final class PlaybackSession: ObservableObject {
                         options: LoadOptions(preferDualLayerDolbyVision: false,
                                              objectAudioRendering: .apac(layout), confirmAtmos: true,
                                              preferredAudioLanguages: [],
-                                             preferredSubtitleLanguages: [], autoplay: false))
+                                             preferredSubtitleLanguages: [], forwardBufferSegments: self.aetherSegments, autoplay: false))
                     try check()
                     guard native.videoRoute == .loopback || native.videoRoute == .remoteBypass else {
                         throw self.handoverError("目标未能建立原生画面路径")
@@ -1790,8 +1895,6 @@ final class PlaybackSession: ObservableObject {
         }
         mpvResumePosition = consumeResumePosition()
         useMPV = true
-        lastMPVAdvanceAt = Date()
-        lastMPVPosition = 0
         let sourceURL = mpvPlaybackURL(url)
         if sourceURL == embyAetherProxyURL {
             diagnostics.delivery = "Emby · 本机 Range 代理"
@@ -1806,6 +1909,9 @@ final class PlaybackSession: ObservableObject {
 
     private func tickMPV() {
         guard useMPV, let mpvEngine else { return }
+        #if !os(iOS)
+        if returningFromBackground && playbackRequested && !useAether { return }
+        #endif
         mpvEngine.pollEvents()
         if switchingToAether && handoverLanding != nil { return }
         if let playbackError = mpvEngine.playbackError {
@@ -1847,24 +1953,17 @@ final class PlaybackSession: ObservableObject {
         if videoReady { persistPlaybackMedia(mpvEngine.mediaInfo, streams:mpvEngine.persistentStreams) }
         updateDiagnostics(mpvEngine.mediaInfo, observed: videoReady || mediaDuration > 0,
                           nativeOutput: false, preserveSpecificHDR: true)
-        guard observeProgress(seconds, ready: videoReady && !mpvEngine.isBuffering) else { return }
+        // Cache state advances even while the playback clock is blocked.
+        isBuffering = mpvEngine.isBuffering
+        isSeekingPlayback = mpvEngine.isSeeking
+        bufferedTime = max(seconds, mpvEngine.bufferedEnd)
+        guard observeProgress(seconds, ready: videoReady && !isBuffering) else { return }
         if videoReady { isPreparing = false }
         if chapters.isEmpty, !mpvEngine.chapters.isEmpty {
             chapters = mpvEngine.chapters
             if segments.isEmpty { segments = PlaybackSegmentClient.fromChapters(chapters, duration: duration) }
         }
         currentTime = seconds
-        bufferedTime = max(seconds, mpvEngine.bufferedEnd)
-        isBuffering = mpvEngine.isBuffering
-        isSeekingPlayback = mpvEngine.isSeeking
-        if abs(seconds - lastMPVPosition) > 0.1 {
-            lastMPVPosition = seconds
-            lastMPVAdvanceAt = Date()
-        } else if isBuffering, directPlaybackFailure != nil,
-                  Date().timeIntervalSince(lastMPVAdvanceAt) > 8 {
-            if retryDirectMPV() { return }
-            message = "外部视频连接持续中断：\(directPlaybackFailure ?? "未知错误")"
-        }
         if !mpvAttachedSubtitle, let nativeSubtitleURL, duration > 0 {
             mpvEngine.addSubtitle(nativeSubtitleURL)
             mpvAttachedSubtitle = true
@@ -1920,8 +2019,9 @@ final class PlaybackSession: ObservableObject {
         mpvResumePosition = progressTracker.recoveryPosition
         progressTracker.beginLoad(at: mpvResumePosition)
         handoverTrace("Emby direct reconnect \(directReconnectAttempts) at \(mpvResumePosition)")
+        mpvAttachedAudio = false
+        mpvAttachedSubtitle = false
         mpvVideoReady = false
-        lastMPVAdvanceAt = Date()
         mpvEngine.load(mpvPlaybackURL(activePlaybackURL), startPosition: mpvResumePosition, paused: !playbackRequested)
         mpvResumePosition = 0
         return true
@@ -1988,6 +2088,9 @@ final class PlaybackSession: ObservableObject {
         let generation = UUID()
         seekGeneration = generation
         smbServer?.cancelPreload()
+        #if os(tvOS)
+        preSeekBufferEnd = displayedBufferedTime
+        #endif
         bufferedTime = 0
         mpvSeekResumeGeneration = nil
         clearPreview()
@@ -2156,30 +2259,123 @@ final class PlaybackSession: ObservableObject {
         togglePlayback()
     }
 
-    #if os(iOS) || os(tvOS)
     private var returningFromBackground = false
 
-    func markPlaybackBackgrounded() {
+    func pauseNativeForDeparture() {
+        guard !isClosed, !didFinish, !useMPV, playbackRequested,
+              engineSwitchTarget == nil, !isPreparing, !isSeekingPlayback else { return }
         returningFromBackground = true
+        if useAether { aetherEngineStorage?.pause() }
+        else { player.pause() }
     }
 
-    func restorePlaybackAfterBackground() {
-        guard returningFromBackground else { return }
-        returningFromBackground = false
-        guard playbackRequested, !isClosed, !didFinish, !currentEngineHasFailed,
-              engineSwitchTarget == nil, !isPreparing, !isSeekingPlayback else { return }
+    func markPlaybackBackgrounded() {
+        guard !isClosed, !didFinish else { return }
+        returningFromBackground = true
+        #if !os(iOS)
+        handoverTrace("background route=\(diagnostics.engine.rawValue) requested=\(playbackRequested) buffered=\(bufferedTime)")
+        // Native video pauses on departure. MPV needs an explicit pause here.
+        if playbackRequested, useMPV, !useAether, engineSwitchTarget == nil,
+           let engine = mpvEngineStorage, !engine.isIdle, !engine.ended {
+            engine.setPaused(true)
+        }
+        #endif
+    }
 
-        // The engine can pause during suspension without changing playback intent.
-        let native = useAether ? aetherAVPlayer : player
-        if useMPV ? mpvEngineStorage?.isPaused == true
-            : (native?.timeControlStatus == .paused || (useAether && aetherEngineStorage?.state == .paused)) {
+    private var recoveryBufferedEnd: Double {
+        if useMPV { return mpvEngineStorage?.bufferedEnd ?? bufferedTime }
+        if useAether { return aetherEngineStorage?.bufferedPosition ?? bufferedTime }
+        return Self.bufferedEnd(of: player.currentItem, at: currentTime)
+    }
+
+    func restorePlaybackAfterBackground() async {
+        guard returningFromBackground, playbackRequested, !isClosed, !didFinish else { return }
+        returningFromBackground = false
+        let generation = sourceLoadGeneration
+        let handover = handoverGeneration
+        var seek = seekGeneration
+        func stillCurrent() -> Bool {
+            !Task.isCancelled && !isClosed && !didFinish && playbackRequested &&
+                generation == sourceLoadGeneration && handover == handoverGeneration && seek == seekGeneration &&
+                !userIsScrubbing && engineSwitchTarget == nil && !returningFromBackground
+        }
+        guard stillCurrent() else { return }
+        #if os(tvOS) || os(iOS)
+        if useAether, let engine = aetherEngineStorage, engine.needsForegroundVideoRestore {
+            // The mobile and TV backends park its track selection and playhead on suspension.
+            // play() alone cannot revive a released video pipeline.
+            handoverTrace("foreground restoring parked Aether video")
+            do {
+                try await engine.reloadAtCurrentPosition()
+                guard stillCurrent(), engine === aetherEngineStorage else { return }
+                aetherAVPlayer = engine.currentAVPlayer
+                try await waitForAetherSession(engine)
+                guard stillCurrent(), engine === aetherEngineStorage else { return }
+            } catch {
+                guard stillCurrent(), engine === aetherEngineStorage else { return }
+                handoverTrace("foreground Aether restore failed code=\((error as NSError).code)")
+                retryPlayback()
+                return
+            }
+        }
+        #endif
+        var recovery = ForegroundPlaybackRecovery(position: progressTracker.recoveryPosition,
+                                                   bufferedEnd: recoveryBufferedEnd)
+        if !currentEngineHasFailed, !useMPV || mpvEngineStorage?.isIdle == false {
+            #if os(tvOS)
+            if !useMPV && !useAether {
+                handoverTrace("foreground native status=\(player.timeControlStatus.rawValue) buffered=\(recoveryBufferedEnd)")
+                // Leave an already advancing or prerolling item alone.
+                if player.timeControlStatus == .paused { applyPlaybackIntent() }
+            } else {
+                applyPlaybackIntent()
+            }
+            #else
             applyPlaybackIntent()
+            #endif
+        }
+        while stillCurrent() {
+            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+            guard stillCurrent() else { return }
+            let action = recovery.sample(clock: progressTracker.recoveryPosition,
+                                         buffered: recoveryBufferedEnd, seeking: isSeekingPlayback,
+                                         failed: currentEngineHasFailed)
+            switch action {
+            case .resumed:
+                handoverTrace("foreground resumed existing session")
+                return
+            case .wait:
+                continue
+            case .reactivateAudio:
+                do { try await activatePlaybackAudio() }
+                catch { handoverTrace("foreground audio activation failed: \(error.localizedDescription)") }
+                guard stillCurrent() else { return }
+                applyPlaybackIntent()
+            case .reposition:
+                // Ask the current demuxer for the checkpoint before discarding
+                // any transport. Never redirect a live stream or a pending seek.
+                if !isPreparing, duration > 0, recovery.position > 0,
+                   !useMPV || mpvEngineStorage?.isSeekable == true {
+                    handoverTrace("foreground reposition on existing engine")
+                    performSeek(to: recovery.position, resumeAfterSeek: false, interactive: false)
+                    seek = seekGeneration
+                }
+                applyPlaybackIntent()
+            case .reopen:
+                if useMPV, !useAether, currentEngineHasFailed, retryDirectMPV() {
+                    message = nil
+                    recovery = ForegroundPlaybackRecovery(position: progressTracker.recoveryPosition, bufferedEnd: 0)
+                    continue
+                }
+                handoverTrace("foreground exhausted recovery failed=\(currentEngineHasFailed)")
+                retryPlayback()
+                return
+            }
         }
     }
-    #endif
 
     func synchronizeSystemTransport() {
-        guard !isClosed, engineSwitchTarget == nil, !isPreparing,
+        guard !returningFromBackground, !isClosed, engineSwitchTarget == nil, !isPreparing,
               !isSeekingPlayback, !isBuffering, !didFinish else { return }
         if useMPV {
             if let engine = mpvEngineStorage, engine.hasVideoOutput, !engine.isSeeking, !engine.isBuffering { setSystemPlayback(!engine.isPaused) }
@@ -2225,9 +2421,13 @@ final class PlaybackSession: ObservableObject {
         resetPreview()
         guard !isClosed else { return }
         isClosed = true
+        returningFromBackground = false
         sourceLoadGeneration = UUID()
         // Capture the owner before clearing the handover direction. During a
         // reverse warm-up native is enabled but still at zero; MPV owns time.
+        #if os(tvOS)
+        if let smbServer { handoverTrace(smbServer.transferSummary) }
+        #endif
         let finalPosition = positionForStop()
         let finalDuration = duration > 0 ? duration : nil
         handoverTrace("close checkpoint=\(finalPosition.map(String.init(describing:)) ?? "unchanged") resume=\(progressTracker.recoveryPosition)")

@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import os
 
 enum PlaybackBufferPolicy: String, CaseIterable, Sendable {
     case automatic, fast, balanced, smooth, large
@@ -17,21 +18,66 @@ enum PlaybackBufferPolicy: String, CaseIterable, Sendable {
         }
     }
 
-    var mpvOptions: String {
-        let policy: Self = NetworkUsagePolicy.shared.route == .cellular ? .fast : self
+    struct Buffer: Equatable {
+        let seconds: Int
+        let mib: Int
+        let recovery: Int
+        var back: Int { min(64, mib / 5) }
+        var options: String {
+            "cache=yes,cache-secs=\(seconds),demuxer-max-bytes=\(mib)MiB,demuxer-max-back-bytes=\(back)MiB,cache-pause-initial=no,cache-pause-wait=\(recovery)"
+        }
+    }
+
+    static var memoryLimitMiB: Int {
+        #if os(macOS)
+        return min(1024, Int(ProcessInfo.processInfo.physicalMemory >> 24))
+        #else
+        // Leave room for decoder surfaces, artwork and other active sessions.
+        let remaining = Int(os_proc_available_memory() >> 20)
+        return min(640, max(16, remaining / 3))
+        #endif
+    }
+
+    func buffer(cellular: Bool, limit: Int, bytesPerSecond: Double = 0, slow: Bool = false, route: NetworkUsagePolicy.Route? = nil) -> Buffer {
         let seconds: Int, mib: Int, recovery: Int
-        switch policy {
+        switch cellular ? Self.fast : self {
         case .fast: (seconds, mib, recovery) = (12, 32, 1)
-        case .automatic, .balanced: (seconds, mib, recovery) = (45, 96, 2)
-        case .smooth: (seconds, mib, recovery) = (75, 128, 3)
-        case .large: (seconds, mib, recovery) = (120, 160, 4)
+        case .balanced: (seconds, mib, recovery) = (60, 192, 2)
+        case .smooth: (seconds, mib, recovery) = (120, 384, 3)
+        case .large: (seconds, mib, recovery) = (240, 640, 4)
+        case .automatic:
+            seconds = route.flatMap { vodSegments(route: $0) }.map { $0 * 4 } ?? (slow ? 120 : 90)
+            recovery = 2
+            // Round up in 32 MiB steps to absorb variable bitrate peaks.
+            let target = bytesPerSecond * Double(seconds) / (32 * 1_048_576)
+            mib = target.isFinite ? Int(min(16, max(8, target.rounded(.up)))) * 32 : 256
         }
         #if os(macOS)
-        let budget = mib * 2
+        let budget = cellular || self == .fast ? mib : mib * 2
         #else
         let budget = mib
         #endif
-        return "cache=yes,cache-secs=\(seconds),demuxer-max-bytes=\(budget)MiB,demuxer-max-back-bytes=\(budget / 4)MiB,cache-pause-initial=no,cache-pause-wait=\(recovery)"
+        return Buffer(seconds: seconds, mib: min(limit, budget), recovery: recovery)
+    }
+
+    // Aether defaults to ten ~4 s segments. Keep its default on unknown
+    // paths and avoid speculative long reads on metered connections.
+    func vodSegments(route: NetworkUsagePolicy.Route) -> Int? {
+        guard route == .wifi || route == .wired else { return nil }
+        switch self {
+        case .fast: return 4
+        case .balanced: return 15
+        case .smooth: return 45
+        case .large: return 60
+        case .automatic:
+            #if os(macOS)
+            return route == .wired ? 60 : 45
+            #elseif os(iOS)
+            return route == .wired ? 36 : 30
+            #else
+            return 36
+            #endif
+        }
     }
 
     func lookahead(route: NetworkUsagePolicy.Route, throughput: Double) -> Int {
@@ -41,7 +87,10 @@ enum PlaybackBufferPolicy: String, CaseIterable, Sendable {
         case .balanced: return 1
         case .smooth: return 2
         case .large: return 3
-        case .automatic: return throughput > 0 && throughput < 8 * 1_048_576 ? 2 : 1
+        case .automatic:
+            // One demand read plus up to three aligned blocks on unmetered routes.
+            // Reduce speculative work when a block takes over a second to arrive.
+            return throughput > 0 && throughput < 1_048_576 ? 2 : 3
         }
     }
 }
@@ -54,6 +103,14 @@ final class RangeHTTPServer: @unchecked Sendable {
     private let onReadFailure: (@Sendable (Error) -> Void)?
     private let maxReadAttempts: Int
     private let blockLength: Int
+    static let embyBlockLength = 4 * 1_048_576
+    private var smallRangesOnly = false
+    private var streamBlockLength: Int {
+        let route = NetworkUsagePolicy.shared.route
+        guard blockLength > 1_048_576, route == .wifi || route == .wired,
+              policy == .automatic || policy == .large || policy == .smooth else { return min(blockLength, 1_048_576) }
+        return blockLength
+    }
     private let fileExtension: String
     private let cacheKey: String?
     private let token = UUID().uuidString
@@ -77,6 +134,72 @@ final class RangeHTTPServer: @unchecked Sendable {
     }
     private var reads: [Request: Read] = [:]
     private var throughput: Double = 0
+    private var receivedBytes: Int64 = 0
+    #if os(tvOS)
+    private var meterStart: TimeInterval?
+    private var meterBytes: Int64 = 0
+    private var peakRate: Double = 0
+    var transferSummary: String {
+        lock.withLock {
+            String(format: "range received=%.1f MB peak=%.2f MB/s prefetchHits=%d smallOnly=%d",
+                   Double(receivedBytes) / 1e6, peakRate / 1e6, preloadedReads, smallRangesOnly ? 1 : 0)
+        }
+    }
+    #endif
+    var networkBytes: Int64 { lock.withLock { receivedBytes } }
+
+    private func recordTransfer(_ count: Int) {
+        lock.withLock {
+            receivedBytes += Int64(count)
+            #if os(tvOS)
+            let now = ProcessInfo.processInfo.systemUptime
+            if let start = meterStart, now - start >= 1 {
+                peakRate = max(peakRate, Double(receivedBytes - meterBytes) / (now - start))
+                meterBytes = receivedBytes
+                meterStart = now
+            } else if meterStart == nil { meterStart = now }
+            #endif
+        }
+    }
+
+    // Count only upstream fetches. A cache hit or a second consumer joining
+    // the same read must not contribute to the network meter.
+    private func fetchRemote(_ offset: UInt64, _ length: Int) throws -> SMBScanner.RangeResult {
+        if length <= 1_048_576 { return try fetchPart(offset, length) }
+        if !lock.withLock({ smallRangesOnly }) {
+            do {
+                let part = try fetchPart(offset, length)
+                if part.data.count == length { return part }
+            } catch let error as HTTPRangeError {
+                switch error {
+                case .unsupported, .httpStatus(400), .httpStatus(413), .httpStatus(416): break
+                default: throw error
+                }
+            }
+            lock.withLock { smallRangesOnly = true }
+        }
+        // Preserve the scheduled request boundaries so narrower upstream reads
+        // cannot overlap the next in-flight prefetch or strand its result.
+        var data = Data()
+        var total: UInt64 = 0
+        while data.count < length {
+            try RangeCancellation.current?.check()
+            let part = try fetchPart(offset + UInt64(data.count), min(length - data.count, 1_048_576))
+            guard !part.data.isEmpty else { throw HTTPRangeError.unsupported }
+            total = part.totalSize
+            data.append(part.data)
+        }
+        return .init(data: data, totalSize: total)
+    }
+
+    private func fetchPart(_ offset: UInt64, _ length: Int) throws -> SMBScanner.RangeResult {
+        let token = RangeCancellation.current
+        token?.onVideoBytes = { [weak self] count in self?.recordTransfer(count) }
+        defer { token?.onVideoBytes = nil }
+        let result = try readRange(offset, length)
+        if token?.usedHTTP != true { recordTransfer(result.data.count) }
+        return result
+    }
     private var joinedReads = 0
     private var preloadedReads = 0
     private var generation: UInt64 = 0
@@ -104,7 +227,7 @@ final class RangeHTTPServer: @unchecked Sendable {
         asyncReadRange = nil
         self.onReadFailure = onReadFailure
         self.maxReadAttempts = max(1, maxReadAttempts)
-        self.blockLength = min(1_048_576, max(65_536, blockLength))
+        self.blockLength = min(4 * 1_048_576, max(65_536, blockLength))
     }
 
     init(fileExtension: String, cacheKey: String? = nil,
@@ -281,8 +404,10 @@ final class RangeHTTPServer: @unchecked Sendable {
                     // source has actually supplied the first block. Otherwise a
                     // failed signed CDN redirect looks like endless buffering.
                     let epoch = self.lock.withLock { self.generation }
-                    let firstLength = Int(min(UInt64(self.blockLength) - requested.start % UInt64(self.blockLength), length))
-                    let first = try await self.read(Request(offset: requested.start, length: firstLength))
+                    let initial = UInt64(min(self.blockLength, 1_048_576))
+                    let firstLength = Int(min(initial - requested.start % initial, length))
+                    let first = try await self.readStreamBlock(connection, offset: requested.start,
+                                                               length: firstLength, end: requested.end, epoch: epoch)
                     guard self.isActive(connection) else { return }
                     guard !first.data.isEmpty, UInt64(first.data.count) <= length else {
                         self.sendError(connection, status: "502 Bad Gateway")
@@ -384,7 +509,7 @@ final class RangeHTTPServer: @unchecked Sendable {
             let start = ProcessInfo.processInfo.systemUptime
             let result = try await self.readWithRetryAsync(offset: request.offset, length: request.length)
             let elapsed = ProcessInfo.processInfo.systemUptime - start
-            if elapsed > 0.01, result.data.count >= self.blockLength {
+            if elapsed > 0.01, result.data.count >= min(self.blockLength, 1_048_576) {
                 let speed = Double(result.data.count) / elapsed
                 self.lock.withLock {
                     self.throughput = self.throughput == 0 ? speed : self.throughput * 0.75 + speed * 0.25
@@ -395,24 +520,32 @@ final class RangeHTTPServer: @unchecked Sendable {
         return Read(task: task, owner: owner)
     }
 
+    // Pipeline the first GET block too. Size probes and HEAD requests stay single reads.
+    private func readStreamBlock(_ connection: NWConnection, offset: UInt64, length: Int,
+                                 end: UInt64, epoch: UInt64) async throws -> SMBScanner.RangeResult {
+        let route = NetworkUsagePolicy.shared.route
+        let depth = cacheKey == nil ? 0 : policy.lookahead(
+            route: route, throughput: lock.withLock { self.throughput })
+        let span = UInt64(streamBlockLength)
+        var ahead: [Request] = []
+        var cursor = offset + UInt64(length)
+        while cursor <= end, ahead.count < depth {
+            let size = Int(min(span, end - cursor + 1))
+            ahead.append(Request(offset: cursor, length: size))
+            cursor += UInt64(size)
+        }
+        return try await read(Request(offset: offset, length: length),
+                              ahead: ahead, owner: ObjectIdentifier(connection), epoch: epoch)
+    }
+
     private func sendBytes(_ connection: NWConnection, offset: UInt64, end: UInt64, epoch: UInt64) {
         guard offset <= end, isActive(connection) else { connection.cancel(); return }
         Task { [weak self] in
             guard let self else { return }
             do {
-                let length = Int(min(UInt64(self.blockLength), end - offset + 1))
-                let route = NetworkUsagePolicy.shared.route
-                let depth = self.cacheKey == nil ? 0 : self.policy.lookahead(
-                    route: route, throughput: self.lock.withLock { self.throughput })
-                var ahead: [Request] = []
-                var cursor = offset + UInt64(length)
-                while cursor <= end, ahead.count < depth {
-                    let size = Int(min(UInt64(self.blockLength), end - cursor + 1))
-                    ahead.append(Request(offset: cursor, length: size))
-                    cursor += UInt64(size)
-                }
-                let result = try await self.read(Request(offset: offset, length: length),
-                                                 ahead: ahead, owner: ObjectIdentifier(connection), epoch: epoch)
+                let length = Int(min(UInt64(self.streamBlockLength), end - offset + 1))
+                let result = try await self.readStreamBlock(connection, offset: offset, length: length,
+                                                            end: end, epoch: epoch)
                 guard self.isActive(connection) else { return }
                 guard !result.data.isEmpty else { connection.cancel(); return }
                 self.logBlock(offset: offset, count: result.data.count, first: false)
@@ -459,8 +592,9 @@ final class RangeHTTPServer: @unchecked Sendable {
                 let result: SMBScanner.RangeResult
                 if let cacheKey {
                     result = try LocalMediaCache.shared.readRange(key: cacheKey, offset: offset,
-                        length: length, fetch: readRange)
-                } else { result = try readRange(offset, length) }
+                        length: length, coalesce: length > 1_048_576 && blockLength > 1_048_576,
+                        fetch: fetchRemote)
+                } else { result = try fetchRemote(offset, length) }
                 lock.withLock { cachedTotalSize = result.totalSize }
                 return result
             }
@@ -490,6 +624,11 @@ final class RangeHTTPServer: @unchecked Sendable {
                 }
             } onCancel: { token.cancel() }
         }
+        func fetch(_ start: UInt64, _ count: Int) async throws -> SMBScanner.RangeResult {
+            let result = try await asyncReadRange(start, count)
+            recordTransfer(result.data.count)
+            return result
+        }
         var lastError: Error = RangeHTTPError.cancelled
         for attempt in 0..<maxReadAttempts {
             try Task.checkCancellation()
@@ -499,8 +638,8 @@ final class RangeHTTPServer: @unchecked Sendable {
                 let result: SMBScanner.RangeResult
                 if let cacheKey {
                     result = try await LocalMediaCache.shared.readRange(key: cacheKey,
-                        offset: offset, length: length, fetch: asyncReadRange)
-                } else { result = try await asyncReadRange(offset, length) }
+                        offset: offset, length: length, fetch: fetch)
+                } else { result = try await fetch(offset, length) }
                 lock.withLock { cachedTotalSize = result.totalSize }
                 return result
             }

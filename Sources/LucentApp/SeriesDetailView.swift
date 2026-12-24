@@ -173,8 +173,6 @@ struct DetailTitleArtwork: View {
     var sourceID: UUID? = nil
     var maximumWidth: CGFloat = 310
     var maximumHeight: CGFloat = 125
-    var foreground: Color = .white
-    @Environment(\.colorScheme) private var colorScheme
     @State private var image: LucentPlatformImage?
     @State private var serverImage: LucentPlatformImage?
     @Environment(\.displayScale) private var logoScale
@@ -193,10 +191,10 @@ struct DetailTitleArtwork: View {
                     .font(.system(size: 38, weight: .black, design: .rounded))
                     .multilineTextAlignment(.center)
                     .lineLimit(3).minimumScaleFactor(0.65)
-                    .foregroundStyle(colorScheme == .light ? Color.white : foreground)
-                    .shadow(color: colorScheme == .light ? .black.opacity(0.45) : .clear, radius: 2, y: 1)
+                    .foregroundStyle(.white)
             }
         }
+        .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
         .shadow(color: .black.opacity(0.6), radius: 8)
         .task(id: "\(url?.absoluteString ?? "")|\(logoWidth)") {
             image = cachedLogo
@@ -337,8 +335,10 @@ struct SeriesDetailView: View {
     }
     #endif
     @State private var showAllEpisodes = false
+    #if !os(tvOS)
     @State private var editingEpisodes = false
     @State private var selectedEpisodeIDs: Set<String> = []
+    #endif
     @State private var loading = false
     @State private var loadError: String?
     @State private var supplement: MediaMetadata?
@@ -418,12 +418,13 @@ struct SeriesDetailView: View {
     private func localItem(for episode: JellyfinItem) -> MediaItem? {
         localEpisodesByID[episode.id]
     }
-    private var activeProgressSeconds: Double {
-        activeEpisode.map(episodeProgressSeconds) ?? item.resumePosition
-    }
-    private var activeIsInProgress: Bool {
-        if let episode = activeEpisode { return activeProgressSeconds > 0 && !episodeWatched(episode) }
-        return item.isInProgress
+    private var activeResume: LucentResumeProgress? {
+        guard let episode = activeEpisode else {
+            return LucentResumeProgress(position: item.resumePosition, duration: item.duration)
+        }
+        guard !episodeWatched(episode) else { return nil }
+        let duration = localItem(for: episode)?.duration ?? episode.runTimeTicks.map { Double($0) / 10_000_000 }
+        return LucentResumeProgress(position: episodeProgressSeconds(episode), duration: duration)
     }
     private var activeEpisodeLabel: String? {
         guard let episode = activeEpisode, let number = episode.indexNumber else { return nil }
@@ -456,7 +457,7 @@ struct SeriesDetailView: View {
             guard episodeWatched(episode) != watched || (!watched && episodeProgressSeconds(episode) > 0) else { return nil }
             if let local = localItem(for: episode) { return local }
             guard let server else { return nil }
-            return library.serverEpisodeForWatchedUpdate(episode, sourceID: server.sourceID, emby: server.emby)
+            return library.makeServerEpisode(episode, sourceID: server.sourceID, emby: server.emby)
         }
         library.setSeriesEpisodesWatched(entries, watched: watched)
     }
@@ -686,19 +687,39 @@ struct SeriesDetailView: View {
             allEpisodesPage(onBack: { showAllEpisodes = false }).lucentSecondaryPage()
         }
         #endif
+        #if !os(tvOS)
+        .downloadNotice($downloadFeedback)
+        #endif
         .sheet(item: $synopsisSheet) { synopsis in
             synopsisSheetView(synopsis)
         }
     }
 
+    #if !os(tvOS)
+    @State private var downloadFeedback: DownloadNotice?
+    #endif
+
     private var navigationActions: some View {
         Menu {
-                        Button(isSeriesWatched ? "标记为未观看" : "标记为已看完",
-                               systemImage: isSeriesWatched ? "eye.slash" : "checkmark.circle") { toggleSeriesWatched() }
-                            .disabled(episodes.isEmpty || loading)
-                        Button(isSeriesFavorite ? "取消收藏" : "收藏", systemImage: isSeriesFavorite ? "heart.slash" : "heart") { toggleSeriesFavorite() }
-                            .disabled(!canFavoriteSeries)
-
+            Button(isSeriesWatched ? "标记为未观看" : "标记为已看完",
+                   systemImage: isSeriesWatched ? "eye.slash" : "checkmark.circle") { toggleSeriesWatched() }
+                .disabled(episodes.isEmpty || loading)
+            Button(isSeriesFavorite ? "取消收藏" : "收藏", systemImage: isSeriesFavorite ? "heart.slash" : "heart") { toggleSeriesFavorite() }
+                .disabled(!canFavoriteSeries)
+            #if !os(tvOS)
+            if server != nil || localEpisodesByID.values.contains(where: { $0.supportsDownload }) {
+                Menu("下载", systemImage: "arrow.down.circle") {
+                    Button("下载当前选中集") {
+                        if let activeEpisode { downloadEpisodes([activeEpisode]) }
+                    }
+                    .disabled(activeEpisode == nil)
+                    Button("下载未观看集") { downloadEpisodes(episodes.filter { !episodeWatched($0) }) }
+                        .disabled(episodes.allSatisfy { episodeWatched($0) })
+                    Button("下载全部集") { downloadEpisodes(episodes) }
+                }
+                .disabled(episodes.isEmpty || loading)
+            }
+            #endif
         } label: { Image(systemName: "ellipsis") }
         #if os(macOS)
         .menuIndicator(.hidden)
@@ -815,10 +836,11 @@ struct SeriesDetailView: View {
             TVDetailHero(summary: summary, information: details, metadata: televisionMetadata, rating: page?.series.communityRating ?? item.metadata?.rating,
                          isLoading: heroLoading, isTitleLoading: !artworkResolved && featuredArtwork?.artwork == nil) {
                 DetailTitleArtwork(url: titleArtwork?.logoURL, title: titleArtwork?.localizedTitle ?? seriesName,
-                                   maximumWidth: 480, maximumHeight: 160, foreground: .white)
+                                   fallbackRequest: titleLogoRequest, sourceID: server?.sourceID,
+                                   maximumWidth: 480, maximumHeight: 160)
             } actions: {
                 VStack(alignment: .leading, spacing: 20) {
-                    LucentPlayButton(resumeTime: activeIsInProgress ? clock(activeProgressSeconds) : nil, episodeLabel: activeEpisodeLabel, startingTitle: seriesName, enabled: !isSeriesEntry || activeEpisode != nil, isLoading: heroLoading) { play(activeEpisode) }
+                    LucentPlayButton(resume: activeResume, episodeLabel: activeEpisodeLabel, startingTitle: seriesName, progressFocused: detailPlayFocused, enabled: !isSeriesEntry || activeEpisode != nil, isLoading: heroLoading) { play(activeEpisode) }
                         .focused($detailPlayFocused)
                         .prefersDefaultFocus(true, in: detailFocusScope)
                         .task(id: !heroLoading && (!isSeriesEntry || activeEpisode != nil)) {
@@ -849,10 +871,10 @@ struct SeriesDetailView: View {
                                showSynopsis: { synopsisSheet = .init(title: "剧集简介", text: displayOverview ?? item.metadata?.summary ?? item.serverSummary ?? "") }) {
                 DetailTitleArtwork(url: artwork?.logoURL, title: artwork?.localizedTitle ?? seriesName,
                                    fallbackRequest: titleLogoRequest, sourceID: server?.sourceID, maximumWidth: LucentUI.detailTitleWidth,
-                                   maximumHeight: LucentUI.detailTitleHeight, foreground: detailInk)
+                                   maximumHeight: LucentUI.detailTitleHeight)
             } actions: {
                 VStack(spacing: 8) {
-                    LucentPlayButton(resumeTime: activeIsInProgress ? clock(activeProgressSeconds) : nil,
+                    LucentPlayButton(resume: activeResume,
                                      episodeLabel: activeEpisodeLabel, enabled: !isSeriesEntry || activeEpisode != nil,
                                      isLoading: loading) { play(activeEpisode) }
                     HStack(spacing: 42) {
@@ -875,12 +897,12 @@ struct SeriesDetailView: View {
                 }
             }
             #else
-            VStack(spacing: 13) {
+            VStack(alignment: .detailPlayCenter, spacing: 13) {
                 Group {
                 if artworkResolved {
                     DetailTitleArtwork(url: artwork?.logoURL,
                                        title: artwork?.localizedTitle ?? seriesName,
-                                       fallbackRequest: titleLogoRequest, sourceID: server?.sourceID, maximumWidth: LucentUI.detailTitleWidth, maximumHeight: LucentUI.detailTitleHeight, foreground: detailInk)
+                                       fallbackRequest: titleLogoRequest, sourceID: server?.sourceID, maximumWidth: LucentUI.detailTitleWidth, maximumHeight: LucentUI.detailTitleHeight)
                 } else {
                     Color.clear.frame(height: 100)
                 }
@@ -906,7 +928,7 @@ struct SeriesDetailView: View {
                             .font(.caption).foregroundStyle(detailInk.lucentDetailSecondary(0.82))
                     }
                 }
-                LucentPlayButton(resumeTime: activeIsInProgress ? clock(activeProgressSeconds) : nil,
+                LucentPlayButton(resume: activeResume,
                     episodeLabel: activeEpisodeLabel, enabled: !isSeriesEntry || activeEpisode != nil,
                     isLoading: loading) { play(activeEpisode) }
                 #if os(tvOS)
@@ -979,6 +1001,28 @@ struct SeriesDetailView: View {
         LucentSynopsisSheet(title: synopsis.title, text: synopsis.text) { synopsisSheet = nil }
     }
 
+    private var seasonMenu: some View {
+        Menu {
+            Picker("季", selection: $season) {
+                ForEach(seasons, id: \.self) { number in
+                    Text(MediaIdentity.seasonTitle(number)).tag(number)
+                }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            HStack(spacing: 5) { Text(MediaIdentity.seasonTitle(season)); Image(systemName: "chevron.down").font(.caption) }
+        }
+        .disabled(seasons.isEmpty)
+        #if os(macOS)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        #endif
+        #if os(tvOS)
+        .lucentNativeGlassButton()
+        #endif
+    }
+
     private var episodeSection: some View {
         VStack(alignment: .leading, spacing: LucentUI.detailTitleSpacing(15)) {
             if loading {
@@ -990,28 +1034,7 @@ struct SeriesDetailView: View {
                 .accessibilityHidden(true)
             } else {
                 HStack {
-                    Menu {
-                        Picker("季", selection: Binding(
-                            get: { season },
-                            set: { season = $0 }
-                        )) {
-                            ForEach(seasons, id: \.self) { number in
-                                Text(MediaIdentity.seasonTitle(number)).tag(number)
-                            }
-                        }
-                        .pickerStyle(.inline)
-                    } label: {
-                        HStack(spacing: 5) { Text(MediaIdentity.seasonTitle(season)); Image(systemName: "chevron.down").font(.caption) }
-                    }
-                    .disabled(seasons.isEmpty)
-                    #if os(macOS)
-                    .menuStyle(.button)
-                    .buttonStyle(.plain)
-                    .menuIndicator(.hidden)
-                    #endif
-                    #if os(tvOS)
-                    .lucentNativeGlassButton()
-                    #endif
+                    seasonMenu
                     Spacer()
                     #if os(tvOS)
                     HStack(spacing: 6) {
@@ -1356,75 +1379,66 @@ struct SeriesDetailView: View {
     }
     #endif
 
+    #if os(tvOS)
+    private func allEpisodesPage(onBack: @escaping () -> Void) -> some View {
+        ScrollView {
+            TVSecondaryPageHeader(title: LocalizedStringKey(seriesName)) {
+                HStack(spacing: 20) {
+                    Text("\(seasonEpisodes.count) 集").font(.subheadline).foregroundStyle(.secondary)
+                    seasonMenu
+                }
+            }
+            LazyVGrid(columns: TVMorePageLayout.overviewColumns, alignment: .leading, spacing: TVMorePageLayout.gridSpacing) {
+                ForEach(seasonEpisodes, id: \.id) { episode in
+                    VStack(alignment: .leading, spacing: TVMorePageLayout.captionSpacing) {
+                        Button {
+                            selectOrPlay(episode)
+                            onBack()
+                        } label: {
+                            episodeGridArtwork(episode)
+                        }
+                        .lucentContentButtonStyle()
+                        .accessibilityLabel(Text(episode.name))
+                        .accessibilityAddTraits(episode.id == activeEpisode?.id ? .isSelected : [])
+                        .contextMenu { episodeActions(episode) }
+                        episodeGridCaption(episode)
+                            .accessibilityHidden(true)
+                    }
+                }
+            }
+            .padding(.horizontal, LucentUI.pageInset)
+            .padding(.top, TVMorePageLayout.gridTopInset)
+            .padding(.bottom, 32)
+            .id(season)
+        }
+        .scrollClipDisabled()
+        .lucentCollectionChrome(title: seriesName, televisionMorePage: true) { EmptyView() }
+    }
+
+    @ViewBuilder private func episodeActions(_ episode: JellyfinItem) -> some View {
+        let favorite = localItem(for: episode)?.isFavorite == true
+        let watched = episodeWatched(episode)
+        Button(favorite ? "取消收藏" : "收藏", systemImage: favorite ? "heart.slash" : "heart") {
+            if let entry = mediaItem(for: episode) { library.toggleFavorite(id: entry.id) }
+        }
+        Button(watched ? "标记为未观看" : "标记为已观看", systemImage: watched ? "flag.slash" : "flag") {
+            guard let entry = mediaItem(for: episode) else { return }
+            if watched { library.markUnwatched(id: entry.id) }
+            else { library.markWatched(id: entry.id) }
+        }
+    }
+    #else
     private var allEpisodesColumns: [GridItem] {
-        #if os(tvOS)
-        Array(repeating: GridItem(.flexible(), spacing: 42), count: 4)
-        #elseif os(macOS)
+        #if os(macOS)
         [GridItem(.adaptive(minimum: 200), spacing: 20)]
         #else
         Array(repeating: GridItem(.flexible(), spacing: 20), count: LucentUI.libraryColumnCount == 6 ? 4 : 2)
         #endif
     }
 
-    #if os(tvOS)
-    private var televisionEpisodeHeader: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Text(seriesName).font(.title2.bold()).lineLimit(1)
-            HStack(spacing: 24) {
-                Menu {
-                    Picker("季", selection: Binding(get: { season }, set: {
-                        season = $0
-                        selectedEpisodeIDs.removeAll()
-                    })) {
-                        ForEach(seasons, id: \.self) { number in
-                            Text(MediaIdentity.seasonTitle(number)).tag(number)
-                        }
-                    }.pickerStyle(.inline)
-                } label: {
-                    Label(MediaIdentity.seasonTitle(season), systemImage: "rectangle.stack")
-                }
-                Text("\(seasonEpisodes.count) 集").font(.callout).foregroundStyle(.secondary)
-                Spacer()
-                if editingEpisodes {
-                    Text("已选择 \(selectedEpisodeIDs.count) 项").font(.callout).monospacedDigit()
-                    Button(selectedEpisodeIDs.count == seasonEpisodes.count ? "取消全选" : "全选") {
-                        if selectedEpisodeIDs.count == seasonEpisodes.count { selectedEpisodeIDs.removeAll() }
-                        else { selectedEpisodeIDs = Set(seasonEpisodes.map(\.id)) }
-                    }
-                    Menu {
-                        episodeBatchActions
-                    } label: {
-                        Label("操作", systemImage: "ellipsis.circle")
-                    }
-                    .disabled(selectedEpisodeIDs.isEmpty)
-                    Button("完成") { editingEpisodes = false; selectedEpisodeIDs.removeAll() }
-                } else {
-                    Button("多选", systemImage: "checkmark.circle") { editingEpisodes = true }
-                        .disabled(seasonEpisodes.isEmpty)
-                }
-            }
-            .labelStyle(.titleAndIcon)
-            .lucentNativeGlassButton()
-            .focusSection()
-        }
-        .padding(.top, 24)
-        .padding(.bottom, 42)
-    }
-    #endif
-
-    private var episodeGridSpacing: CGFloat {
-        #if os(tvOS)
-        48
-        #else
-        26
-        #endif
-    }
-
     private func allEpisodesPage(onBack: @escaping () -> Void) -> some View {
         ScrollView {
-            #if os(tvOS)
-            televisionEpisodeHeader
-            #elseif !os(macOS)
+            #if !os(macOS)
             HStack {
                 Menu {
                     Picker("季", selection: Binding(
@@ -1456,7 +1470,7 @@ struct SeriesDetailView: View {
             .padding(.horizontal, 20).padding(.top, 16)
             #endif
             LazyVGrid(columns: allEpisodesColumns,
-                      alignment: .center, spacing: episodeGridSpacing) {
+                      alignment: .center, spacing: 26) {
                 ForEach(seasonEpisodes, id: \.id) { episode in
                     Button {
                         if editingEpisodes {
@@ -1473,19 +1487,10 @@ struct SeriesDetailView: View {
                     .id(episode.id)
                 }
             }
-            #if os(tvOS)
-            .padding(.bottom, 56)
-            #else
             .padding(.horizontal, 20)
             .padding(.top, 18)
             .padding(.bottom, editingEpisodes ? 100 : 26)
-            #endif
         }
-        #if os(tvOS)
-        .tvPageMargins()
-        .background { TVAmbientBackground() }
-        .toolbar(.hidden, for: .navigationBar)
-        #else
         .background(LucentUI.page.ignoresSafeArea())
         #if !os(macOS)
         .navigationTitle("\(seriesName) \(MediaIdentity.seasonTitle(season))")
@@ -1499,24 +1504,21 @@ struct SeriesDetailView: View {
             ToolbarItem(placement: .primaryAction) { episodeGridEditButton }
         }
         #endif
+        #if os(iOS)
+        .downloadNotice($downloadFeedback)
+        #endif
         .overlay(alignment: .bottom) {
             if editingEpisodes { episodeBatchBar }
         }
-        #endif
         .onDisappear { editingEpisodes = false; selectedEpisodeIDs.removeAll() }
     }
 
     @ViewBuilder private var episodeGridEditButton: some View {
-        if editingEpisodes {
-            Button("完成") { editingEpisodes = false; selectedEpisodeIDs.removeAll() }
-        } else {
-            #if os(macOS)
-            Button("编辑剧集", systemImage: "checkmark.circle") { editingEpisodes = true }
-                .labelStyle(.iconOnly)
-            #else
-            Button("编辑剧集", systemImage: "ellipsis") { editingEpisodes = true }
-            #endif
+        Button(editingEpisodes ? "完成" : "选择") {
+            editingEpisodes.toggle()
+            selectedEpisodeIDs.removeAll()
         }
+        .labelStyle(.titleOnly)
     }
 
     @ViewBuilder private var episodeBatchActions: some View {
@@ -1527,112 +1529,83 @@ struct SeriesDetailView: View {
     }
 
     private var episodeBatchBar: some View {
-        HStack(spacing: 10) {
-            Button(selectedEpisodeIDs.count == seasonEpisodes.count ? "取消全选" : "全选") {
-                if selectedEpisodeIDs.count == seasonEpisodes.count { selectedEpisodeIDs.removeAll() }
-                else { selectedEpisodeIDs = Set(seasonEpisodes.map(\.id)) }
+        LucentSelectionBar(ids: Set(seasonEpisodes.map(\.id)), selection: $selectedEpisodeIDs) {
+            episodeBatchActions
+            Button("下载", systemImage: "arrow.down") {
+                downloadEpisodes(seasonEpisodes.filter { selectedEpisodeIDs.contains($0.id) })
+                selectedEpisodeIDs.removeAll()
+                editingEpisodes = false
             }
-            .font(.subheadline.weight(.medium))
-            .padding(.horizontal, 18).frame(height: 48)
-            .modifier(LucentGlass(shape: Capsule()))
-            Spacer(minLength: 0)
-            Text("已选择 \(selectedEpisodeIDs.count) 项")
-                .font(.subheadline)
-                .monospacedDigit()
-                .padding(.horizontal, 16).frame(height: 48)
-                .modifier(LucentGlass(shape: Capsule()))
-            Spacer(minLength: 0)
-            Menu {
-                episodeBatchActions
-                #if !os(tvOS)
-                Button("下载", systemImage: "arrow.down") { batchEpisodes(.download) }
-                #endif
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.title3.weight(.semibold))
-                    .frame(width: 48, height: 48)
-                    .modifier(LucentGlass(shape: Circle()))
-            }
-            #if os(macOS)
-            .menuIndicator(.hidden)
-            #endif
-            .disabled(selectedEpisodeIDs.isEmpty)
         }
-        .foregroundStyle(.primary)
-        .lucentContentButtonStyle()
-        .padding(.horizontal, 26)
-        .padding(.bottom, 12)
     }
 
     private func fullEpisodeCard(_ episode: JellyfinItem) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            SeriesArtwork(baseAddress: server?.base, sourceID: server?.sourceID, token: server?.token,
-                          itemID: episode.id, backdrop: false, fallback: nil, preferredURL: episodeArtworkURL(episode),
-                                  maximumWidth: episodeImageWidth)
-                .frame(maxWidth: .infinity)
-                .aspectRatio(16.0 / 9, contentMode: .fit)
-                .clipShape(RoundedRectangle(cornerRadius: 13))
-                .overlay(alignment: .topLeading) {
-                    if editingEpisodes {
-                        #if os(tvOS)
-                        Image(systemName: selectedEpisodeIDs.contains(episode.id) ? "checkmark.circle.fill" : "circle")
-                            .font(.system(size: 32, weight: .semibold))
-                            .padding(6).background(.regularMaterial, in: Circle()).padding(12)
-                        #else
-                        Image(systemName: selectedEpisodeIDs.contains(episode.id) ? "checkmark.square.fill" : "square")
-                            .font(.title3.weight(.medium))
-                            .foregroundStyle(selectedEpisodeIDs.contains(episode.id) ? LucentUI.selectionTint : .white)
-                            .padding(10)
-                        #endif
-                    }
-                }
-                .overlay(alignment: .topTrailing) {
-                    if episodeWatched(episode) {
-                        #if os(tvOS)
-                        Image(systemName: "checkmark").font(.caption.bold())
-                            .padding(8).background(.regularMaterial, in: Circle()).padding(12)
-                        #else
-                        Image(systemName: "checkmark").font(.caption.bold())
-                            .foregroundStyle(.black).padding(5).background(.white.opacity(0.85), in: Circle())
-                            .padding(8)
-                        #endif
-                    }
-                }
-                .overlay(alignment: .bottomTrailing) {
-                    #if os(macOS) || os(tvOS)
-                    let position = episodeProgressSeconds(episode)
-                    let duration = localItem(for: episode)?.duration ?? episode.runTimeTicks.map { Double($0) / 10_000_000 }
-                    if position > 0 && !episodeWatched(episode) {
-                        LucentPlaybackProgressOverlay(position: position, duration: duration, compact: true)
-                    } else if let rating = episode.communityRating {
-                        LucentRatingBadge(rating: rating).padding(3)
-                    }
-                    #else
-                    if let rating = episode.communityRating {
-                        LucentRatingBadge(rating: rating).padding(3)
-                    }
-                    #endif
-                }
-                .overlay(RoundedRectangle(cornerRadius: 13)
-                    .strokeBorder(selectedEpisodeIDs.contains(episode.id) ? LucentUI.selectionTint :
-                                  episode.id == activeEpisode?.id ? Color.primary : Color.primary.opacity(0.12),
-                                  lineWidth: selectedEpisodeIDs.contains(episode.id) ||
-                                  episode.id == activeEpisode?.id ? 2 : 0.5))
-            #if os(tvOS)
-            Text("E\(String(format: "%02d", episode.indexNumber ?? 0)) · \(episode.name)")
-                .font(.system(size: 27, weight: .semibold)).lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 8).padding(.bottom, 8)
-            #elseif os(macOS)
-            Text("E\(String(format: "%02d", episode.indexNumber ?? 0)) · \(episode.name)")
-                .font(.system(size: 13, weight: .semibold)).lineLimit(1)
-                .foregroundStyle(.primary)
-            #else
-            Text("\(episode.indexNumber ?? 0). \(episode.name)")
-                .font(.footnote.weight(.semibold)).lineLimit(2)
-                .foregroundStyle(.primary)
-            #endif
+            episodeGridArtwork(episode)
+            episodeGridCaption(episode)
         }
+    }
+    #endif
+
+    private func episodeGridArtwork(_ episode: JellyfinItem) -> some View {
+        #if os(tvOS)
+        let radius = LucentUI.cardRadius
+        #else
+        let radius: CGFloat = 13
+        let selected = selectedEpisodeIDs.contains(episode.id)
+        #endif
+        return SeriesArtwork(baseAddress: server?.base, sourceID: server?.sourceID, token: server?.token,
+                      itemID: episode.id, backdrop: false, fallback: nil, preferredURL: episodeArtworkURL(episode),
+                      maximumWidth: episodeImageWidth)
+            .frame(maxWidth: .infinity)
+            .aspectRatio(16.0 / 9, contentMode: .fit)
+            #if !os(tvOS)
+            .overlay(alignment: .topLeading) {
+                if editingEpisodes {
+                    Image(systemName: selected ? "checkmark.square.fill" : "square")
+                        .font(.title3.weight(.medium))
+                        .foregroundStyle(selected ? LucentUI.selectionTint : .white)
+                        .padding(10)
+                }
+            }
+            #endif
+            .overlay(alignment: .topTrailing) {
+                if episodeWatched(episode) {
+                    Image(systemName: "checkmark").font(.caption.bold())
+                        .foregroundStyle(.black).padding(5).background(.white.opacity(0.85), in: Circle())
+                        .padding(8)
+                }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                let position = episodeProgressSeconds(episode)
+                let duration = localItem(for: episode)?.duration ?? episode.runTimeTicks.map { Double($0) / 10_000_000 }
+                if position > 0 && !episodeWatched(episode) {
+                    LucentPlaybackProgressOverlay(position: position, duration: duration, compact: true)
+                } else if let rating = episode.communityRating {
+                    LucentRatingBadge(rating: rating).padding(3)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: radius))
+            #if !os(tvOS)
+            .overlay {
+                if selected {
+                    RoundedRectangle(cornerRadius: radius)
+                        .strokeBorder(LucentUI.selectionTint, lineWidth: 2)
+                }
+            }
+            #endif
+    }
+
+    private func episodeGridCaption(_ episode: JellyfinItem) -> some View {
+        #if os(macOS)
+        Text("E\(String(format: "%02d", episode.indexNumber ?? 0)) · \(episode.name)")
+            .font(.system(size: 13, weight: .semibold)).lineLimit(1)
+            .foregroundStyle(.primary)
+        #else
+        Text("\(episode.indexNumber ?? 0). \(episode.name)")
+            .font(.footnote.weight(.semibold)).lineLimit(2)
+            .foregroundStyle(.primary)
+        #endif
     }
 
     private func refreshEpisodeProgress() {
@@ -1645,7 +1618,7 @@ struct SeriesDetailView: View {
             let position: Double
             let duration: Double?
             let played: Bool
-            if let local, (local.stateUpdatedAt ?? .distantPast) >= (episodeIndex.remoteDates[episode.id] ?? .distantPast) {
+            if let local, !local.shouldUseProgress(from: episode, dated: episodeIndex.remoteDates[episode.id]) {
                 position = local.position
                 duration = local.duration
                 played = local.watched
@@ -1682,7 +1655,21 @@ struct SeriesDetailView: View {
         progress.positions[episode.id] ?? 0
     }
 
-    private enum EpisodeBatchAction { case favorite, unfavorite, watched, unwatched, download }
+    #if !os(tvOS)
+    private func downloadEpisodes(_ selection: [JellyfinItem]) {
+        let ids: [UUID]
+        if let server {
+            ids = library.resolveDownloadEpisodes(selection, sourceID: server.sourceID, emby: server.emby)
+        } else {
+            ids = selection.compactMap { localItem(for: $0)?.id }
+        }
+        Task {
+            let added = await library.enqueueDownloads(ids)
+            downloadFeedback = DownloadNotice(added: added)
+        }
+    }
+
+    private enum EpisodeBatchAction { case favorite, unfavorite, watched, unwatched }
 
     private func batchEpisodes(_ action: EpisodeBatchAction) {
         let selected = seasonEpisodes.filter { selectedEpisodeIDs.contains($0.id) }
@@ -1695,19 +1682,13 @@ struct SeriesDetailView: View {
                 if entry.isFavorite { library.toggleFavorite(id: entry.id) }
             case .watched: library.markWatched(id: entry.id)
             case .unwatched: library.markUnwatched(id: entry.id)
-            case .download: break
-            }
-        }
-        if action == .download {
-            Task {
-                for entry in items where library.downloadedURL(for: entry) == nil {
-                    await library.download(id: entry.id)
-                }
             }
         }
         selectedEpisodeIDs.removeAll()
         editingEpisodes = false
     }
+
+    #endif
 
     private func play(_ episode: JellyfinItem?) {
         guard let episode else {
@@ -1731,20 +1712,13 @@ struct SeriesDetailView: View {
         var selected = server.emby
             ? library.openEmbyItem(sourceID: server.sourceID, remote: episode)
             : library.openJellyfinItem(sourceID: server.sourceID, remote: episode)
-        if let ticks = episode.userData?.playbackPositionTicks {
-            selected.position = max(selected.position, Double(ticks) / 10_000_000)
-        }
         if let duration = episode.runTimeTicks {
             selected.duration = Double(duration) / 10_000_000
         }
         return selected
     }
 
-    private func clock(_ seconds: Double) -> String {
-        let time = Int(max(0, seconds))
-        if time >= 3600 { return String(format: "%d:%02d:%02d", time / 3600, time / 60 % 60, time % 60) }
-        return String(format: "%02d:%02d", time / 60, time % 60)
-    }
+
 
     private func updateLocalPage(received: [MediaItem]? = nil) {
         // @Published emits before the stored array is replaced. Use the received

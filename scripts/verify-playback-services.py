@@ -40,10 +40,16 @@ final class Fixture: URLProtocol, @unchecked Sendable {
  override func startLoading() {
   let url = request.url!, query = URLComponents(url: url, resolvingAgainstBaseURL: false)!.queryItems ?? []
   let q = Dictionary(uniqueKeysWithValues: query.map { ($0.name, $0.value ?? "") })
-  var code = 200
+  let code = 200
   let payload: String
   switch url.path {
+  case "/v1/auth/challenge":
+   payload = #"{"challenge":"test","attest":false}"#
+  case "/v1/auth/register", "/v1/auth/refresh":
+   payload = #"{"access":"test-access","refresh":"test-refresh","expiresIn":900}"#
   case "/v1/subtitles":
+   precondition(request.value(forHTTPHeaderField:"Authorization") == "Bearer test-access")
+   precondition(request.value(forHTTPHeaderField:"X-Lucent-Signature") != nil)
    precondition(request.value(forHTTPHeaderField:"Api-Key") == nil)
    precondition(q["season"] == "2" && q["episode"] == "3")
    precondition(q["q"] == "雪国" && q["language"] == "zh-cn")
@@ -79,6 +85,9 @@ final class Fixture: URLProtocol, @unchecked Sendable {
   precondition(layout.active(at:100).isEmpty)
   for time in stride(from:0.0,to:20.0,by:0.05) {
    let active = layout.active(at:time)
+   let prepared = layout.active(at:time, lookAhead:1.5)
+   precondition(prepared.startIndex == active.startIndex)
+   precondition(prepared.endIndex == layout.active(at:time + 1.5).endIndex)
    for lane in 0..<layout.lanes {
     let line = active.filter { $0.lane == lane }
     for pair in zip(line,line.dropFirst()) {
@@ -90,6 +99,10 @@ final class Fixture: URLProtocol, @unchecked Sendable {
   }
   precondition(DandanplayClient.signature(appID:"a",secret:"b",timestamp:"1",path:"/api/v2/comment/1") == Data(SHA256.hash(data:Data("a1/api/v2/comment/1b".utf8))).base64EncodedString())
   let item = MediaItem(identity:.episode("雪国",2,3,""),metadata:nil,title:"Snow")
+  precondition(LucentSubtitleClient.stagingURL("dev.example.com")?.absoluteString == "https://dev.example.com")
+  for host in ["","http://dev.example.com","dev.example.com/path","x@dev.example.com","a..b"] {
+   precondition(LucentSubtitleClient.stagingURL(host) == nil)
+  }
   let config = URLSessionConfiguration.ephemeral
   config.protocolClasses=[Fixture.self]
   let service = LucentSubtitleClient(base:URL(string:"http://localhost:8787"),configuration:config)

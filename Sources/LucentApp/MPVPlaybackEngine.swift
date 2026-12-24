@@ -143,13 +143,71 @@ final class MPVPlaybackEngine {
     }
     #endif
 
+    private var activeBuffer: PlaybackBufferPolicy.Buffer?
+    private var bufferLimit = 0
+    private var nextBufferCheck: TimeInterval = 0
+    private var slowRead = false
+    private var pressureSource: DispatchSourceMemoryPressure?
+
+    private func monitorBufferPressure() {
+        guard pressureSource == nil else { return }
+        let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+        source.setEventHandler { [weak self] in
+            guard let self, self.activeBuffer != nil else { return }
+            // Keep the reduced ceiling for this file to avoid refill cycles.
+            self.bufferLimit = min(self.bufferLimit, 48)
+            self.updateBuffer(force: true)
+        }
+        pressureSource = source
+        source.resume()
+    }
+
+    private func updateBuffer(force: Bool = false) {
+        guard let old = activeBuffer else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard force || (now >= nextBufferCheck && firstPresentedTime != nil && !awaitingPlaybackRestart) else { return }
+        nextBufferCheck = now + 5
+        let policy = PlaybackBufferPolicy.current
+        let route = NetworkUsagePolicy.shared.route
+        let cellular = route == .cellular
+        var rate = 0.0
+        if policy == .automatic && !cellular && !force {
+            let length = duration
+            if length > 0, let size = doubleProperty("file-size"), size > 0 {
+                rate = size / length
+            } else {
+                rate = ((doubleProperty("video-bitrate") ?? 0) + (doubleProperty("audio-bitrate") ?? 0)) / 8
+            }
+            if rate > 0, let speed = doubleProperty("cache-speed"), speed > 0 {
+                if speed < rate * 1.4 { slowRead = true }
+                if speed > rate * 2.5 { slowRead = false }
+            }
+        }
+        let new = policy.buffer(cellular: cellular, limit: bufferLimit, bytesPerSecond: rate, slow: slowRead, route: route)
+        guard new != old else { return }
+        if new.mib != old.mib { set("demuxer-max-bytes", "\(new.mib)MiB") }
+        if new.back != old.back { set("demuxer-max-back-bytes", "\(new.back)MiB") }
+        if new.seconds != old.seconds { set("cache-secs", String(new.seconds)) }
+        if new.recovery != old.recovery { set("cache-pause-wait", String(new.recovery)) }
+        activeBuffer = new
+    }
+
     private func loadFile(_ url: URL) {
         // mpv >= 0.38: the per-file options follow the insertion index. Set
         // start before decoding, rather than rendering frame zero then seeking.
         var options = "start=\(pendingStart),pause=\(pendingPaused ? "yes" : "no")"
+        activeBuffer = nil
         if ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
            !["m3u8", "mpd"].contains(url.pathExtension.lowercased()) {
-            options += "," + PlaybackBufferPolicy.current.mpvOptions
+            bufferLimit = PlaybackBufferPolicy.memoryLimitMiB
+            slowRead = false
+            nextBufferCheck = 0
+            let route = NetworkUsagePolicy.shared.route
+            let initial = PlaybackBufferPolicy.current.buffer(
+                cellular: route == .cellular, limit: bufferLimit, route: route)
+            activeBuffer = initial
+            options += "," + initial.options
+            monitorBufferPressure()
         }
         command("loadfile", [url.absoluteString, "replace", "-1", options])
     }
@@ -178,6 +236,7 @@ final class MPVPlaybackEngine {
 
     func pollEvents() {
         guard let handle else { return }
+        updateBuffer()
         while let event = mpv_wait_event(handle, 0), event.pointee.event_id != MPV_EVENT_NONE {
             switch event.pointee.event_id {
             case MPV_EVENT_LOG_MESSAGE:
@@ -228,6 +287,7 @@ final class MPVPlaybackEngine {
     }
 
     func stop() {
+        activeBuffer = nil
         isParked = false
         awaitingPlaybackRestart = false
         command("stop")
@@ -250,6 +310,12 @@ final class MPVPlaybackEngine {
         handle = nil
     }
 
+    var directNetworkSpeed: Double? {
+        guard let url = loadedURL, ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+              let host = url.host, !["localhost", "127.0.0.1", "::1", "[::1]"].contains(host),
+              let speed = doubleProperty("cache-speed"), speed.isFinite, speed > 0 else { return nil }
+        return speed
+    }
     var time: Double { doubleProperty("time-pos") ?? 0 }
     var duration: Double { doubleProperty("duration") ?? 0 }
     var isPaused: Bool { (flagProperty("pause") ?? 0) != 0 }

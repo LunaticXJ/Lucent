@@ -571,3 +571,13 @@ extension MediaItem {
     }
     var catalogDisplayYearText: String? { CatalogYearLabel.text(start: catalogDisplayYear, isSeries: identity?.seriesName != nil, status: metadata?.seriesStatus, endDate: metadata?.seriesEndDate) }
 }
+
+extension MediaItem {
+    var supportsDownload: Bool {
+        switch location {
+        case .remote(let url): ["http", "https"].contains(url.scheme?.lowercased() ?? "")
+        case .smbFile, .webDAVFile, .jellyfinItem, .embyItem, .plexItem, .cloudFile: true
+        case .bookmark, .folderFile: false
+        }
+    }
+}

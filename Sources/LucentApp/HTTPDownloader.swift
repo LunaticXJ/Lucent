@@ -10,10 +10,10 @@ final class HTTPDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sen
     private var cancelled = false
     private var destination: URL?
     private var resumeURL: URL?
-    private var progress: (@Sendable (Double) -> Void)?
+    private var progress: (@Sendable (Int64, Int64) -> Void)?
 
     func download(_ request: URLRequest, to destination: URL, resumeURL: URL,
-                  progress: @escaping @Sendable (Double) -> Void) async throws {
+                  progress: @escaping @Sendable (Int64, Int64) -> Void) async throws {
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 lock.lock()
@@ -50,27 +50,21 @@ final class HTTPDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sen
         task?.cancel()
     }
 
-    func pause() async -> Bool {
-        await withCheckedContinuation { continuation in
+    func pause() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             lock.lock()
-            let task = self.task
+            let task = finished ? nil : self.task
+            if task == nil { cancelled = true }
             let resumeURL = self.resumeURL
             lock.unlock()
             guard let task, let resumeURL else {
-                continuation.resume(returning: false)
+                continuation.resume()
                 return
             }
             task.cancel(byProducingResumeData: { data in
-                guard let data else {
-                    continuation.resume(returning: false)
-                    return
-                }
-                do {
-                    try data.write(to: resumeURL, options: .atomic)
-                    continuation.resume(returning: true)
-                } catch {
-                    continuation.resume(returning: false)
-                }
+                // The completion delegate may separately receive valid resume data.
+                if let data, !data.isEmpty { try? data.write(to: resumeURL, options: .atomic) }
+                continuation.resume()
             })
         }
     }
@@ -78,8 +72,7 @@ final class HTTPDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sen
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
                     didWriteData bytesWritten: Int64, totalBytesWritten: Int64,
                     totalBytesExpectedToWrite: Int64) {
-        guard totalBytesExpectedToWrite > 0 else { return }
-        progress?(min(1, Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)))
+        progress?(totalBytesWritten, totalBytesExpectedToWrite)
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
@@ -105,7 +98,7 @@ final class HTTPDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sen
         let continuation = self.continuation
         self.continuation = nil
         if let error, let resumeURL = self.resumeURL,
-           let data = (error as NSError).userInfo[NSURLSessionDownloadTaskResumeData] as? Data {
+           let data = (error as NSError).userInfo[NSURLSessionDownloadTaskResumeData] as? Data, !data.isEmpty {
             try? data.write(to: resumeURL, options: .atomic)
         }
         let result = error.map { Result<Void, Error>.failure($0) } ?? self.result ?? .failure(CocoaError(.fileReadUnknown))

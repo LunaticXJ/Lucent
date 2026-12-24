@@ -2,7 +2,13 @@
 
 Lucent 是面向 iPhone、iPad、Apple TV 和 Mac 的个人媒体库播放器。用户可以连接本地文件、NAS 和家庭媒体服务器，把影片整理成可浏览的媒体库并稳定播放，并在多台 Apple 设备间继续观看。Lucent 不提供影视内容或资源搜索服务。
 
-> 当前状态：P0/P1 尚未达到验收标准，P2 能力仍在补齐。仓库中的多数功能处于“代码已写入、待真机与真实服务器验收”阶段，详见[当前进度](#当前进度)。最新 iOS 开发构建为 6065（2026-11-09），包含近期的媒体浏览、播放控件与片源卡片改进，已按惯例安装到开发用 iPhone；最新一轮未自动启动应用或执行播放验收。macOS/tvOS 的历史构建记录见下文，不能视为与最新 iOS 版本同步验收。
+## 快速开始
+
+1. 打开「片源」。已有 Emby、Jellyfin 或 Plex 时，添加影视服务器并登录。使用本地目录或 NAS 时，先添加存储，再选择目录导入聚合媒体库。
+2. 回到首页选择要浏览的媒体库。配置过备用线路的服务器可在首页切换线路，原有媒体库和观看记录继续使用。
+3. 播放时打开字幕面板，选择内嵌或外挂字幕，也可以在线搜索。在线字幕由 LucentServer 聚合，用户无需填写字幕服务 API 密钥。
+
+当前工程构建号为 **6078**。各平台的功能和验证范围见[当前进度](#当前进度)和[已知限制](#已知限制)。
 
 ## 平台
 
@@ -47,7 +53,7 @@ Lucent 是面向 iPhone、iPad、Apple TV 和 Mac 的个人媒体库播放器。
 
 - 三条播放路径：系统 AVPlayer、AetherEngine 原生增强路径和 MPVKit；默认自动选择，不向用户提供手动内核配置，实际内核与选路原因在「播放信息」中展示。
 - 自动选路综合服务器 MediaInfo 和有界本地探测；杜比视界及 TrueHD/DTS 优先走 AetherEngine，ASS/SSA 特效字幕和不兼容原生解码的格式走 MPVKit，普通兼容流走 AVPlayer。原生路径失败时在自动模式下交给 MPV 重试。
-- 字幕与音轨使用独立面板。字幕支持 SRT/VTT 文本叠加、ASS/SSA/SUP 的 MPVKit 原生路径、同目录外挂字幕、内嵌字幕轨及 OpenSubtitles 搜索下载（需自备 API key）。
+- 字幕与音轨使用独立面板。字幕支持 SRT/VTT 文本叠加、ASS/SSA/SUP 的 MPVKit 原生路径、同目录外挂字幕、内嵌字幕轨及 [LucentServer 在线字幕](#在线字幕服务)。
 - 字幕语言优先读取轨道语言标签，缺失时从名称识别常见语言代码、简繁体和双语标记，再按应用语言展示；无法识别时保留原名，不改变轨道 ID 或选择顺序。
 - 弹幕支持弹弹play在线匹配、自定义兼容 API、JSON/XML 文件导入，以及透明度、字号、区域、时长、偏移和屏蔽词设置；服务配置与字幕分开，播放器内不放置服务配置入口。
 - 音轨切换、外挂音轨、倍速、章节、快进快退；AVPlayer 路径拖动时生成画面预览，并提供系统音频输出路由选择（AirPlay、蓝牙等）。
@@ -56,6 +62,24 @@ Lucent 是面向 iPhone、iPad、Apple TV 和 Mac 的个人媒体库播放器。
 - 「更多设置」依次提供画面大小、片头片尾和播放信息。画面大小支持等比适应、拉伸全屏及裁切全屏；各内核共用显示模式，不因调整画面大小重载片源。
 - 播放信息面板展示实际内核、直连或转码、选路原因、缓冲状态与中断次数。
 - 服务端转码已有 Jellyfin/Emby/Plex 的接口与播放路径；回退能力受服务授权、片源和当前播放路径影响，仍需真实服务器验收。
+
+### 下载管理
+
+在 iPhone、iPad 或 Mac 上，从影片或剧集入口添加下载，再打开「设置 → 内容与存储 → 下载管理」。
+
+- 「下载中」显示排队、网络等待、暂停和失败任务。已下载大小、总大小和速率在同一行显示。暂停时速率替换为「已暂停」，总大小未知时只显示已下载大小和当前速率或状态。
+- 「已下载」按时间、名称或大小排序，点击可打开详情。选择多项后可批量暂停、继续、重试或移除本机副本。删除不会改动源文件。
+- 齿轮菜单提供并行任务数（默认 2）、单文件连接数（自动或 1、2、4、8）、网络重试次数与预留空间。iOS 复用移动网络下载开关。
+- 支持分片和强 ETag 的大文件可以并发下载，其他 HTTP 资源使用系统下载任务。SMB 单独续传。重新打开应用会恢复队列，手动暂停的任务保持暂停。系统挂起应用后不保证继续传输。
+- 列表底部显示设备可用空间和总容量。点击任务右侧的圆形进度按钮可暂停或继续下载。tvOS 保留缓存管理，不提供永久离线下载管理页。
+
+### 在线字幕服务
+
+iOS、tvOS 和 macOS 默认连接 `https://lucent.398000.xyz`。当前使用 Staging 环境，首次搜索时自动注册设备，后续自动续期。服务端聚合 OpenSubtitles、ASSRT、SubDL、射手和迅雷等来源，实际结果受片源、语言、服务可用性及下载额度影响。
+
+- **发送的数据**包括搜索词、语言，以及可用的季集、年份和 TMDB 编号。按原片名搜索时，客户端可能读取视频片段并在本地计算射手指纹。请求只发送指纹和匹配信息，不上传视频文件。
+- **设备审批**默认自动放行。管理员开启人工审批后，请核对客户端提示的设备指纹，获批后重新搜索。自动放行不能验证客户端是否来自官方发行渠道。
+- **离线播放**仍可选择已有的内嵌或外挂字幕。在线搜索不可用时，先检查网络、设备时间和授权状态。
 
 ### 自定义弹幕服务器
 
@@ -80,19 +104,38 @@ Dolby Vision Profile 5 只有 IPT-PQ 视频，没有 HDR10 基础层。Lucent �
 
 ## 构建
 
-需要 Xcode、[XcodeGen](https://github.com/yonaskolb/XcodeGen) 和网络连接（SwiftPM 依赖）。最新 iOS 构建使用 Xcode 27.2；三端历史构建环境见验证记录。克隆仓库后，在仓库根目录执行：
+需要 Xcode、[XcodeGen](https://github.com/yonaskolb/XcodeGen) 和网络连接（SwiftPM 依赖）。仓库已包含 Xcode 工程，仅在修改工程定义或需要重新生成时运行 XcodeGen。克隆仓库后，在仓库根目录执行：
 
 ```bash
-# 1. 由 project.yml 生成 Xcode 工程
-xcodegen generate
+# 可选，按 project.yml 重新生成工程
+# xcodegen generate
 
-# 2. 打开工程，选择 Lucent-iOS、Lucent-tvOS 或 Lucent-macOS
+# 打开工程，选择 Lucent-iOS、Lucent-tvOS 或 Lucent-macOS
 open Lucent.xcodeproj
 ```
 
 MPVKit 由 SwiftPM 拉取 `project.yml` 中锁定的 revision。三个 target 为 `Lucent-iOS`、`Lucent-tvOS` 和 `Lucent-macOS`。
 
+### 切换字幕服务环境
+
+| 构建设置 | 用途 |
+| --- | --- |
+| `LUCENT_ENVIRONMENT=staging` | 默认通过 HTTPS 访问公网测试服务，使用系统证书验证 |
+| `LUCENT_STAGING_HOST` | 指定测试服务域名，只填主机名，不带协议、路径或端口 |
+| `LUCENT_ENVIRONMENT=development` | Mac 和模拟器访问本机 8787 端口，真机使用配对文件指定的 HTTPS 服务 |
+
+本地真机配对步骤见 [ServerConfig](Sources/LucentApp/Resources/ServerConfig/README.txt)。请勿提交配对文件或在客户端加入第三方服务密钥。严格认证需要单独配置 iOS App Attest 签名。
+
 ## 当前进度
+
+### 构建 6078
+
+- 优先使用影视服务器提供的图片，按设备和显示尺寸请求海报并缓存。支持自定义 TMDB API 和图片地址，以及直连失败时改用备用服务。
+- **TMDB 凭据提醒**：备用服务 `tmdb.398000.xyz` 和自定义 API 服务可以读取查询内容与 TMDB 凭据。请仅配置可信的 HTTPS 地址。该选项与在线字幕认证相互独立。
+- 播放设置增加「精确跳转」。开启后快进、快退和拖动会优先定位到目标时间，等待可能变长。
+- tvOS 全部剧集页支持多选，批量操作位于右上角，标题和操作区随列表滚动。
+
+以下按日期列出的记录描述当时版本，部分设置和交互已更新。
 
 ### 2026-11-09 更新
 
@@ -168,11 +211,14 @@ MPVKit 由 SwiftPM 拉取 `project.yml` 中锁定的 revision。三个 target �
 python3 scripts/verify-aggregate-library.py
 python3 scripts/verify-local-catalog.py
 python3 scripts/verify-tmdb-recognition.py
+python3 scripts/verify-tmdb-routes.py
 python3 scripts/verify-source-management.py
 python3 scripts/verify-modal-ownership.py
 python3 scripts/verify-playback-metadata.py
 python3 scripts/verify-playback-routing.py
 python3 scripts/verify-playback-services.py
+python3 scripts/verify-playback-buffer.py
+python3 scripts/verify-downloads.py
 python3 scripts/verify-custom-danmaku.py
 python3 scripts/verify-user-data-contracts.py
 python3 scripts/verify-video-scale.py
@@ -182,7 +228,7 @@ python3 scripts/verify-network-usage.py
 
 这些脚本验证数据与静态契约，不能代替画面、字幕、声音和切换体验验收。真实 Emby 检查使用 `scripts/verify_emby_direct.py`，通过环境变量指定地址与用户名，从系统钥匙串读取密码；请勿向仓库提交令牌、签名媒体地址或账号密码。
 
-Personal Team 不支持工程的 iCloud entitlement。调试安装时可在命令行用临时空 entitlement 覆盖 `CODE_SIGN_ENTITLEMENTS`，保留仓库内的正式 entitlement；该包无法使用 iCloud 同步。安装与运行验证分开执行，默认安装后由用户手动验证。
+Personal Team 不支持工程的 iCloud entitlement。使用个人团队调试 iPhone 时，构建前临时移除 iCloud 权限，构建后恢复原文件。此安装包无法使用 iCloud 同步。安装与运行验证分开执行，默认安装后由用户手动验证。
 
 ## 已知限制
 

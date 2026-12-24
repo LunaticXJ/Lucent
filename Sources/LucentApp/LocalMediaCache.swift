@@ -77,9 +77,26 @@ final class LocalMediaCache: @unchecked Sendable {
         return data
     }
 
-    func readRange(key: String, offset: UInt64, length: Int,
+    func readRange(key: String, offset: UInt64, length: Int, coalesce: Bool = false,
                    fetch: (UInt64, Int) throws -> SMBScanner.RangeResult) throws -> SMBScanner.RangeResult {
         if videoLimitGB == 0 { return try fetch(offset, length) }
+        // Keep the existing 1 MiB disk layout. Only merge aligned, entirely cold
+        // ranges, so partial cache hits continue to fetch exactly the missing blocks.
+        if coalesce, length > blockSize, length <= 4 * blockSize,
+           offset.isMultiple(of: UInt64(blockSize)), offset <= UInt64.max - UInt64(length) {
+            let id = digest(key)
+            let starts = stride(from: 0, to: length, by: blockSize)
+            if !starts.contains(where: { cachedBlock(id: id, start: offset + UInt64($0)) != nil }) {
+                let result = try fetch(offset, length)
+                guard result.data.count == length else { throw CacheError.incompleteBlock }
+                for start in starts {
+                    let chunk = result.data.subdata(in: start..<min(start + blockSize, length))
+                    saveBlock(.init(data: chunk, totalSize: result.totalSize), id: id,
+                              start: offset + UInt64(start))
+                }
+                return result
+            }
+        }
         do {
             return try assemble(key: key, offset: offset, length: length) { start in
                 try fetch(start, blockSize)
@@ -198,6 +215,35 @@ final class LocalMediaCache: @unchecked Sendable {
         trimVideo(written: result.data.count)
     }
 
+    // Keep the checkpoint and compressed frame in one atomic, evictable entry.
+    private struct ResumeFrame: Codable {
+        let position: Double
+        let jpeg: Data
+    }
+
+    func saveResumeFrame(_ jpeg: Data, key: String, position: Double) {
+        guard videoLimitGB > 0, position.isFinite, position > 0, !jpeg.isEmpty,
+              jpeg.count <= 2_097_152, hasSpace(for: jpeg.count) else { return }
+        let url = videoDirectory.appendingPathComponent(digest("frame|" + key) + ".frame")
+        let frame = ResumeFrame(position: position, jpeg: jpeg)
+        do {
+            try FileManager.default.createDirectory(at: videoDirectory, withIntermediateDirectories: true)
+            try PropertyListEncoder().encode(frame).write(to: url, options: .atomic)
+            trimVideo(written: jpeg.count)
+        } catch { return }
+    }
+
+    func resumeFrame(key: String, position: Double) -> Data? {
+        let url = videoDirectory.appendingPathComponent(digest("frame|" + key) + ".frame")
+        guard videoLimitGB > 0, position.isFinite, position > 0,
+              let date = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+              Date().timeIntervalSince(date) < 7 * 24 * 3600,
+              let bytes = try? Data(contentsOf: url),
+              let frame = try? PropertyListDecoder().decode(ResumeFrame.self, from: bytes),
+              abs(frame.position - position) <= 2 else { return nil }
+        return frame.jpeg
+    }
+
     func sizes() -> (images: UInt64, video: UInt64) {
         (directorySize(imageDirectory), directorySize(videoDirectory))
     }
@@ -248,7 +294,7 @@ final class LocalMediaCache: @unchecked Sendable {
                 return Set(activeKeys.keys)
             }
             let limit = UInt64(videoLimitGB) * 1_073_741_824
-            let entries = files(videoDirectory).filter { $0.url.pathExtension == "bin" }
+            let entries = files(videoDirectory).filter { ["bin", "frame"].contains($0.url.pathExtension) }
             var total = entries.reduce(UInt64(0)) { $0 + $1.size }
             guard total > limit else { return }
             // Evict inactive media first, then old blocks of long-running streams.

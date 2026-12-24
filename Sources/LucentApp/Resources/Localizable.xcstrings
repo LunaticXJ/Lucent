@@ -1,6 +1,13 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
+    "HDR 亮度": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "HDR Brightness" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "HDR 亮度" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "HDR 亮度" } }
+      }
+    },
     "线路管理": {
       "localizations": {
         "zh-Hans": {

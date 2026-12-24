@@ -61,12 +61,12 @@ struct AppSettingsView: View {
     private enum MacCategory: String, CaseIterable {
         case language = "语言与地区", appearance = "外观与首页"
         case playback = "播放", danmaku = "弹幕"
-        case library = "聚合媒体库", storage = "缓存与存储"
+        case library = "聚合媒体库", downloads = "下载管理", storage = "缓存与存储"
         case profiles = "观看资料", sync = "同步与服务"
 
         static let general: [Self] = [.language, .appearance]
         static let viewing: [Self] = [.playback, .danmaku]
-        static let content: [Self] = [.library, .storage]
+        static let content: [Self] = [.library, .downloads, .storage]
         static let account: [Self] = [.profiles, .sync]
     }
 
@@ -107,6 +107,7 @@ struct AppSettingsView: View {
         case .library: libraryPage
         case .playback: playbackPage
         case .danmaku: PlaybackServicesView()
+        case .downloads: DownloadManagementView()
         case .storage: CacheSettingsView(embedded: true)
         case .profiles: profilesPage
         case .sync: if library.activeProfile?.isChild != true { syncPage }
@@ -150,6 +151,11 @@ struct AppSettingsView: View {
                 NavigationLink { settingsDestination("聚合媒体库", symbol: "rectangle.stack", help: "设置扫描频率并管理影片资料。") { libraryPage } } label: {
                     settingsRow("聚合媒体库", icon: "rectangle.stack")
                 }
+                #if os(iOS)
+                NavigationLink { DownloadManagementView().lucentSecondaryPage() } label: {
+                    settingsRow("下载管理", icon: "arrow.down.circle")
+                }
+                #endif
                 NavigationLink { settingsDestination("缓存与存储", symbol: "internaldrive", help: "查看缓存占用并调整容量上限。") { CacheSettingsView(embedded: true) } } label: {
                     settingsRow("缓存与存储", icon: "internaldrive")
                 }
@@ -558,23 +564,19 @@ final class TVAppIconSelection {
         let selection = RecentTopShelf.emptyArtworkSelection(in: directory)
         let selectedName = try? String(contentsOf: selection, encoding: .utf8)
         do {
-            if let name = icon.systemName {
-                if name == selectedName, RecentTopShelf.emptyArtwork(in: directory) != nil { return }
-                let folder = RecentTopShelf.emptyArtworkDirectory(in: directory)
-                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                let file = folder.appendingPathComponent(name + ".jpg")
-                if !FileManager.default.fileExists(atPath: file.path) {
-                    guard let data = emptyTopShelfArtwork(for: icon) else { return }
-                    try data.write(to: file, options: .atomic)
-                }
-                try name.write(to: selection, atomically: true, encoding: .utf8)
-            } else {
-                guard selectedName != nil else { return }
-                try FileManager.default.removeItem(at: selection)
+            let name = icon.systemName ?? "AppIconTV"
+            if name == selectedName, RecentTopShelf.emptyArtwork(in: directory) != nil { return }
+            let folder = RecentTopShelf.emptyArtworkDirectory(in: directory)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let file = folder.appendingPathComponent(name + ".jpg")
+            if !FileManager.default.fileExists(atPath: file.path) {
+                guard let data = emptyTopShelfArtwork(for: icon) else { return }
+                try data.write(to: file, options: .atomic)
             }
+            try name.write(to: selection, atomically: true, encoding: .utf8)
             TVTopShelfContentProvider.topShelfContentDidChange()
         } catch {
-            // Keep the last complete image if the shared container is unavailable.
+            NSLog("Top Shelf banner write failed (%ld)", (error as NSError).code)
         }
     }
 

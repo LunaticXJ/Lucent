@@ -3251,7 +3251,7 @@ private struct MobileScannedSourceBrowserView: View {
         .task(id: directory) { await loadDirectory() }
         .refreshable { await loadDirectory(refreshIndex: true) }
         .discPlaybackCover(item: $playingItem) { item in
-            PlaybackView(item: item).environmentObject(library)
+            PlaybackView(item: item, onSelectEpisode: { playingItem = $0 }).id(item.id).environmentObject(library)
         }
     }
 

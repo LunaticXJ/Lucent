@@ -10,9 +10,8 @@ let package = Package(
     products: [.library(name: "LucentAether", type: .dynamic, targets: ["LucentAether"])],
     dependencies: [
         .package(
-            url: "https://github.com/superuser404notfound/AetherEngine.git",
-            revision: "61250c9f9fe1624d4ac4b2d069fb0bdaca2cc213",
-            traits: ["TrueHDObjectAudio", "DTSXObjectAudio", "DualLayerDolbyVision"]
+            path: "Vendor/AetherEngine",
+            traits: ["TrueHDObjectAudio", "DTSXObjectAudio", "DualLayerDolbyVision", "DolbyVisionStillReshaping"]
         )
     ],
     targets: [

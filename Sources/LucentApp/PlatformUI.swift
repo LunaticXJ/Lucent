@@ -368,3 +368,66 @@ extension View {
         #endif
     }
 }
+
+struct LucentSelectionButton<ID: Hashable>: View {
+    let title: LocalizedStringKey
+    @Binding var editing: Bool
+    @Binding var selection: Set<ID>
+
+    var body: some View {
+        if editing {
+            Button("完成") {
+                editing = false
+                selection.removeAll()
+            }
+        } else {
+            #if os(macOS)
+            Button(title, systemImage: "checkmark.circle") { editing = true }
+                .labelStyle(.iconOnly)
+            #else
+            Button(title, systemImage: "ellipsis") { editing = true }
+            #endif
+        }
+    }
+}
+
+struct LucentSelectionBar<ID: Hashable, Actions: View>: View {
+    let ids: Set<ID>
+    @Binding var selection: Set<ID>
+    @ViewBuilder let actions: () -> Actions
+
+    var body: some View {
+        let selected = selection.intersection(ids)
+        let all = !ids.isEmpty && selected == ids
+        HStack(spacing: 10) {
+            Button(all ? "取消全选" : "全选") { selection = all ? [] : ids }
+                .font(.subheadline.weight(.medium))
+                .padding(.horizontal, 18).frame(height: 48)
+                .modifier(LucentGlass(shape: Capsule()))
+                .disabled(ids.isEmpty)
+            Spacer(minLength: 0)
+            Text("已选择 \(selected.count) 项")
+                .font(.subheadline)
+                .monospacedDigit()
+                .padding(.horizontal, 16).frame(height: 48)
+                .modifier(LucentGlass(shape: Capsule()))
+            Spacer(minLength: 0)
+            Menu {
+                actions()
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.title3.weight(.semibold))
+                    .frame(width: 48, height: 48)
+                    .modifier(LucentGlass(shape: Circle()))
+            }
+            #if os(macOS)
+            .menuIndicator(.hidden)
+            #endif
+            .accessibilityLabel("更多操作")
+            .disabled(selected.isEmpty)
+        }
+        .lucentContentButtonStyle()
+        .padding(.horizontal, 26)
+        .padding(.bottom, 12)
+    }
+}

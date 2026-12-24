@@ -1539,20 +1539,6 @@ struct MobileHomeView: View {
     }
 }
 
-@MainActor private func homeResumeCandidate(_ remote: JellyfinItem, sourceID: UUID?, localItems: [MediaItem]) -> Bool {
-    if let sourceID, let local = localItems.first(where: { item in
-        switch item.location {
-        case .embyItem(let id, let remoteID), .jellyfinItem(let id, let remoteID): return id == sourceID && remoteID == remote.id
-        default: return false
-        }
-    }), (local.stateUpdatedAt ?? .distantPast) >= (remote.remoteStateDate ?? .distantPast) {
-        return local.isInProgress
-    }
-    return PlaybackProgressPolicy.current.resumePosition(
-        position: Double(remote.userData?.playbackPositionTicks ?? 0) / 10_000_000,
-        duration: remote.runTimeTicks.map { Double($0) / 10_000_000 }, watched: remote.userData?.played == true) > 0
-}
-
 private struct HomeContinuingList: View {
     @EnvironmentObject private var library: LibraryStore
     let source: EmbySource

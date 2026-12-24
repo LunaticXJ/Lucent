@@ -8,10 +8,11 @@ model = text[text.index('@MainActor final class NativeHomeModel:'):text.index('s
 source = r'''
 import Foundation
 import Combine
-struct JellyfinItem: Codable, Sendable { let id: String; let name: String; var type = "Movie" }
+struct JellyfinItem: Codable, Sendable { let id: String; let name: String; var type = "Movie"; var seriesId: String? }
+func homeResumeCandidate(_ item: JellyfinItem, sourceID: UUID?, localItems: [Int]) -> Bool { item.id != "finished" }
 struct PlexItem: Sendable { let type: String }
 typealias EmbySource = Source
-struct Source: Sendable { let id: UUID; var baseAddress: String; var userID: String }
+struct Source: Sendable { let id: UUID; var baseAddress: String; var userID: String; var primaryAddress: String { baseAddress } }
 struct Profile { let id: UUID }
 struct NativeCatalog: Sendable {
  let id: String; let sourceID: UUID?
@@ -29,6 +30,7 @@ struct NativeShelf: Sendable {
  static var current = Value()
 }
 @MainActor final class LibraryStore {
+ var items: [Int] = []
  var activeProfile: Profile? = nil
  var embySources: [Source] = []; var jellyfinSources: [Source] = []; var plexSources: [Source] = []
  func synchronizeServerHome(sourceID: UUID, emby: Bool, displayedItems: [JellyfinItem]) async throws {}
@@ -64,7 +66,13 @@ actor Fixture {
 enum EmbyClient {
  struct Page: Sendable { let items: [JellyfinItem]; var totalCount: Int { items.count } }
  static func latest(source: Source, token: String) async throws -> [JellyfinItem] { try await Fixture.shared.latest(source) }
- static func resume(source: Source, token: String) async throws -> Page { .init(items:[.init(id:"resume",name:"resume")]) }
+ struct ResumePage { let items: [JellyfinItem]; let totalCount: Int }
+ static func resumePage(source: Source, token: String, startIndex: Int, limit: Int) async throws -> ResumePage {
+  let episodes = (0..<48).map { JellyfinItem(id: $0 == 0 ? "finished" : "e\($0)", name:"episode", type:"Episode", seriesId:"show") }
+  let movies = (0..<30).map { JellyfinItem(id:"m\($0)", name:"movie") }
+  let rows = episodes + movies
+  return .init(items: Array(rows.dropFirst(startIndex).prefix(limit)), totalCount: rows.count)
+ }
  static func browse(source: Source, token: String, parentID: String?) async throws -> Page { .init(items:[.init(id:"good",name:"good",type:"CollectionFolder"),.init(id:"bad",name:"bad",type:"CollectionFolder")]) }
  static func featured(source: Source, token: String, parentID: String, itemTypes: String) async throws -> Page { .init(items:try await Fixture.shared.featured(parentID)) }
  static func featuredItemTypes(for item: JellyfinItem) -> String { "Movie,Series" }
@@ -107,6 +115,8 @@ source += r'''
   try await waitForRoots(model)
   precondition(model.shelves.contains { $0.id == "latest" && !$0.entries.isEmpty })
   await Fixture.shared.release(); await first.value
+  let resume = model.shelves.first { $0.id == "continue" }?.entries ?? []
+  precondition(resume.count == 24 && resume.first?.remote?.id == "e1" && resume.last?.remote?.id == "m22")
   precondition(!model.loading)
   precondition(model.shelfErrors["bad"] != nil)
   precondition(model.shelves.contains { $0.id == "bad" })

@@ -1023,7 +1023,7 @@ struct StorageDirectoryBrowser: View {
         }
         #endif
         .discPlaybackCover(item: $playing) { item in
-            PlaybackView(item: item).environmentObject(library)
+            PlaybackView(item: item, onSelectEpisode: { playing = $0 }).id(item.id).environmentObject(library)
         }
     }
     private var breadcrumbs: some View {

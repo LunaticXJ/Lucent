@@ -69,7 +69,7 @@ struct MobileFolderBrowserView: View {
         .task(id: relativePath) { await loadDirectory() }
         .refreshable { await loadDirectory() }
         .discPlaybackCover(item: $playingItem) { item in
-            PlaybackView(item: item).environmentObject(library)
+            PlaybackView(item: item, onSelectEpisode: { playingItem = $0 }).id(item.id).environmentObject(library)
         }
     }
     @MainActor private func loadDirectory() async {

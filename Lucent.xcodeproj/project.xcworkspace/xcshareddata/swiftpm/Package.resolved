@@ -1,14 +1,6 @@
 {
-  "originHash" : "db6993d4a1060f01a0556eb1c4a744cb4d2a5fa0d029681c47286cd744eca088",
+  "originHash" : "837f6c23492f667767ebb20a42789f89f1060e381d40a1030bb525452685732c",
   "pins" : [
-    {
-      "identity" : "aetherengine",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/superuser404notfound/AetherEngine.git",
-      "state" : {
-        "revision" : "61250c9f9fe1624d4ac4b2d069fb0bdaca2cc213"
-      }
-    },
     {
       "identity" : "ffmpegbuild",
       "kind" : "remoteSourceControl",
@@ -51,15 +43,6 @@
       "state" : {
         "revision" : "c165f00ed955e73448d73ac5c4ce7ab57d67f533",
         "version" : "2.0.1"
-      }
-    },
-    {
-      "identity" : "smbclient",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/kishikawakatsumi/SMBClient",
-      "state" : {
-        "revision" : "e636c2b2458930770932a36d311ec9d478575b90",
-        "version" : "0.3.1"
       }
     },
     {

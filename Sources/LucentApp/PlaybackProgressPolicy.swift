@@ -14,6 +14,15 @@ struct PlaybackProgressPolicy: Sendable {
         Self(minimumPercent: UserDefaults.standard.object(forKey: minimumKey) as? Double ?? 5,
              completedPercent: UserDefaults.standard.object(forKey: completionKey) as? Double ?? 90)
     }
+    // An undated checkpoint may fill a blank record, but must never undo a local reset.
+    static func usesServerProgress(localDate: Date?, localPosition: Double, localWatched: Bool,
+                                   remoteDate: Date?, ticks: Int64?, played: Bool?) -> Bool {
+        guard ticks != nil || played == true else { return false }
+        if let localDate { return remoteDate.map { $0 > localDate } ?? false }
+        if remoteDate != nil { return true }
+        return !localWatched && localPosition == 0 && (played == true || (ticks ?? 0) > 0)
+    }
+
     enum State: Equatable { case unavailable, beginning, resumable(Double), completed }
     func state(position: Double, duration: Double?) -> State {
         guard position.isFinite, position >= 0, let duration, duration.isFinite, duration > 0 else { return .unavailable }
@@ -34,13 +43,28 @@ struct PlaybackProgressPolicy: Sendable {
     func isCompleted(position: Double, duration: Double?) -> Bool { state(position: position, duration: duration) == .completed }
 }
 
+enum NextEpisodePolicy {
+    static let remainingKey = "lucent.player.nextEpisodeRemainingPercent"
+    static let defaultRemaining = 5
+
+    static func shouldPrompt(position: Double, duration: Double, inCredits: Bool, remaining: Int) -> Bool {
+        guard position.isFinite, position > 0 else { return false }
+        if inCredits { return true }
+        guard duration.isFinite, duration > 0, position < duration else { return false }
+        return position >= duration * Double(100 - min(20, max(1, remaining))) / 100
+    }
+
+    static func nextIndex(in order: [(Int, Int)], after current: (Int, Int)) -> Int? {
+        order.firstIndex { $0 > current && $0.1 > 0 }
+    }
+}
+
 import SwiftUI
 struct PlaybackProgressSettings: View {
     @AppStorage(PlaybackProgressPolicy.minimumKey) private var minimum = 5.0
     @AppStorage(PlaybackProgressPolicy.completionKey) private var completed = 90.0
-    #if !os(tvOS)
     @AppStorage("lucent.player.nextEpisodePrompt") private var nextPrompt = true
-    #endif
+    @AppStorage(NextEpisodePolicy.remainingKey) private var remaining = NextEpisodePolicy.defaultRemaining
     var body: some View {
         Form {
             Section {
@@ -53,12 +77,14 @@ struct PlaybackProgressSettings: View {
                 }
                 .tvSettingHelp("视为播放完成", "达到完成比例后标记为已看完，下次从头播放。")
             } footer: { TVSettingsFormFooter("低于开始比例时不保存续播点；达到完成比例后标记已看完，下次从头播放。") }
-            #if !os(tvOS)
             Section {
                 Toggle("片尾提示下一集", isOn: $nextPrompt)
-                    .tvSettingHelp("片尾提示下一集", "达到完成比例后显示提示，当前影片继续播放。")
-            } footer: { TVSettingsFormFooter("达到完成比例后显示提示，当前影片继续播放。") }
-            #endif
+                if nextPrompt {
+                    LucentSettingsPicker("剩余时长比例", selection: $remaining, value: Text("\(remaining)%")) {
+                        ForEach([1, 2, 3, 5, 10, 15, 20], id: \.self) { Text("\($0)%").tag($0) }
+                    }
+                }
+            } footer: { TVSettingsFormFooter("进入片尾或达到剩余比例时提示。关闭提示不影响播完后自动连播。") }
         }
             .modifier(LucentSettingsPageStyle())
         .navigationTitle("进度记忆")

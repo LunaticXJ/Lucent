@@ -268,6 +268,7 @@ struct MediaDetailView: View {
                                     presentPlayback(item)
                                 }
                                 .buttonStyle(.borderedProminent)
+                                .lucentResumeFill(item.isInProgress ? item.progress : 0)
                                 Button(item.isFavorite ? "取消收藏" : "收藏",
                                        systemImage: item.isFavorite ? "star.fill" : "star") {
                                     library.toggleFavorite(id: item.id)
@@ -376,7 +377,7 @@ struct MediaDetailView: View {
                             if library.downloadedURL(for: item) != nil {
                                 Button("移除离线文件", role: .destructive) { library.removeDownload(id: item.id) }
                                     .buttonStyle(.bordered)
-                            } else if canDownload(item) {
+                            } else if item.supportsDownload {
                                 Button(library.hasPausedDownload(id: item.id) ? "继续下载" : "下载到本机",
                                        systemImage: "arrow.down.circle") {
                                     activeDownloadTask = Task { await library.download(id: item.id) }
@@ -532,8 +533,7 @@ struct MediaDetailView: View {
     }
 
     @ViewBuilder private func playbackContent(for item: MediaItem) -> some View {
-        let next = nextEpisode(after: item)
-        PlaybackView(item: item, nextItem: next,
+        PlaybackView(item: item,
                      serverMediaSourceID: selectedServerMediaSourceID,
                      serverContainer: activeVersion(for: item)?.container,
                      serverDolbyVision: activeVersion(for: item)?.isDolbyVision == true,
@@ -545,14 +545,6 @@ struct MediaDetailView: View {
                      plexPartID: selectedPlexPartID,
                      plexMediaIndex: selectedPlexMediaIndex,
                      serverTracks: playbackTracks(for: item),
-                     onContinue: {
-                         if let next {
-                             selectedServerMediaSourceID = nil
-                             forceRemoteVersion = false
-                             selectedTranscodeBitrate = nil
-                             presentPlayback(next)
-                         }
-                     },
                      onSelectEpisode: { selected in
                          selectedServerMediaSourceID = nil
                          forceRemoteVersion = false
@@ -729,29 +721,6 @@ struct MediaDetailView: View {
         case .cloudFile(let id, _, let filename):
             let name = library.cloudSources.first { $0.id == id }?.name ?? "云盘"
             return "\(name) / \(filename)"
-        }
-    }
-
-    private func canDownload(_ item: MediaItem) -> Bool {
-        switch item.location {
-        case .remote(let url): ["http", "https"].contains(url.scheme?.lowercased() ?? "")
-        case .smbFile, .webDAVFile, .jellyfinItem, .embyItem, .plexItem, .cloudFile: true
-        case .bookmark, .folderFile: false
-        }
-    }
-
-    private func nextEpisode(after item: MediaItem) -> MediaItem? {
-        guard case .some(.episode(let series, let season, let number, _)) = item.identity else { return nil }
-        return library.visibleItems.filter { candidate in
-            if case .some(.episode(let candidateSeries, let candidateSeason, let candidateNumber, _)) = candidate.identity {
-                return candidateSeries == series &&
-                    (candidateSeason > season || (candidateSeason == season && candidateNumber > number))
-            }
-            return false
-        }.min { lhs, rhs in
-            guard case .some(.episode(_, let leftSeason, let leftNumber, _)) = lhs.identity,
-                  case .some(.episode(_, let rightSeason, let rightNumber, _)) = rhs.identity else { return false }
-            return leftSeason == rightSeason ? leftNumber < rightNumber : leftSeason < rightSeason
         }
     }
 }

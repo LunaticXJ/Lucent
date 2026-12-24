@@ -1,4 +1,6 @@
 import SwiftUI
+import CoreText
+import QuartzCore
 
 @MainActor final class DanmakuModel: ObservableObject {
     @Published private(set) var comments: [DanmakuComment] = []
@@ -115,6 +117,7 @@ struct DanmakuLayout: Sendable {
         let width: Double
         let mode: DanmakuComment.Mode
     }
+    let id = UUID()
     let entries: [Entry]
     let duration: Double
     let lanes: Int
@@ -149,13 +152,13 @@ struct DanmakuLayout: Sendable {
         }
         entries = result
     }
-    func active(at time: Double) -> ArraySlice<Entry> {
+    func active(at time: Double, lookAhead: Double = 0) -> ArraySlice<Entry> {
         func lower(_ target: Double) -> Int {
             var lo = 0, hi = entries.count
             while lo < hi { let mid = (lo + hi) / 2; if entries[mid].comment.time < target { lo = mid + 1 } else { hi = mid } }
             return lo
         }
-        return entries[lower(time - duration)..<lower(time + 0.00001)]
+        return entries[lower(time - duration)..<lower(time + lookAhead + 0.00001)]
     }
 }
 
@@ -172,6 +175,7 @@ struct DanmakuOverlay: View {
     let time: Double
     let playing: Bool
     let rate: Double
+    let headroom: CGFloat
     @AppStorage("lucent.danmaku.opacity") private var opacity = 0.8
     @AppStorage("lucent.danmaku.fontSize") private var savedFontSize = DanmakuFontSize.defaultValue
     @AppStorage("lucent.danmaku.area") private var area = 0.5
@@ -180,44 +184,13 @@ struct DanmakuOverlay: View {
     @AppStorage("lucent.danmaku.blocked") private var blocked = ""
     @AppStorage("lucent.danmaku.scrollFixedComments") private var scrollFixedComments = false
     @State private var layout: DanmakuLayout?
-    @State private var anchorDate = Date()
-    @State private var anchorTime: Double?
-
-    private func displayTime(at date: Date) -> Double {
-        guard playing else { return time }
-        return (anchorTime ?? time) + max(0, date.timeIntervalSince(anchorDate)) * rate
-    }
-
-    private func syncClock(force: Bool = false) {
-        let now = Date()
-        guard force || anchorTime == nil || abs(displayTime(at: now) - time) > 0.12 else { return }
-        anchorDate = now
-        anchorTime = time
-    }
+    @Environment(\.displayScale) private var scale
 
     var body: some View {
         let fontSize = DanmakuFontSize.normalized(savedFontSize)
         GeometryReader { geometry in
-            TimelineView(.animation(paused: !playing)) { frame in
-                Canvas { context, size in
-                    guard let layout else { return }
-                    let clock = displayTime(at: frame.date) - offset
-                    for entry in layout.active(at: clock) {
-                        let comment = entry.comment
-                        let progress = min(1, max(0, (clock - comment.time) / layout.duration))
-                        let x = entry.mode == .scroll ? size.width - progress * (size.width + entry.width) : (size.width - entry.width) / 2
-                        let top = 12.0 + Double(entry.lane) * (fontSize + 9)
-                        let y = entry.mode == .bottom ? size.height - 100 - Double(entry.lane) * (fontSize + 9) : top
-                        let color = Color(red: Double((comment.color >> 16) & 255) / 255,
-                                          green: Double((comment.color >> 8) & 255) / 255,
-                                          blue: Double(comment.color & 255) / 255)
-                        let text = Text(comment.text).font(.system(size: fontSize, weight: .semibold)).foregroundColor(color)
-                        var shadow = context
-                        shadow.addFilter(.shadow(color: .black.opacity(0.9), radius: 1, x: 0, y: 1))
-                        shadow.draw(text, at: CGPoint(x: x, y: y), anchor: .topLeading)
-                    }
-                }
-            }
+            DanmakuSurface(layout: layout, size: geometry.size, fontSize: fontSize, scale: scale,
+                           time: time - offset, rate: playing ? rate : 0, headroom: headroom)
             .task(id: "\(geometry.size)|\(comments.count)|\(fontSize)|\(area)|\(duration)|\(blocked)|\(scrollFixedComments)") {
                 let comments = self.comments, size = geometry.size
                 let words = blocked.components(separatedBy: .newlines).filter { !$0.isEmpty }
@@ -231,10 +204,229 @@ struct DanmakuOverlay: View {
                 guard !Task.isCancelled else { return }; layout = value
             }
         }
-        .onChange(of: time, initial: true) { _, _ in syncClock() }
-        .onChange(of: playing) { _, _ in syncClock(force: true) }
-        .onChange(of: rate) { _, _ in syncClock(force: true) }
         .opacity(opacity).allowsHitTesting(false).accessibilityHidden(true)
+    }
+}
+
+private struct DanmakuSurface {
+    let layout: DanmakuLayout?
+    let size: CGSize
+    let fontSize: Double
+    let scale: CGFloat
+    let time: Double
+    let rate: Double
+    let headroom: CGFloat
+
+    @MainActor func makeCoordinator() -> DanmakuRenderer { DanmakuRenderer() }
+}
+
+#if os(macOS)
+extension DanmakuSurface: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        view.layer = CALayer()
+        view.wantsLayer = true
+        view.layer?.addSublayer(context.coordinator.track)
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) { context.coordinator.update(self) }
+}
+#else
+extension DanmakuSurface: UIViewRepresentable {
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isUserInteractionEnabled = false
+        view.layer.addSublayer(context.coordinator.track)
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) { context.coordinator.update(self) }
+}
+#endif
+
+// The track's local time is media time plus a bias (CA reserves beginTime zero).
+@MainActor private final class DanmakuRenderer {
+    let track = CALayer()
+    private let bias = 3600.0
+    private var scene: DanmakuSurface?
+    private var lastSample: Double?
+    private var layers: [Int: CALayer] = [:]
+    private var pending: [Int: Task<Void, Never>] = [:]
+    private var wake: Task<Void, Never>?
+    private let painter = DanmakuPainter()
+
+    func update(_ next: DanmakuSurface) {
+        guard let layout = next.layout, let parent = track.superlayer else { return }
+        let changed = scene?.layout?.id != layout.id || scene?.size != next.size ||
+            scene?.scale != next.scale || scene?.fontSize != next.fontSize
+        let relight = !changed && scene?.headroom != next.headroom
+        let now = CACurrentMediaTime()
+        guard changed || relight || scene?.rate != next.rate || lastSample != next.time else { return }
+        lastSample = next.time
+        let drift = abs(track.convertTime(now, from: nil) - bias - next.time)
+        let sync = changed || scene?.rate != next.rate || drift > 0.12 ||
+            (next.rate == 0 && scene?.time != next.time)
+        guard sync || relight else { return }
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        if changed {
+            for layer in layers.values { layer.removeFromSuperlayer() }
+            layers.removeAll()
+            track.frame = CGRect(origin: .zero, size: next.size)
+            track.masksToBounds = true
+        }
+        if changed || relight {
+            for task in pending.values { task.cancel() }
+            pending.removeAll()
+        }
+        scene = next
+        if sync {
+            track.beginTime = parent.convertTime(now, from: nil)
+            track.timeOffset = bias + next.time
+            track.speed = Float(next.rate)
+        }
+        refresh(relight: relight)
+    }
+
+    private func refresh(relight: Bool = false) {
+        wake?.cancel()
+        guard let scene, let layout = scene.layout else { return }
+        let time = track.convertTime(CACurrentMediaTime(), from: nil) - bias
+        let lead = max(1, scene.rate)
+        let window = layout.active(at: time, lookAhead: lead).indices
+        for (id, layer) in layers where !window.contains(id) {
+            layer.removeFromSuperlayer()
+            layers[id] = nil
+        }
+        for (id, task) in pending where !window.contains(id) {
+            task.cancel()
+            pending[id] = nil
+        }
+        for id in window where (relight || layers[id] == nil) && pending[id] == nil {
+            let entry = layout.entries[id]
+            pending[id] = Task { [weak self, painter] in
+                let image = await painter.draw(entry.comment, font: scene.fontSize, scale: scene.scale, headroom: scene.headroom)
+                guard !Task.isCancelled, let self else { return }
+                self.pending[id] = nil
+                if let image { self.install(image, entry: entry, id: id) }
+            }
+        }
+        guard scene.rate > 0 else { return }
+        // Let Core Animation handle starts and expirations between batches.
+        let next = window.endIndex
+        var delay: Double
+        if next < layout.entries.count {
+            delay = max(0.25, (layout.entries[next].comment.time - lead - time) / scene.rate)
+        } else if let last = window.last {
+            delay = max(0.25, (layout.entries[last].comment.time + layout.duration - time) / scene.rate + 0.01)
+        } else { return }
+        if !window.isEmpty { delay = min(delay, layout.duration / scene.rate + 0.1) }
+        wake = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(min(delay, 600)))
+            if !Task.isCancelled { self?.refresh() }
+        }
+    }
+
+    private func install(_ image: CGImage, entry: DanmakuLayout.Entry, id: Int) {
+        guard let scene, let layout = scene.layout else { return }
+        // Replace just the bitmap so the existing animation stays on its timeline.
+        let layer = layers[id] ?? CALayer()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        if #available(iOS 26, tvOS 26, macOS 26, *) {
+            layer.preferredDynamicRange = image.contentHeadroom > 1 ? .high : .standard
+        } else {
+            #if os(iOS) || os(macOS)
+            layer.wantsExtendedDynamicRangeContent = image.contentHeadroom > 1
+            #endif
+        }
+        layer.contents = image
+        guard layers[id] == nil else { return }
+        layer.contentsScale = scene.scale
+        layer.bounds.size = CGSize(width: CGFloat(image.width) / scene.scale, height: CGFloat(image.height) / scene.scale)
+        let inset = Double(entry.lane) * (scene.fontSize + 9)
+        let top = entry.mode == .bottom ? scene.size.height - 100 - inset : 12 + inset
+        var y = top - 3 + layer.bounds.height / 2
+        #if os(macOS)
+        y = scene.size.height - y
+        #endif
+        let dx = layer.bounds.width / 2 - 3
+        layer.position = CGPoint(x: (scene.size.width - entry.width) / 2 + dx, y: y)
+        layer.opacity = 0
+        let visible = CABasicAnimation(keyPath: "opacity")
+        visible.fromValue = 1
+        visible.toValue = 1
+        visible.duration = layout.duration
+        let group = CAAnimationGroup()
+        group.animations = [visible]
+        if entry.mode == .scroll {
+            let motion = CABasicAnimation(keyPath: "position.x")
+            motion.fromValue = scene.size.width + dx
+            motion.toValue = dx - entry.width
+            motion.duration = layout.duration
+            group.animations?.append(motion)
+        }
+        group.beginTime = bias + entry.comment.time
+        group.duration = layout.duration
+        group.isRemovedOnCompletion = false
+        track.addSublayer(layer)
+        layer.add(group, forKey: "comment")
+        layers[id] = layer
+    }
+}
+
+// Serialize rasterization off the UI actor, including the soft shadow.
+private actor DanmakuPainter {
+    func draw(_ comment: DanmakuComment, font: CGFloat, scale: CGFloat, headroom: CGFloat) -> CGImage? {
+        guard !Task.isCancelled, let face = CTFontCreateUIFontForLanguage(.emphasizedSystem, font, nil) else { return nil }
+        let rgb = comment.color
+        func channel(_ value: UInt32) -> CGFloat {
+            let c = CGFloat(value & 255) / 255
+            return c + 0.32 * c * (1 - c)
+        }
+        let color = CGColor(red: channel(rgb >> 16), green: channel(rgb >> 8),
+                            blue: channel(rgb), alpha: 1)
+        let extended = headroom > 1 ? CGColorSpace(name: CGColorSpace.extendedLinearSRGB) : nil
+        var ink = color
+        if let extended, let components = color.converted(to: extended, intent: .relativeColorimetric,
+                                                           options: nil)?.components, components.count == 4 {
+            let boosted = components.prefix(3).map { $0 * headroom } + [1]
+            ink = CGColor(colorSpace: extended, components: boosted) ?? color
+        }
+        let string = NSAttributedString(string: comment.text, attributes: [
+            NSAttributedString.Key(kCTFontAttributeName as String): face,
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): ink
+        ])
+        let line = CTLineCreateWithAttributedString(string)
+        var ascent: CGFloat = 0, descent: CGFloat = 0
+        let width = CTLineGetTypographicBounds(line, &ascent, &descent, nil)
+        let pixels = min(8192, Int(ceil((width + 6) * scale)))
+        let height = Int(ceil((ascent + descent + 6) * scale))
+        let format = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue)
+        let bitmap: CGBitmapInfo = extended == nil ? format : [format, .floatComponents, .byteOrder16Little]
+        guard height <= 512, let context = CGContext(data: nil, width: pixels, height: height,
+            bitsPerComponent: extended == nil ? 8 : 16, bytesPerRow: 0, space: extended ?? CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: bitmap.rawValue) else {
+            return headroom > 1 ? draw(comment, font: font, scale: scale, headroom: 1) : nil
+        }
+        context.scaleBy(x: scale, y: scale)
+        let origin = CGPoint(x: 3, y: (descent * scale).rounded() / scale + 3)
+        context.saveGState()
+        context.setShadow(offset: CGSize(width: 0, height: -1), blur: scale, color: CGColor(gray: 0, alpha: 0.9))
+        context.textPosition = origin
+        CTLineDraw(line, context)
+        context.restoreGState()
+        // Reinforce partially covered pixels once in the cached bitmap, without a stroke.
+        context.setAlpha(0.65)
+        context.textPosition = origin
+        CTLineDraw(line, context)
+        guard let image = context.makeImage() else { return nil }
+        guard extended != nil else { return image }
+        return CGImageCreateCopyWithContentHeadroom(Float(headroom), image) ?? image
     }
 }
 
@@ -247,6 +439,7 @@ struct DanmakuSettingsView: View {
     var onContentHeight: ((CGFloat) -> Void)? = nil
     static let toggleFocusID = "danmaku-enabled"
     #endif
+    @AppStorage("lucent.danmaku.hdrBrightness") private var hdrBrightness = PlaybackHDRBrightness.defaultValue
     @AppStorage("lucent.danmaku.enabled") private var enabled = false
     @AppStorage("lucent.danmaku.opacity") private var opacity = 0.8
     @AppStorage("lucent.danmaku.fontSize") private var savedFontSize = DanmakuFontSize.defaultValue
@@ -351,6 +544,8 @@ struct DanmakuSettingsView: View {
                     displayPicker("不透明度", selection: $opacity, values: [0.2, 0.4, 0.6, 0.8, 1]) {
                         $0.formatted(.percent.precision(.fractionLength(0)))
                     }
+                    displayPicker("HDR 亮度", selection: $hdrBrightness, values: PlaybackHDRBrightness.choices,
+                                  format: PlaybackHDRBrightness.label)
                     displayPicker("字号", selection: Binding(
                         get: { DanmakuFontSize.normalized(savedFontSize) },
                         set: { savedFontSize = $0 }

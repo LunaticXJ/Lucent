@@ -13,6 +13,10 @@ private final class SubtitleTransport: NSObject, URLSessionTaskDelegate {
 
     func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
                     completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        guard certificate != nil else {
+            completionHandler(.performDefaultHandling, nil)
+            return
+        }
         guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
               let trust = challenge.protectionSpace.serverTrust, let certificate,
               let leaf = SecCertificateCreateWithData(nil, certificate as CFData),
@@ -53,10 +57,13 @@ struct LucentSubtitleClient: Sendable {
 
     struct Pairing: Decodable, Sendable {
         let host: String
-        let token: String
         let certificate: Data
     }
     static let shared: Self = {
+        if Bundle.main.object(forInfoDictionaryKey: "LucentEnvironment") as? String == "staging" {
+            let host = Bundle.main.object(forInfoDictionaryKey: "LucentStagingHost") as? String
+            return Self(base: stagingURL(host))
+        }
         #if os(macOS) || targetEnvironment(simulator)
         return Self(base: URL(string: "http://127.0.0.1:8787"))
         #else
@@ -67,15 +74,23 @@ struct LucentSubtitleClient: Sendable {
         #endif
     }()
 
+    static func stagingURL(_ host: String?) -> URL? {
+        guard let host, host.contains("."), host.count <= 253,
+              host.split(separator: ".", omittingEmptySubsequences: false).allSatisfy({
+                  (1...63).contains($0.count) && $0.first != "-" && $0.last != "-" &&
+                  $0.utf8.allSatisfy { (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 }
+              }) else { return nil }
+        return URL(string: "https://" + host.lowercased())
+    }
+
     private let base: URL?
-    private let token: String?
-    private let session: URLSession
+    private let device: SubtitleDevice?
     init(base: URL?, pairing: Pairing? = nil, configuration: URLSessionConfiguration = .ephemeral) {
         self.base = base
-        token = pairing?.token
         configuration.timeoutIntervalForResource = 25
         configuration.urlCache = nil
-        session = URLSession(configuration: configuration, delegate: SubtitleTransport(pairing?.certificate), delegateQueue: nil)
+        let session = URLSession(configuration: configuration, delegate: SubtitleTransport(pairing?.certificate), delegateQueue: nil)
+        device = base.map { SubtitleDevice(base: $0, session: session) }
     }
 
     private struct Failure: LocalizedError {
@@ -90,12 +105,12 @@ struct LucentSubtitleClient: Sendable {
         parts.path = path
         parts.queryItems = params.isEmpty ? nil : params
         guard let url = parts.url else { throw URLError(.badURL) }
-        var request = URLRequest(url: url)
-        if let token { request.setValue("Bearer "+token, forHTTPHeaderField: "Authorization") }
+        guard let device else { throw URLError(.badURL) }
         let data: Data
         let response: URLResponse
-        do { (data, response) = try await session.data(for: request) }
-        catch { throw Failure("无法连接 LucentServer，请确认 Mac 上的服务已启动且设备位于同一局域网。") }
+        do { (data, response) = try await device.get(url) }
+        catch let error as SubtitleDevice.AuthError { throw error }
+        catch { throw Failure("无法连接 LucentServer，请检查网络与服务地址。") }
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         switch http.statusCode {
         case 200: return (data, http)
@@ -172,5 +187,191 @@ struct LucentSubtitleClient: Sendable {
                 return parts.map { Insecure.MD5.hash(data: $0).map { String(format: "%02x", $0) }.joined() }.joined(separator: ";")
             }
         }.value
+    }
+}
+
+#if os(iOS)
+import DeviceCheck
+#endif
+
+private actor SubtitleDevice {
+    struct Tokens: Decodable, Sendable {
+        let access: String
+        let refresh: String
+        let expiresIn: Int
+    }
+    struct Challenge: Decodable {
+        let challenge: String
+        let attest: Bool
+    }
+    struct State: Codable {
+        let key: Data
+        var refresh: String?
+    }
+    enum AuthError: LocalizedError {
+        case denied, limited, unsupported, storage
+        case pending(String), rejected
+        var errorDescription: String? {
+            switch self {
+            case .pending(let code): "设备待审批（\(code)），管理员批准后请重试。"
+            case .rejected: "设备申请已被拒绝或授权已撤销，请联系管理员。"
+            case .denied: "设备认证失败，请检查设备时间及授权状态。"
+            case .limited: "请求过于频繁，请稍后重试。"
+            case .unsupported: "此服务要求 Apple App Attest，当前设备或签名不支持。"
+            case .storage: "无法访问字幕服务的设备凭据。"
+            }
+        }
+    }
+
+    let base: URL
+    let session: URLSession
+    private var current: (String, Date)?
+    private var pending: Task<String, Error>?
+    private var state: State?
+    private var transientOnly = false
+
+    init(base: URL, session: URLSession) {
+        self.base = base
+        self.session = session
+    }
+
+    private var query: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: "Lucent.SubtitleDevice.v1",
+         kSecAttrAccount as String: base.absoluteString,
+         kSecUseDataProtectionKeychain as String: true]
+    }
+
+    private func load() throws -> State {
+        if let state { return state }
+        var request = query
+        request[kSecReturnData as String] = true
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(request as CFDictionary, &result)
+        if status == errSecSuccess, let data = result as? Data {
+            let saved = try JSONDecoder().decode(State.self, from: data)
+            state = saved
+            return saved
+        }
+        #if os(macOS)
+        if status == errSecMissingEntitlement {
+            transientOnly = true
+            let transient = State(key: P256.Signing.PrivateKey().rawRepresentation)
+            state = transient
+            return transient
+        }
+        #endif
+        guard status == errSecItemNotFound else { throw AuthError.storage }
+        let fresh = State(key: P256.Signing.PrivateKey().rawRepresentation)
+        var entry = query
+        entry[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        entry[kSecValueData as String] = try JSONEncoder().encode(fresh)
+        let added = SecItemAdd(entry as CFDictionary, nil)
+        #if os(macOS)
+        transientOnly = added == errSecMissingEntitlement
+        #endif
+        guard added == errSecSuccess || transientOnly else { throw AuthError.storage }
+        state = fresh
+        return fresh
+    }
+
+    private func post<T: Decodable>(_ action: String, _ body: [String:String]) async throws -> T {
+        var request = URLRequest(url: base.appendingPathComponent("v1/auth/" + action))
+        request.httpMethod = "POST"
+        request.httpBody = try JSONEncoder().encode(body)
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let (data,response) = try await session.data(for: request)
+        switch (response as? HTTPURLResponse)?.statusCode {
+        case 200: return try JSONDecoder().decode(T.self, from: data)
+        case 401: throw URLError(.userAuthenticationRequired)
+        case 403:
+            let reason = try? JSONDecoder().decode([String:String].self, from: data)
+            if reason?["error"] == "pending", let id = reason?["id"] {
+                throw AuthError.pending(String(id.prefix(12)))
+            }
+            if let code = reason?["error"], ["rejected", "revoked"].contains(code) {
+                throw AuthError.rejected
+            }
+            throw AuthError.denied
+        case 429: throw AuthError.limited
+        default: throw AuthError.denied
+        }
+    }
+
+    private func sign(_ text: String) throws -> String {
+        let key = try P256.Signing.PrivateKey(rawRepresentation: load().key)
+        return try key.signature(for: Data(text.utf8)).derRepresentation.base64EncodedString()
+    }
+
+    private func register() async throws -> Tokens {
+        let challenge: Challenge = try await post("challenge", [:])
+        let key = try P256.Signing.PrivateKey(rawRepresentation: load().key).publicKey.derRepresentation.base64EncodedString()
+        let proof = ["lucent-register-v1", challenge.challenge, key].joined(separator: "\n")
+        var body = ["challenge": challenge.challenge, "key": key, "signature": try sign(proof)]
+        if challenge.attest {
+            #if os(iOS) && !targetEnvironment(simulator)
+            let service = DCAppAttestService.shared
+            guard service.isSupported else { throw AuthError.unsupported }
+            let id = try await service.generateKey()
+            let hash = Data(SHA256.hash(data: Data(proof.utf8)))
+            let evidence = try await service.attestKey(id, clientDataHash: hash)
+            body["attestation"] = evidence.base64EncodedString()
+            body["keyId"] = id
+            #else
+            throw AuthError.unsupported
+            #endif
+        }
+        return try await post("register", body)
+    }
+
+    private func renew() async throws -> String {
+        var saved = try load()
+        let tokens: Tokens
+        if let refresh = saved.refresh {
+            do {
+                tokens = try await post("refresh", ["refresh": refresh, "signature": try sign("lucent-refresh-v1\n" + refresh)])
+            } catch URLError.userAuthenticationRequired {
+                tokens = try await register()
+            }
+        } else {
+            tokens = try await register()
+        }
+        saved.refresh = tokens.refresh
+        if !transientOnly {
+            let update = [kSecValueData as String: try JSONEncoder().encode(saved)]
+            guard SecItemUpdate(query as CFDictionary, update as CFDictionary) == errSecSuccess else { throw AuthError.storage }
+        }
+        state = saved
+        current = (tokens.access, Date().addingTimeInterval(Double(tokens.expiresIn)-30))
+        return tokens.access
+    }
+
+    private func access() async throws -> String {
+        if let current, current.1 > Date() { return current.0 }
+        if let pending { return try await pending.value }
+        let task = Task { try await self.renew() }
+        pending = task
+        defer { pending = nil }
+        return try await task.value
+    }
+
+    func get(_ url: URL) async throws -> (Data, URLResponse) {
+        for attempt in 0...1 {
+            let token = try await access()
+            let time = String(Int(Date().timeIntervalSince1970))
+            let nonce = SHA256.hash(data: Data(UUID().uuidString.utf8)).map { String(format: "%02x", $0) }.joined()
+            let path = url.path(percentEncoded: true) + (url.query(percentEncoded: true).map { "?" + $0 } ?? "")
+            let proof = ["lucent-v1","GET",path,token,time,nonce].joined(separator: "\n")
+            var request = URLRequest(url: url)
+            request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+            request.setValue(time, forHTTPHeaderField: "X-Lucent-Time")
+            request.setValue(nonce, forHTTPHeaderField: "X-Lucent-Nonce")
+            request.setValue(try sign(proof), forHTTPHeaderField: "X-Lucent-Signature")
+            let result = try await session.data(for: request)
+            if (result.1 as? HTTPURLResponse)?.statusCode != 401 { return result }
+            if current?.0 == token { current = nil }
+            if attempt == 1 { throw AuthError.denied }
+        }
+        throw AuthError.denied
     }
 }

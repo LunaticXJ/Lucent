@@ -73,6 +73,7 @@ private struct EpisodeCardArtwork: View {
     @EnvironmentObject private var library: LibraryStore
     let itemID: String
     let storedItem: MediaItem?
+    let seriesID: String?
     let currentLocation: MediaLocation
     private var server: (base: String, token: String, sourceID: UUID)? {
         switch currentLocation {
@@ -88,7 +89,9 @@ private struct EpisodeCardArtwork: View {
     }
     var body: some View {
         SeriesArtwork(baseAddress: server?.base, sourceID: server?.sourceID, token: server?.token, itemID: itemID, backdrop: true,
-            fallback: storedItem.flatMap { library.posterURL(for: $0) },
+            fallback: storedItem?.metadata?.backdropPath.flatMap { URL(string: "https://image.tmdb.org/t/p/w780\($0)") }
+                ?? storedItem.flatMap { library.posterURL(for: $0) },
+            seriesFallbackID: seriesID,
             preferredURL: storedItem?.catalogEpisode?.stillPath.flatMap { URL(string: "https://image.tmdb.org/t/p/w780\($0)") },
             maximumWidth: 500)
     }
@@ -1491,7 +1494,7 @@ struct PlaybackView: View {
                 let position = session.currentTime
                 if session.useAether, let extraction = session.aetherEngine?.residentStillTask(itemSeconds: native.currentTime().seconds) {
                     Task {
-                        if let frame = await extraction.value { Self.saveResumeImage(frame, key: key, position: position) }
+                        if let frame = ResumePicture.usable(await extraction.value) { Self.saveResumeImage(frame, key: key, position: position) }
                     }
                 }
             } else if let frame = playerWindow.pausedImage(for: native) {
@@ -1637,7 +1640,7 @@ struct PlaybackView: View {
                 let frame: CGImage?
                 if reshape {
                     frame = await withTaskCancellationHandler {
-                        await extraction?.value
+                        ResumePicture.usable(await extraction?.value)
                     } onCancel: { extraction?.cancel() }
                 } else {
                     frame = await playerWindow.departureImage(for: native)
@@ -1680,7 +1683,7 @@ struct PlaybackView: View {
         let image = await Task.detached(priority: .userInitiated) { () -> CGImage? in
             guard let data = LocalMediaCache.shared.resumeFrame(key: key, position: position) else { return nil }
             guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-            return CGImageSourceCreateImageAtIndex(source, 0, nil)
+            return ResumePicture.usable(CGImageSourceCreateImageAtIndex(source, 0, nil))
         }.value
         guard !Task.isCancelled, !playerWindow.hasResumePicture, key == session.resumeFrameKey,
               abs(session.currentTime - position) <= 2, session.isPreparing || session.aetherInitialLoadPending else { return }
@@ -1884,7 +1887,7 @@ struct PlaybackView: View {
             .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty }
         let specs = synopsisSpecs(choice)
         return HStack(spacing: 28) {
-            EpisodeCardArtwork(itemID: currentEpisodeID, storedItem: item, currentLocation: item.location)
+            EpisodeCardArtwork(itemID: currentEpisodeID, storedItem: item, seriesID: episodeChoices.first?.remote?.seriesId, currentLocation: item.location)
                 .frame(width: 384, height: 216)
                 .clipShape(RoundedRectangle(cornerRadius: 16))
                 .accessibilityHidden(true)
@@ -2084,7 +2087,7 @@ struct PlaybackView: View {
     private func playerEpisodeCover(_ choice: EpisodeChoice, current: Bool) -> some View {
         let duration = current && session.duration > 0 ? session.duration : choice.duration
         let position = current ? session.currentTime : choice.position
-        return EpisodeCardArtwork(itemID: choice.id, storedItem: choice.item, currentLocation: item.location)
+        return EpisodeCardArtwork(itemID: choice.id, storedItem: choice.item, seriesID: choice.remote?.seriesId ?? episodeChoices.first?.remote?.seriesId, currentLocation: item.location)
             .frame(width: episodeCardWidth, height: episodeCardWidth * 9 / 16)
             .overlay {
                 if current {

@@ -20,6 +20,12 @@
 	<string>1.0</string>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>LucentEnvironment</key>
+	<string>$(LUCENT_ENVIRONMENT)</string>
+	<key>LucentSigningMode</key>
+	<string>$(LUCENT_SIGNING_MODE)</string>
+	<key>LucentStagingHost</key>
+	<string>$(LUCENT_STAGING_HOST)</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>
@@ -29,10 +35,6 @@
 	<array>
 		<string>_smb._tcp</string>
 	</array>
-	<key>LucentEnvironment</key>
-	<string>$(LUCENT_ENVIRONMENT)</string>
-	<key>LucentStagingHost</key>
-	<string>$(LUCENT_STAGING_HOST)</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Lucent 需要访问你添加的局域网媒体片源和弹幕服务器。</string>
 	<key>UIBackgroundModes</key>

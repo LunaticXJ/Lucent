@@ -9,7 +9,7 @@ if [[ "$destination_app" != /* || "$destination_app" != *.app ]]; then
     exit 1
 fi
 bundle_id=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$source_app/Contents/Info.plist")
-if [[ "$bundle_id" != com.lucent.app.macos ]]; then
+if [[ "$bundle_id" != com.lucent.*.macos || ! -x "$source_app/Contents/MacOS/Lucent-macOS" ]]; then
     echo 'Expected the Lucent macOS application.' >&2
     exit 1
 fi
@@ -30,14 +30,7 @@ cleanup() {
 }
 trap cleanup EXIT
 /usr/bin/ditto "$source_app" "$staging/Lucent.app"
-python3 - "$repo_root/Generated/macOS.entitlements" "$staging/local.entitlements" <<'PY'
-import plistlib,sys
-from pathlib import Path
-values=plistlib.loads(Path(sys.argv[1]).read_bytes())
-values={key:value for key,value in values.items() if not key.startswith('com.apple.developer.icloud')}
-Path(sys.argv[2]).write_bytes(plistlib.dumps(values))
-PY
-/usr/bin/codesign --force --deep --sign - --entitlements "$staging/local.entitlements" "$staging/Lucent.app"
+/usr/bin/codesign --force --deep --sign - --entitlements "$repo_root/Config/Personal/macOS.entitlements" "$staging/Lucent.app"
 /usr/bin/codesign --verify --deep --strict "$staging/Lucent.app"
 if [[ -e "$destination_app" ]]; then mv "$destination_app" "$staging/previous.app"; fi
 mv "$staging/Lucent.app" "$destination_app"

@@ -1,0 +1,7 @@
+// Replace YOURTEAMID with the Team ID from Xcode. This file affects Debug only.
+DEVELOPMENT_TEAM = YOURTEAMID
+LUCENT_BUNDLE_PREFIX = com.lucent.dev.team$(DEVELOPMENT_TEAM)
+LUCENT_SIGNING_MODE = Personal
+// Use Cloud only with registered CloudKit and App Group entitlements.
+// LUCENT_CLOUD_CONTAINER = iCloud.com.example.lucent
+// LUCENT_TV_GROUP = group.com.example.lucent.tvos

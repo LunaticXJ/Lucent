@@ -37,6 +37,7 @@ struct SeriesArtwork: View {
     let itemID: String?
     let backdrop: Bool
     let fallback: URL?
+    var seriesFallbackID: String? = nil
     var preferredURL: URL? = nil
     var maximumWidth: Int = 600
     var fallbackToBackdrop = false
@@ -120,47 +121,40 @@ struct SeriesArtwork: View {
             guard !Task.isCancelled else { return }
             preferredImage = decoded
         }
-        .task(id: "\(baseAddress ?? "")|\(itemID ?? "")|\(backdrop)|\(preferredURL?.absoluteString ?? "")|\(preferredFailed)|\(maximumWidth)|\(targetPixelSize?.width ?? 0)x\(targetPixelSize?.height ?? 0)") {
+        .task(id: "\(baseAddress ?? "")|\(itemID ?? "")|\(backdrop)|\(seriesFallbackID ?? "")|\(preferredURL?.absoluteString ?? "")|\(preferredFailed)|\(maximumWidth)|\(targetPixelSize?.width ?? 0)x\(targetPixelSize?.height ?? 0)") {
             serverLoading = true
             defer { serverLoading = false }
             image = nil
             guard preferredURL == nil || preferredFailed else { return }
             guard let baseAddress, let token, let itemID, let base = URL(string: baseAddress) else { return }
             let cacheSource = sourceID?.uuidString ?? baseAddress
-            let path = backdrop || fallbackToBackdrop ? "Backdrop/0" : "Primary"
-            var components = URLComponents(url: base.appendingPathComponent("Items")
-                .appendingPathComponent(itemID).appendingPathComponent("Images")
-                .appendingPathComponent(path), resolvingAgainstBaseURL: false)
-            components?.queryItems = [URLQueryItem(name: "maxWidth", value: String(maximumWidth))]
-            guard let url = components?.url else { return }
-            var request = URLRequest(url: url)
-            request.setValue(token, forHTTPHeaderField: "X-Emby-Token")
-            if let data = try? await LocalMediaCache.shared.imageData(
-                key: "server|\(cacheSource)|\(itemID)|\(path)|\(maximumWidth)", fetch: {
+            var candidates = [(itemID, backdrop || fallbackToBackdrop ? "Backdrop/0" : "Primary")]
+            if backdrop { candidates.append((itemID, "Primary")) }
+            if let seriesFallbackID, !seriesFallbackID.isEmpty, seriesFallbackID != itemID {
+                candidates.append((seriesFallbackID, "Backdrop/0"))
+            }
+            for (id, path) in candidates {
+                guard !Task.isCancelled else { return }
+                let endpoint = base.appendingPathComponent("Items").appendingPathComponent(id)
+                    .appendingPathComponent("Images").appendingPathComponent(path)
+                var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false)
+                components?.queryItems = [URLQueryItem(name: "maxWidth", value: String(maximumWidth))]
+                guard let url = components?.url else { continue }
+                var request = URLRequest(url: url)
+                request.setValue(token, forHTTPHeaderField: "X-Emby-Token")
+                let key = "server|\(cacheSource)|\(id)|\(path)|\(maximumWidth)"
+                guard let data = try? await LocalMediaCache.shared.imageData(key: key, fetch: {
                     let (data, response) = try await URLSession.shared.data(for: request)
                     guard (response as? HTTPURLResponse)?.statusCode == 200 else {
                         throw URLError(.badServerResponse)
                     }
                     return data
-                }),
-               let decoded = await ArtworkImageDecoder.image(data: data, key: "server|\(cacheSource)|\(itemID)|\(path)|\(maximumWidth)", maximumPixelSize: targetPixelSize == nil ? maximumWidth : 4096, targetPixelSize: targetPixelSize) {
+                }), let decoded = await ArtworkImageDecoder.image(data: data, key: key,
+                    maximumPixelSize: targetPixelSize == nil ? maximumWidth : 4096,
+                    targetPixelSize: targetPixelSize) else { continue }
                 guard !Task.isCancelled else { return }
                 image = decoded
-            } else if backdrop {
-                components?.path = base.appendingPathComponent("Items")
-                    .appendingPathComponent(itemID).appendingPathComponent("Images/Primary").path
-                request.url = components?.url
-                if let data = try? await LocalMediaCache.shared.imageData(
-                    key: "server|\(cacheSource)|\(itemID)|Primary|\(maximumWidth)", fetch: {
-                        let (data, response) = try await URLSession.shared.data(for: request)
-                        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-                            throw URLError(.badServerResponse)
-                        }
-                        return data
-                    }) {
-                    let decoded = await ArtworkImageDecoder.image(data: data, key: "server|\(cacheSource)|\(itemID)|Primary|\(maximumWidth)", maximumPixelSize: targetPixelSize == nil ? maximumWidth : 4096, targetPixelSize: targetPixelSize)
-                    guard !Task.isCancelled else { return }; image = decoded
-                }
+                return
             }
         }
     }
@@ -1250,7 +1244,8 @@ struct SeriesDetailView: View {
             Button { selectOrPlay(episode) } label: {
                 VStack(alignment: .leading, spacing: 7) {
                     SeriesArtwork(baseAddress: server?.base, sourceID: server?.sourceID, token: server?.token,
-                                  itemID: episode.id, backdrop: false, fallback: nil, preferredURL: episodeArtworkURL(episode),
+                                  itemID: episode.id, backdrop: false, fallback: episodeFallbackURL,
+                                  seriesFallbackID: episode.seriesId ?? seriesArtworkID, preferredURL: episodeArtworkURL(episode),
                                   maximumWidth: episodeImageWidth)
                         .frame(width: LucentUI.detailEpisodeImageWidth, height: LucentUI.detailEpisodeImageHeight).clipShape(RoundedRectangle(cornerRadius: 14))
                         .overlay {
@@ -1555,7 +1550,8 @@ struct SeriesDetailView: View {
         let selected = selectedEpisodeIDs.contains(episode.id)
         #endif
         return SeriesArtwork(baseAddress: server?.base, sourceID: server?.sourceID, token: server?.token,
-                      itemID: episode.id, backdrop: false, fallback: nil, preferredURL: episodeArtworkURL(episode),
+                      itemID: episode.id, backdrop: false, fallback: episodeFallbackURL,
+                      seriesFallbackID: episode.seriesId ?? seriesArtworkID, preferredURL: episodeArtworkURL(episode),
                       maximumWidth: episodeImageWidth)
             .frame(maxWidth: .infinity)
             .aspectRatio(16.0 / 9, contentMode: .fit)
@@ -1741,9 +1737,16 @@ struct SeriesDetailView: View {
         ArtworkSize.card(LucentUI.detailEpisodeImageWidth, scale: posterDisplayScale)
     }
 
+    private var episodeFallbackURL: URL? {
+        if let path = item.metadata?.backdropPath {
+            return URL(string: "https://image.tmdb.org/t/p/w780\(path)")
+        }
+        return artwork?.backdropURL ?? artwork?.posterURL
+    }
+
     private func episodeArtworkURL(_ episode: JellyfinItem) -> URL? {
         guard server == nil else { return nil }
-        let path = localItem(for: episode)?.catalogEpisode?.stillPath ?? item.metadata?.backdropPath ?? item.metadata?.posterPath
+        let path = localItem(for: episode)?.catalogEpisode?.stillPath
         guard let path else { return nil }
         return URL(string: "https://image.tmdb.org/t/p/w780\(path)")
     }

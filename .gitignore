@@ -9,3 +9,6 @@ DerivedData/
 .workbuddy/
 *.log
 /Sources/LucentApp/Resources/ServerConfig/connection.json
+
+# Per-Mac Debug signing overrides
+/Config/Signing.local.xcconfig

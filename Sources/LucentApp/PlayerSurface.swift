@@ -242,6 +242,28 @@ struct PlayerSurface: View {
 }
 #endif
 
+// A decoded JPEG can still contain a nearly black, green-only player buffer.
+// Sample only on capture or cache restore, never on the video rendering path.
+enum ResumePicture {
+    static func usable(_ image: CGImage?) -> CGImage? {
+        guard let image, let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let sample = CGContext(data: nil, width: 32, height: 18, bitsPerComponent: 8,
+                                     bytesPerRow: 128, space: space,
+                                     bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue |
+                                         CGBitmapInfo.byteOrder32Big.rawValue),
+              let pixels = sample.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        sample.interpolationQuality = .medium
+        sample.draw(image, in: CGRect(x: 0, y: 0, width: 32, height: 18))
+        var greenOnly = 0
+        for offset in stride(from: 0, to: 32 * 18 * 4, by: 4) {
+            let other = max(Int(pixels[offset]), Int(pixels[offset + 2]))
+            let green = Int(pixels[offset + 1])
+            if other <= 5, green >= other + 4 { greenOnly += 1 }
+        }
+        return greenOnly * 100 >= 95 * 32 * 18 ? nil : image
+    }
+}
+
 /// Explicit PiP for custom chrome. A companion layer shares the current AVPlayer
 /// (no second decoder), following the host-owned approach used by Sodalite.
 @MainActor
@@ -356,8 +378,8 @@ final class PlayerWindowController: NSObject, ObservableObject, @preconcurrency 
         let scale = min(1, 1280 / max(1, image.extent.width))
         let small = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
         let context = CIContext(options: [.useSoftwareRenderer: true, .cacheIntermediates: false])
-        return context.createCGImage(small, from: small.extent.integral, format: .RGBA8,
-                                     colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+        return ResumePicture.usable(context.createCGImage(small, from: small.extent.integral, format: .RGBA8,
+                                     colorSpace: CGColorSpace(name: CGColorSpace.sRGB)))
     }
 
     func start() {

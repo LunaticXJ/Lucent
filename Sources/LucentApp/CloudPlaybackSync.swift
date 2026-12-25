@@ -52,7 +52,7 @@ enum CloudPlaybackSync {
               let services = entitlements["com.apple.developer.icloud-services"] as? [String] else { return false }
         return services.contains("CloudKit")
         #else
-        return true
+        return Bundle.main.object(forInfoDictionaryKey: "LucentSigningMode") as? String != "Personal"
         #endif
     }()
 

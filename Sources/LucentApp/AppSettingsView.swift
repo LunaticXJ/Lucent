@@ -510,6 +510,7 @@ enum AppIconChoice: String, CaseIterable, Identifiable {
     case primary = "AppIcon"
     case graphiteIce = "AppIconGraphiteIce"
     case graphiteRose = "AppIconGraphiteRose"
+    case mintFold = "AppIconMintFold"
 
     var id: Self { self }
     var systemName: String? {
@@ -541,6 +542,7 @@ enum AppIconChoice: String, CaseIterable, Identifiable {
         case .primary: "默认图标"
         case .graphiteIce: "冰蓝石墨"
         case .graphiteRose: "淡粉石墨"
+        case .mintFold: "薄荷折影"
         }
     }
 }

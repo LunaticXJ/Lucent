@@ -116,6 +116,22 @@ open Lucent.xcodeproj
 
 MPVKit 由 SwiftPM 拉取 `project.yml` 中锁定的 revision。三个 target 为 `Lucent-iOS`、`Lucent-tvOS` 和 `Lucent-macOS`。
 
+### 每台 Mac 单独配置开发签名
+
+在 Xcode 的 Settings → Accounts 登录这台 Mac 使用的 Apple 账号。首次配置时在仓库根目录执行以下命令，已有配置会保留。
+
+```sh
+cp -n Config/Signing.local.xcconfig.example Config/Signing.local.xcconfig
+open -e Config/Signing.local.xcconfig
+```
+
+将 `YOURTEAMID` 换成该账号的团队 ID。这个文件由 Git 忽略，仅用于 Debug。直接打开工程即可，无需在各 Target 重选 Team，也无需为修改本机配置重新生成工程。
+
+- 个人团队使用 `LUCENT_SIGNING_MODE = Personal`，不申请 iCloud 权限。使用 CloudKit 的团队设为 `Cloud`，并确认容器、签名权限及团队授权。
+- 首次安装前核对 `LUCENT_BUNDLE_PREFIX`。换前缀会另装应用，原数据不会自动迁移。原位更新要沿用有权签名的团队和原标识。Mac 可用 `LUCENT_MAC_BUNDLE_ID` 单独指定标识。
+- tvOS 与 Top Shelf 共用 `LUCENT_TV_GROUP`，默认值为 `group.$(LUCENT_BUNDLE_PREFIX).tvos`。已有容器时填写该团队获准使用的原 App Group。两个目标的描述文件都要包含此权限。
+- Release 只读取 `Config/Signing.xcconfig`，保留原有正式应用标识和容器。发布团队在归档时单独指定。切勿提交证书私钥或本地签名配置。
+
 ### 切换字幕服务环境
 
 | 构建设置 | 用途 |

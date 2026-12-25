@@ -18,8 +18,25 @@
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
 	<string>1.0</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>lucent-tv</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>LucentEnvironment</key>
+	<string>$(LUCENT_ENVIRONMENT)</string>
+	<key>LucentSigningMode</key>
+	<string>$(LUCENT_SIGNING_MODE)</string>
+	<key>LucentStagingHost</key>
+	<string>$(LUCENT_STAGING_HOST)</string>
+	<key>LucentTVGroup</key>
+	<string>$(LUCENT_TV_GROUP)</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>
@@ -29,24 +46,11 @@
 	<array>
 		<string>_smb._tcp</string>
 	</array>
-	<key>LucentEnvironment</key>
-	<string>$(LUCENT_ENVIRONMENT)</string>
-	<key>LucentStagingHost</key>
-	<string>$(LUCENT_STAGING_HOST)</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Lucent 需要访问你添加的局域网媒体片源和弹幕服务器。</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>
-	</array>
-	<key>CFBundleURLTypes</key>
-	<array>
-		<dict>
-			<key>CFBundleURLSchemes</key>
-			<array>
-				<string>lucent-tv</string>
-			</array>
-		</dict>
 	</array>
 </dict>
 </plist>

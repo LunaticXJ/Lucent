@@ -19,7 +19,8 @@ struct RecentTopShelf: Codable, Equatable {
     let profileID: UUID?
     let posters: [Poster]
 
-    static let group = "group.com.lucent.app.tvos"
+    static let group = Bundle.main.object(forInfoDictionaryKey: "LucentTVGroup") as? String
+        ?? "group.com.lucent.app.tvos"
     static var directory: URL? {
         FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)?
             .appendingPathComponent("Library", isDirectory: true)
@@ -38,7 +39,7 @@ struct RecentTopShelf: Codable, Equatable {
 
     static func emptyArtwork(in directory: URL) -> URL? {
         guard let name = try? String(contentsOf: emptyArtworkSelection(in: directory), encoding: .utf8),
-              ["AppIconTV", "AppIconTVGraphiteIce", "AppIconTVGraphiteRose"].contains(name) else { return nil }
+              ["AppIconTV", "AppIconTVGraphiteIce", "AppIconTVGraphiteRose", "AppIconTVMintFold"].contains(name) else { return nil }
         let image = emptyArtworkDirectory(in: directory).appendingPathComponent(name + ".jpg")
         return FileManager.default.fileExists(atPath: image.path) ? image : nil
     }

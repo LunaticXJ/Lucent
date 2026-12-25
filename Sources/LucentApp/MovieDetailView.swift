@@ -14,6 +14,7 @@ struct MovieDetailView: View {
     let item: MediaItem
     let onPlay: (MediaItem) -> Void
     let onMore: () -> Void
+    @Binding var similarItemID: UUID?
     var onBack: (() -> Void)? = nil
 
     @State private var detail: JellyfinItem?
@@ -156,12 +157,10 @@ struct MovieDetailView: View {
                             DetailMediaSkeleton()
                         } else {
                             castSection
-                            #if os(macOS)
                             if let server {
-                                MacSimilarMediaSection(item: item, itemID: server.itemID,
+                                SimilarMediaSection(selectedID: $similarItemID, item: item, ink: detailInk, sourceID: server.sourceID, itemID: server.itemID,
                                                        base: server.base, user: server.user, token: server.token)
                             }
-                            #endif
                             mediaSection
                         }
                         if let loadError {
@@ -229,7 +228,8 @@ struct MovieDetailView: View {
         .task(id: "\(detail?.id ?? "")|\(contentLocalizationID)") {
             supplement = nil
             guard server != nil, let remote = detail,
-                  remote.overview?.isEmpty != false || remote.people?.isEmpty != false,
+                  remote.overview?.isEmpty != false || remote.people?.isEmpty != false ||
+                  (remote.officialRating?.isEmpty != false && item.serverOfficialRating == nil && item.metadata?.officialRating == nil),
                   let id = TMDBService.artworkID(remote: remote, metadata: nil) else { return }
             let extra = try? await TMDBService.catalog(id: id, television: false, token: KeychainPasswordStore.metadataToken)
             if !Task.isCancelled { supplement = extra }
@@ -309,6 +309,14 @@ struct MovieDetailView: View {
         .font(.title3.weight(.semibold))
         .lucentContentButtonStyle()
         .padding(.horizontal, 26)
+    }
+
+    private var contentRating: String? {
+        if let rating = detail?.officialRating ?? item.serverOfficialRating { return rating }
+        #if os(tvOS)
+        if let rating = featuredArtwork?.artwork?.officialRating { return rating }
+        #endif
+        return artwork?.officialRating ?? supplement?.officialRating ?? item.metadata?.officialRating
     }
 
     #if os(tvOS)
@@ -395,7 +403,8 @@ struct MovieDetailView: View {
             let summary = displayOverview ?? item.metadata?.summary ?? item.serverSummary ?? ""
             let heroLoading = detail == nil && loadError == nil
             let titleArtwork = artwork ?? featuredArtwork?.artwork
-            TVDetailHero(summary: summary, information: technicalSummary, metadata: televisionMetadata, rating: detail?.communityRating ?? item.metadata?.rating,
+            TVDetailHero(summary: summary, information: technicalSummary, metadata: televisionMetadata, officialRating: contentRating,
+                         rating: detail?.communityRating ?? item.metadata?.rating,
                          isLoading: heroLoading, isTitleLoading: !artworkResolved && featuredArtwork?.artwork == nil) {
                 DetailTitleArtwork(url: titleArtwork?.logoURL, title: titleArtwork?.localizedTitle ?? detail?.name ?? item.title,
                                    fallbackRequest: titleLogoRequest, sourceID: server?.sourceID,
@@ -430,6 +439,7 @@ struct MovieDetailView: View {
             MacMediaDetailHero(summary: displayOverview ?? item.metadata?.summary ?? item.serverSummary ?? "",
                                information: [displayDate, technicalSummary.isEmpty ? nil : technicalSummary].compactMap { $0 }.joined(separator: " · "),
                                genres: detail?.genres ?? item.metadata?.genres ?? [],
+                               officialRating: contentRating,
                                rating: detail?.communityRating ?? item.metadata?.rating, ink: detailInk,
                                showSynopsis: { overviewExpanded = true }) {
                 DetailTitleArtwork(url: artwork?.logoURL, title: artwork?.localizedTitle ?? detail?.name ?? item.title,
@@ -485,6 +495,7 @@ struct MovieDetailView: View {
                         if let genres = detail?.genres, !genres.isEmpty {
                             Text((rating.map { $0 > 0 } == true || displayDate != nil ? "·  " : "") + genres.prefix(2).joined(separator: "、")).lineLimit(1)
                         }
+                        ContentRatingBadge(rating: contentRating)
                     }
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(detailInk)
@@ -641,5 +652,90 @@ struct MovieDetailView: View {
         guard !Task.isCancelled else { return }
         if let result, result.posterURL != nil || result.backdropURL != nil || artwork == nil { artwork = result }
         artworkResolved = true
+    }
+}
+
+struct SimilarMediaSection: View {
+    @EnvironmentObject private var library: LibraryStore
+    @Binding var selectedID: UUID?
+    let item: MediaItem
+    let ink: Color
+    let sourceID: UUID
+    let itemID: String
+    let base: String
+    let user: String
+    let token: String
+    @State private var entries: [JellyfinItem] = []
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: LucentUI.detailTitleSpacing(14)) {
+            if !entries.isEmpty {
+                Text("类似作品").lucentDetailSectionHeading(ink)
+                cards
+            }
+        }
+        .task(id: "\(sourceID)|\(user)|\(itemID)") {
+            entries = []
+            guard let results = try? await ServerDetailClient.similar(baseAddress: base, userID: user,
+                                                                      itemID: itemID, token: token),
+                  !Task.isCancelled else { return }
+            var seen: Set<String> = [itemID]
+            entries = results.filter {
+                ($0.type == "Movie" || $0.type == "Series") && seen.insert($0.id).inserted
+            }
+        }
+    }
+
+    private func open(_ entry: JellyfinItem) {
+        switch item.location {
+        case .embyItem:
+            selectedID = library.openEmbyItem(sourceID: sourceID, remote: entry).id
+        case .jellyfinItem:
+            selectedID = library.openJellyfinItem(sourceID: sourceID, remote: entry).id
+        default: return
+        }
+    }
+
+    @ViewBuilder private var cards: some View {
+        #if os(iOS)
+        ScrollView(.horizontal, showsIndicators: false) {
+            LazyHStack(alignment: .top, spacing: mobileHomeMovieCardSpacing) {
+                ForEach(entries, id: \.id) { entry in
+                    let metadata = library.cardMetadata[LibraryStore.cardKey(sourceID: sourceID, itemID: entry.id)]
+                    Button { open(entry) } label: {
+                        MobileHomeMovieCard(title: metadata?.title ?? entry.name,
+                                            year: metadata?.year ?? entry.displayYearText,
+                                            rating: metadata?.rating ?? entry.communityRating) {
+                            SeriesArtwork(baseAddress: base, sourceID: sourceID, token: token, itemID: entry.id,
+                                          backdrop: false, fallback: nil, maximumWidth: LucentUI.catalogPosterRequestWidth)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        #else
+        if let catalog = NativeCatalog.all(in: library).first(where: { $0.sourceID == sourceID }) {
+            let items = entries.map { NativeMediaEntry(catalog: catalog, remote: $0, plex: nil, local: nil) }
+            #if os(tvOS)
+            TelevisionHomeCardRow(entries: items) { entry in
+                NativeMediaCard.home(entry)
+            } onSelect: { entry in
+                if let remote = entry.remote { open(remote) }
+            }
+            #else
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: NativeMediaCard.homeSpacing) {
+                    ForEach(items) { entry in
+                        Button { if let remote = entry.remote { open(remote) } } label: {
+                            NativeMediaCard.home(entry)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            #endif
+        }
+        #endif
     }
 }

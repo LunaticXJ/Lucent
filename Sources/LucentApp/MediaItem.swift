@@ -436,6 +436,7 @@ struct MediaMetadata: Codable, Equatable, Sendable {
     var releaseDate: String? = nil
     var genres: [String]? = nil
     var genreIDs: [Int]? = nil
+    var officialRating: String? = nil
     var originCountries: [String]? = nil
     var originalLanguage: String? = nil
     var backdropPath: String? = nil
@@ -506,6 +507,7 @@ struct MediaItem: Codable, Identifiable, Equatable, Sendable {
     var favoriteUpdatedAt: Date?
     var metadataAttemptedAt: Date?
     var serverSummary: String?
+    var serverOfficialRating: String?
     var serverPosterKey: String?
     var posterFileName: String?
     var missingSince: Date?

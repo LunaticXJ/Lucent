@@ -67,11 +67,7 @@ enum LucentUI {
         #endif
     }
     static var detailCastImageHeight: CGFloat {
-        #if os(macOS)
-        detailCastImageWidth
-        #else
         detailCastImageWidth * 112 / 88
-        #endif
     }
     static var detailEpisodeImageWidth: CGFloat {
         #if os(tvOS)
@@ -441,6 +437,45 @@ extension View {
     }
 }
 
+/// Keep the server's classification separate from the numeric community score.
+struct ContentRatingBadge: View {
+    let rating: String?
+
+    var body: some View {
+        if let label = rating?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !label.isEmpty, !["unknown", "n/a", "null", "-"].contains(label.lowercased()) {
+            Text(verbatim: label)
+                .font(.caption2.weight(.semibold))
+                .lineLimit(1)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 1)
+                .overlay {
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .strokeBorder(.primary.opacity(0.72), lineWidth: 1)
+                }
+                .layoutPriority(1)
+                .accessibilityLabel("内容分级 \(label)")
+        }
+    }
+}
+
+struct SourceEmptyHint: View {
+    let text: LocalizedStringKey
+    let icon: String
+
+    init(_ text: LocalizedStringKey, icon: String) {
+        self.text = text
+        self.icon = icon
+    }
+
+    var body: some View {
+        Label(text, systemImage: icon)
+            .font(.subheadline).foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .center)
+            .padding(.vertical, 10)
+    }
+}
+
 enum SourceCardLayout {
     #if os(tvOS)
     static let scale: CGFloat = 2.35
@@ -633,8 +668,12 @@ struct LucentSettingsRow: View {
     var body: some View {
         HStack(spacing: 14) {
             if let icon {
-                Image(systemName: icon).font(.system(size: LucentUI.controlSize == 72 ? 28 : 17, weight: .medium))
-                .frame(width: LucentUI.controlSize == 72 ? 36 : 24, height: value == nil && LucentUI.controlSize == 72 ? 36 : 24)
+                Image(systemName: icon)
+                    .font(.system(size: LucentUI.controlSize == 72 ? 28 : 17, weight: .medium))
+                    #if os(iOS)
+                    .imageScale(.large)
+                    #endif
+                    .frame(width: LucentUI.controlSize == 72 ? 36 : 24, height: value == nil && LucentUI.controlSize == 72 ? 36 : 24)
                     .accessibilityHidden(true)
             }
             Text(title).font(.body)
@@ -801,10 +840,15 @@ struct LucentRemoteArtwork: View {
     var fitsImage = false
     var onImage: ((LucentPlatformImage) -> Void)? = nil
     @State private var image: LucentPlatformImage?
+    @State private var loading = true
     var body: some View {
         GeometryReader { geometry in
             ZStack {
-                LucentArtworkPlaceholder(symbol: symbol, showsSymbol: image == nil)
+                if image == nil && loading && request != nil {
+                    LucentSkeleton(radius: 0)
+                } else {
+                    LucentArtworkPlaceholder(symbol: symbol, showsSymbol: image == nil)
+                }
                 if let image {
                     Image(lucentImage: image).resizable().aspectRatio(contentMode: fitsImage ? .fit : .fill)
                         .frame(width: geometry.size.width, height: geometry.size.height).clipped()
@@ -815,6 +859,8 @@ struct LucentRemoteArtwork: View {
                 if let loaded { onImage?(loaded) }
             }
             .task(id: "\(cacheKey)|\(maximumPixels)|\(request?.url?.absoluteString ?? "")") {
+                loading = true
+                defer { if !Task.isCancelled { loading = false } }
                 image = ArtworkImageDecoder.cachedImage(key: cacheKey, maximumPixelSize: maximumPixels)
                 if image != nil { return }
                 guard let request, let url = request.url else { return }
@@ -1392,37 +1438,76 @@ enum MacLibraryGrid {
     }
 }
 
-struct MacDetailArtworkBackground: View {
+extension EnvironmentValues {
+    @Entry var usesMacWindowArtwork = false
+}
+
+struct MacWindowArtworkKey: PreferenceKey {
+    static var defaultValue: NSImage? { nil }
+
+    static func reduce(value: inout NSImage?, nextValue: () -> NSImage?) {
+        if let next = nextValue() { value = next }
+    }
+}
+
+struct MacSoftenedArtwork: View {
     @Environment(\.colorScheme) private var colorScheme
+    let image: NSImage
+
+    var body: some View {
+        GeometryReader { geometry in
+            Image(lucentImage: image)
+                .resizable()
+                .scaledToFill()
+                .frame(width: geometry.size.width + 160, height: geometry.size.height + 160)
+                .clipped()
+                .frame(width: geometry.size.width, height: geometry.size.height)
+        }
+        .clipped()
+        .overlay(LucentUI.page.opacity(colorScheme == .dark ? 0.67 : 0.48))
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+struct MacDetailArtworkBackground: View {
+    @Environment(\.usesMacWindowArtwork) private var usesWindowArtwork
     let image: LucentPlatformImage?
 
-    @State private var softenedArtwork: (source: LucentPlatformImage, image: LucentPlatformImage)?
+    var body: some View {
+        if usesWindowArtwork {
+            Color.clear.preference(key: MacWindowArtworkKey.self, value: image)
+        } else {
+            MacArtworkCanvas(image: image)
+        }
+    }
+}
+
+// Size and crop the blurred image once, independently of the split view columns.
+struct MacArtworkCanvas: View {
+    let image: LucentPlatformImage?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var softenedArtwork: NSImage?
 
     var body: some View {
         ZStack {
             LucentUI.page
-            if let image {
-                GeometryReader { geometry in
-                    let prepared = softenedArtwork?.source === image ? softenedArtwork?.image : nil
-                    Image(lucentImage: prepared ?? image)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: geometry.size.width + 160, height: geometry.size.height + 160)
-                        .clipped()
-                        .blur(radius: prepared == nil ? 42 : 0, opaque: true)
-                        .frame(width: geometry.size.width, height: geometry.size.height)
-                }
-                .clipped()
-                .overlay(LucentUI.page.opacity(colorScheme == .dark ? 0.67 : 0.48))
+            if let softenedArtwork {
+                MacSoftenedArtwork(image: softenedArtwork)
+                    .id(ObjectIdentifier(softenedArtwork))
+                    .transition(.opacity)
             }
         }
         .ignoresSafeArea(edges: .top)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
         .task(id: image.map(ObjectIdentifier.init)) {
-            guard let image, let softened = await ArtworkImageDecoder.softenedImage(image),
+            guard let image else { softenedArtwork = nil; return }
+            guard let softened = await ArtworkImageDecoder.softenedImage(image),
                   !Task.isCancelled else { return }
-            softenedArtwork = (image, softened)
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) {
+                softenedArtwork = softened
+            }
         }
     }
 }
@@ -1431,6 +1516,7 @@ struct MacMediaDetailHero<Title: View, Actions: View>: View {
     let summary: String
     let information: String
     let genres: [String]
+    let officialRating: String?
     let rating: Double?
     let ink: Color
     let showSynopsis: () -> Void
@@ -1453,6 +1539,7 @@ struct MacMediaDetailHero<Title: View, Actions: View>: View {
                             } icon: { Image(systemName: "star.fill").foregroundStyle(.orange) }
                         }
                         if !genres.isEmpty { Text(genres.prefix(3).joined(separator: " · ")) }
+                        ContentRatingBadge(rating: officialRating)
                     }.font(.callout.weight(.semibold))
                     if !information.isEmpty {
                         Text(information).font(.callout)

@@ -239,6 +239,7 @@ struct SeriesDetailView: View {
     let item: MediaItem
     let onPlay: (MediaItem) -> Void
     let onMore: (MediaItem) -> Void
+    @Binding var similarItemID: UUID?
     var onBack: (() -> Void)? = nil
 
     @Environment(\.colorScheme) private var colorScheme
@@ -525,12 +526,10 @@ struct SeriesDetailView: View {
                         #endif
                         episodeSection
                         castSection
-                        #if os(macOS)
                         if let server, let seriesID = page?.series.id {
-                            MacSimilarMediaSection(item: item, itemID: seriesID,
+                            SimilarMediaSection(selectedID: $similarItemID, item: item, ink: detailInk, sourceID: server.sourceID, itemID: seriesID,
                                                    base: server.base, user: server.user, token: server.token)
                         }
-                        #endif
                         if loading { DetailMediaSkeleton() }
                         else { mediaSection }
                     }
@@ -616,7 +615,8 @@ struct SeriesDetailView: View {
         .task(id: "\(page?.series.id ?? "")|\(contentLocalizationID)") {
             supplement = nil
             guard remoteID != nil, let remote = page?.series,
-                  remote.overview?.isEmpty != false || remote.people?.isEmpty != false,
+                  remote.overview?.isEmpty != false || remote.people?.isEmpty != false ||
+                  (remote.officialRating?.isEmpty != false && item.serverOfficialRating == nil && item.metadata?.officialRating == nil),
                   let id = TMDBService.artworkID(remote: remote, metadata: nil) else { return }
             let extra = try? await TMDBService.catalog(id: id, television: true, token: KeychainPasswordStore.metadataToken)
             if !Task.isCancelled { supplement = extra }
@@ -743,6 +743,14 @@ struct SeriesDetailView: View {
         return ServerDetailClient.logoRequest(baseAddress: server.base, token: server.token, itemID: id)
     }
 
+    private var contentRating: String? {
+        if let rating = page?.series.officialRating ?? item.serverOfficialRating { return rating }
+        #if os(tvOS)
+        if let rating = featuredArtwork?.artwork?.officialRating { return rating }
+        #endif
+        return artwork?.officialRating ?? supplement?.officialRating ?? item.metadata?.officialRating
+    }
+
     #if os(tvOS)
     private var televisionMetadata: String {
         var values: [String] = []
@@ -827,7 +835,8 @@ struct SeriesDetailView: View {
             let summary = displayOverview ?? item.metadata?.summary ?? item.serverSummary ?? ""
             let heroLoading = loading
             let titleArtwork = artwork ?? featuredArtwork?.artwork
-            TVDetailHero(summary: summary, information: details, metadata: televisionMetadata, rating: page?.series.communityRating ?? item.metadata?.rating,
+            TVDetailHero(summary: summary, information: details, metadata: televisionMetadata, officialRating: contentRating,
+                         rating: page?.series.communityRating ?? item.metadata?.rating,
                          isLoading: heroLoading, isTitleLoading: !artworkResolved && featuredArtwork?.artwork == nil) {
                 DetailTitleArtwork(url: titleArtwork?.logoURL, title: titleArtwork?.localizedTitle ?? seriesName,
                                    fallbackRequest: titleLogoRequest, sourceID: server?.sourceID,
@@ -861,6 +870,7 @@ struct SeriesDetailView: View {
             #elseif os(macOS)
             MacMediaDetailHero(summary: displayOverview ?? item.metadata?.summary ?? item.serverSummary ?? "",
                                information: details, genres: page?.series.genres ?? item.metadata?.genres ?? [],
+                               officialRating: contentRating,
                                rating: page?.series.communityRating ?? item.metadata?.rating, ink: detailInk,
                                showSynopsis: { synopsisSheet = .init(title: "剧集简介", text: displayOverview ?? item.metadata?.summary ?? item.serverSummary ?? "") }) {
                 DetailTitleArtwork(url: artwork?.logoURL, title: artwork?.localizedTitle ?? seriesName,
@@ -914,6 +924,7 @@ struct SeriesDetailView: View {
                         if let genres = page?.series.genres, !genres.isEmpty {
                             Text((rating.map { $0 > 0 } == true ? "·  " : "") + genres.prefix(3).joined(separator: "、")).lineLimit(1)
                         }
+                        ContentRatingBadge(rating: contentRating)
                     }
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(detailInk)
@@ -1060,7 +1071,7 @@ struct SeriesDetailView: View {
                         }
                     }
                     .buttonStyle(.plain)
-                    .font(.callout.weight(.semibold))
+                    .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(.secondary)
                     .disabled(seasonEpisodes.isEmpty)
                     #else
@@ -1121,8 +1132,10 @@ struct SeriesDetailView: View {
                                     scrollToEpisode(at: start)
                                 } label: {
                                     Text("\(start + 1)–\(min(start + episodeRangeSize, seasonEpisodes.count))")
-                                        .font(.caption.weight(episodePage == section ? .semibold : .regular))
-                                        .macDetailMaterialCapsule()
+                                        .font(LucentUI.posterCaptionTitleFont.weight(episodePage == section ? .semibold : .regular))
+                                        .padding(.horizontal, 15)
+                                        .frame(minHeight: 32)
+                                        .macDetailGlassCapsule()
                                         .background(episodePage == section ? Color.gray.opacity(0.35) : .clear, in: Capsule())
                                 }
                                 .buttonStyle(.plain)
@@ -1296,7 +1309,7 @@ struct SeriesDetailView: View {
                             }
                         }
                     #if !os(tvOS)
-                    Text("E\(String(format: "%02d", episode.indexNumber ?? 0)) · \(episode.name)")
+                    Text("\(episode.indexNumber ?? 0). \(episode.name)")
                         .font(LucentUI.posterCaptionTitleFont.weight(.semibold)).lineLimit(2)
                     #endif
                 }
@@ -1594,7 +1607,7 @@ struct SeriesDetailView: View {
 
     private func episodeGridCaption(_ episode: JellyfinItem) -> some View {
         #if os(macOS)
-        Text("E\(String(format: "%02d", episode.indexNumber ?? 0)) · \(episode.name)")
+        Text("\(episode.indexNumber ?? 0). \(episode.name)")
             .font(.system(size: 13, weight: .semibold)).lineLimit(1)
             .foregroundStyle(.primary)
         #else

@@ -73,7 +73,7 @@ struct LocalizationSettingsView: View {
             } footer: { TVSettingsFormFooter("按已匹配的 TMDB 编号更新聚合媒体库，不重新识别文件。影视服务器资料由服务器提供。") }
         }
             .modifier(LucentSettingsPageStyle())
-        .lucentPageTitle("语言与地区").lucentNavigationTitleStyle()
+        .lucentPageTitle("语言").lucentNavigationTitleStyle()
     }
     private var languageOptions: some View {
         ForEach(languages, id: \.0) { Text(LocalizedStringKey($0.1)).tag($0.0) }

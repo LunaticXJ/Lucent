@@ -106,6 +106,40 @@ struct HomeLibraryEmptyState: View {
 }
 
 @MainActor
+let mobileHomeMovieCardSpacing: CGFloat = 14
+
+struct MobileHomeMovieCard<Artwork: View>: View {
+    let title: String
+    let year: String?
+    let rating: Double?
+    var transition: HomeMatchedSource? = nil
+    @ViewBuilder let artwork: () -> Artwork
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            let poster = artwork()
+                .frame(width: HomePalette.posterWidth, height: HomePalette.isPad ? 240 : 158)
+                .overlay(alignment: .bottomTrailing) {
+                    if let rating, rating > 0 { LucentRatingBadge(rating: rating).padding(4) }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 15))
+            if let transition { poster.modifier(transition) } else { poster }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.footnote.weight(.medium))
+                    .foregroundStyle(HomePalette.ink)
+                    .lineLimit(1, reservesSpace: true)
+                Text(year ?? " ").font(.caption)
+                    .foregroundStyle(HomePalette.muted)
+                    .lineLimit(1, reservesSpace: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(width: HomePalette.posterWidth, alignment: .leading)
+    }
+}
+
+@MainActor
 private enum HomePalette {
     static let background = Color(red: 0.055, green: 0.071, blue: 0.094)
     static let ink = Color.primary
@@ -131,6 +165,7 @@ struct EmbyArtwork: View {
     var maximumDecodedPixels = ArtworkSize.pixelBudget
     var softenBottom = false
     var placeholderColor: Color? = nil
+    var fallbackImage: UIImage? = nil
     var onImage: ((UIImage) -> Void)? = nil
     var onLoadingChange: ((Bool) -> Void)? = nil
     @State private var artworkLoading = true
@@ -175,8 +210,9 @@ struct EmbyArtwork: View {
         let readyImage = displayedImage
         ZStack {
             if let placeholderColor { placeholderColor }
+            else if readyImage == nil && artworkLoading { LucentSkeleton(radius: 0) }
             else if readyImage == nil { LucentArtworkPlaceholder(symbol: backdrop ? "film.stack" : "film") }
-            if let image = readyImage {
+            if let image = readyImage ?? fallbackImage {
                 Image(uiImage: image).resizable().modifier(LucentArtworkSizing(stretches: stretchesImage))
                     .overlay {
                         if softenBottom, softenedIdentity == ObjectIdentifier(image), let softenedImage {
@@ -344,6 +380,10 @@ private struct HomeWindowSizeReader: UIViewRepresentable {
 }
 
 private enum HomeHeroLayout {
+    static func shouldAdvance(translation: CGFloat, width: CGFloat) -> Bool {
+        width > 0 && abs(translation) > width * 0.5
+    }
+
     static func height(windowSize: CGSize?, viewportSize: CGSize, isPad: Bool, scale: CGFloat) -> CGFloat {
         let size = windowSize ?? viewportSize
         let windowHeight = isPad ? size.height : max(size.width, size.height)
@@ -397,6 +437,9 @@ private final class HeroDirectionalPanGestureRecognizer: UIGestureRecognizer {
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
         super.touchesEnded(touches, with: event)
+        if let startPoint, let touch = touches.first, let view {
+            horizontalTranslation = touch.location(in: view).x - startPoint.x
+        }
         state = state == .began || state == .changed ? .ended : .failed
     }
 
@@ -466,7 +509,8 @@ private struct HeroGestureSurface: UIViewRepresentable {
             let translation = recognizer.horizontalTranslation
             switch recognizer.state {
             case .began, .changed: owner.onDrag(translation)
-            case .ended, .cancelled, .failed: owner.onEnd(translation)
+            case .ended: owner.onEnd(translation)
+            case .cancelled, .failed: owner.onEnd(0)
             default: break
             }
         }
@@ -542,6 +586,7 @@ struct MobileHomeView: View {
     @State private var heroArtworks: [String: TMDBService.DetailArtwork] = [:]
     @State private var heroDetails: [String: MediaCard] = [:]
     @State private var heroLoading: [String: Bool] = [:]
+    @State private var lastHeroImage: UIImage?
     @State private var heroThemeImages: [String: HeroThemeImage] = [:]
     @State private var restoredSnapshotKey: String?
     @State private var homeLoadID = UUID()
@@ -667,8 +712,15 @@ struct MobileHomeView: View {
                 heroTransitioning = false
             }
         }
+        .onChange(of: homeContext) { _, _ in lastHeroImage = nil }
+        .onChange(of: heroIndex, initial: true) { _, index in
+            // A preloaded neighbour may have finished before it became current.
+            guard latest.indices.contains(index), let image = heroThemeImages[latest[index].id]?.image else { return }
+            lastHeroImage = image
+        }
         .onDisappear {
             heroSettleTask?.cancel()
+            lastHeroImage = nil
             outgoingHeroIndex = nil
             heroDragTarget = nil
             heroDragX = 0
@@ -705,6 +757,7 @@ struct MobileHomeView: View {
             if latest.count > 1 { await loadHeroArtwork(at: (heroIndex + 1) % latest.count) }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            lastHeroImage = nil
             HomeSnapshotCache.releaseRebuildable()
             ArtworkImageDecoder.clear()
         }
@@ -779,35 +832,32 @@ struct MobileHomeView: View {
                     heroDragX = min(geometry.size.width, max(-geometry.size.width, dx))
                     heroDragTarget = (heroIndex + (dx < 0 ? 1 : -1) + latest.count) % latest.count
                 }, onEnd: { dx in
-                    guard let target = heroDragTarget else { return }
-                    let shouldAdvance = abs(dx) > geometry.size.width * 0.30
+                    guard let dragTarget = heroDragTarget, !heroTransitioning, latest.indices.contains(heroIndex),
+                          latest.indices.contains(dragTarget) else { return }
+                    let width = geometry.size.width
+                    let shouldAdvance = HomeHeroLayout.shouldAdvance(translation: dx, width: width)
                     heroTransitioning = true
+                    // Use the release direction even if the finger reversed during the last move.
+                    let target = shouldAdvance ? (heroIndex + (dx < 0 ? 1 : -1) + latest.count) % latest.count : dragTarget
                     if shouldAdvance {
+                        heroDragTarget = target
                         rememberHeroSelection(at: target)
                         indicatorIndex = target
                         transitionHeroTheme(to: latest[target].id)
                     }
-                    withAnimation(.interactiveSpring(response: 0.34, dampingFraction: 0.88)) {
-                        heroDragX = shouldAdvance ? (heroDragX < 0 ? -geometry.size.width : geometry.size.width) : 0
-                    }
-                    heroSettleTask?.cancel()
-                    heroSettleTask = Task { @MainActor in
-                        do { try await Task.sleep(for: .milliseconds(380)) } catch { return }
-                        guard latest.indices.contains(target) else { return }
-                        if shouldAdvance {
-                            withTransaction(Transaction(animation: nil)) {
-                                heroIndex = target
-                                rememberHeroSelection(at: target)
-                                heroDragTarget = nil
-                                heroDragX = 0
-                            }
-                            // The image may have become ready during the drag's settling animation.
-                            transitionHeroTheme(to: latest[target].id)
-                        } else {
+                    withAnimation(.interactiveSpring(response: 0.34, dampingFraction: 0.88), completionCriteria: .removed) {
+                        heroDragX = shouldAdvance ? (dx < 0 ? -width : width) : 0
+                    } completion: {
+                        guard heroTransitioning, heroDragTarget == target, latest.indices.contains(target) else { return }
+                        var transaction = Transaction(animation: nil)
+                        transaction.disablesAnimations = true
+                        withTransaction(transaction) {
+                            if shouldAdvance { heroIndex = target }
                             heroDragTarget = nil
                             heroDragX = 0
+                            heroTransitioning = false
                         }
-                        heroTransitioning = false
+                        if shouldAdvance { transitionHeroTheme(to: latest[target].id) }
                     }
                 }, onTap: {
                         if heroDragTarget == nil, !heroTransitioning, latest.indices.contains(heroIndex) {
@@ -891,6 +941,7 @@ struct MobileHomeView: View {
                         maximumDecodedPixels: ArtworkSize.pixelBudget,
                         softenBottom: true,
                         placeholderColor: themeColor,
+                        fallbackImage: lastHeroImage,
                         onImage: { image in
                             if heroThemeImages[item.id]?.image !== image {
                                 let colors = Self.theme(from: image)
@@ -899,6 +950,7 @@ struct MobileHomeView: View {
                                 HomeSnapshotCache.themes[source.id] = heroThemes
                             }
                             if latest.indices.contains(heroIndex), latest[heroIndex].id == item.id {
+                                lastHeroImage = image
                                 transitionHeroTheme(to: item.id)
                             }
                         }, onLoadingChange: { loading in
@@ -945,15 +997,14 @@ struct MobileHomeView: View {
                     if let genres = displayItem.genres, !genres.isEmpty {
                         Text((showsRating || date != nil ? "·  " : "") + genres.prefix(2).joined(separator: "、")).lineLimit(1)
                     }
+                    ContentRatingBadge(rating: displayItem.officialRating ?? heroArtworks[item.id]?.officialRating)
                 }
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(darkMode ? Color.white : Color.black)
-                if let overview = displayItem.overview, !overview.isEmpty {
-                    Text(overview).font(.footnote)
-                        .foregroundStyle(darkMode ? Color.white.opacity(0.86) : Color.gray)
-                        .lineLimit(3)
-                        .frame(height: 54, alignment: .top)
-                } else { Color.clear.frame(height: 54) }
+                Text(displayItem.overview ?? "")
+                    .font(.footnote)
+                    .foregroundStyle(.primary)
+                    .lineLimit(2, reservesSpace: true)
         }
         .multilineTextAlignment(.center)
         .padding(.horizontal, 24)
@@ -998,14 +1049,18 @@ struct MobileHomeView: View {
     }
 
     private func loadHeroArtwork(at index: Int) async {
-        guard localLibrary || canRefreshServerShelves,
-              !Task.isCancelled, let source, latest.indices.contains(index) else { return }
+        guard !Task.isCancelled, let source, latest.indices.contains(index) else { return }
         let item = latest[index]
-        guard heroArtworks[item.id] == nil else { return }
+        let card = heroDetails[item.id] ?? item
+        let cached = heroArtworks[item.id]
+        let hasRating = card.officialRating?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+        if let cached, hasRating || cached.officialRating != nil || cached.hasRecentRatingLookup { return }
+        // A restored shelf can be frozen while the visible hero still needs its classification.
+        guard localLibrary || canRefreshServerShelves || !hasRating else { return }
         let token = KeychainPasswordStore.metadataToken
         let context = homeContext
         let requestedLanguage = LocalizationPreferences.current.contentID
-        let result = try? await TMDBService.detailArtwork(remote: (heroDetails[item.id] ?? item).legacyPresentation, metadata: nil,
+        let result = try? await TMDBService.homeArtwork(remote: card.legacyPresentation, metadata: nil, cached: cached,
             title: item.name, television: item.type == "Series",
             language: TMDBService.deviceLanguage, token: token,
             displayWidthPixels: Int(UIScreen.main.bounds.width * UIScreen.main.scale))
@@ -1165,37 +1220,20 @@ struct MobileHomeView: View {
                     .padding(.horizontal, HomePalette.inset)
             }
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: 14) {
+                LazyHStack(alignment: .top, spacing: mobileHomeMovieCardSpacing) {
                     if let source {
                         ForEach(shelf.items, id: \.id) { item in
                             let metadata = library.cardMetadata[LibraryStore.cardKey(sourceID: source.id, itemID: item.id)]
                             Button { open(item, transitionKey: "shelf:\(shelf.id):\(item.id)") } label: {
-                                VStack(alignment: .leading, spacing: 7) {
-                                    ZStack(alignment: .bottomTrailing) {
-                                        EmbyArtwork(source: source, itemID: item.id,
-                                                    backdrop: false, width: ArtworkSize.card(HomePalette.posterWidth, scale: UIScreen.main.scale))
-                                        if let rating = metadata?.rating ?? item.communityRating ?? heroDetails[item.id]?.communityRating, rating > 0 {
-                                            LucentRatingBadge(rating: rating)
-                                                .padding(4)
-                                        }
-                                    }
-                                    .frame(width: HomePalette.posterWidth,
-                                           height: HomePalette.isPad ? 240 : 158)
-                                    .clipShape(RoundedRectangle(cornerRadius: 15))
-                                    .modifier(HomeMatchedSource(key: "shelf:\(shelf.id):\(item.id)",
-                                                                namespace: detailTransition))
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(metadata?.title ?? item.name).font(.footnote.weight(.medium))
-                                            .foregroundStyle(HomePalette.ink)
-                                            .lineLimit(1, reservesSpace: true)
-                                        Text(metadata?.year ?? item.yearText ?? " ").font(.caption)
-                                            .foregroundStyle(HomePalette.muted)
-                                            .lineLimit(1, reservesSpace: true)
-                                    }
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .fixedSize(horizontal: false, vertical: true)
+                                MobileHomeMovieCard(
+                                    title: metadata?.title ?? item.name,
+                                    year: metadata?.year ?? item.yearText,
+                                    rating: metadata?.rating ?? item.communityRating ?? heroDetails[item.id]?.communityRating,
+                                    transition: HomeMatchedSource(key: "shelf:\(shelf.id):\(item.id)", namespace: detailTransition)
+                                ) {
+                                    EmbyArtwork(source: source, itemID: item.id, backdrop: false,
+                                                width: ArtworkSize.card(HomePalette.posterWidth, scale: UIScreen.main.scale))
                                 }
-                                .frame(width: HomePalette.posterWidth, alignment: .leading)
                             }
                             .buttonStyle(.plain)
                         }
@@ -1464,9 +1502,11 @@ struct MobileHomeView: View {
             try Task.checkCancellation()
             guard homeLoadID == requestID else { return }
             // List metadata is authoritative; batch only genuinely missing year or rating.
+            let heroIDs = Set(fetchedLatest.map(\.id))
             let missingIDs = Array(Set(displayed.filter { card in
                 let cached = library.cardMetadata[LibraryStore.cardKey(sourceID: source.id, itemID: card.id)]
                 return (card.year == nil && cached?.year == nil) || (card.rating == nil && cached?.rating == nil)
+                    || (heroIDs.contains(card.id) && card.officialRating == nil && card.providerIDs == nil)
             }.map(\.id))).sorted()
             var enriched: [String: MediaCard] = [:]
             if !missingIDs.isEmpty {

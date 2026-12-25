@@ -55,6 +55,7 @@ struct PlexItem: Decodable, Sendable {
     let index: Int?
     let year: Int?
     let rating: Double?
+    let contentRating: String?
     let duration: Double?
     let viewOffset: Double?
     let viewCount: Int?

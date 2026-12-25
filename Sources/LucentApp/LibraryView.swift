@@ -760,10 +760,14 @@ struct LibraryView: View {
                     .listRowSeparator(.hidden)
             }
             Section("影视服务器") {
-                serverGrid
-                    .listRowInsets(EdgeInsets())
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
+                if library.embySources.isEmpty && library.jellyfinSources.isEmpty && library.plexSources.isEmpty {
+                    SourceEmptyHint("暂未添加", icon: "server.rack")
+                } else {
+                    serverGrid
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                }
             }
         }
         .listStyle(.insetGrouped)
@@ -943,100 +947,87 @@ struct LibraryView: View {
     }
 
     private var serverGrid: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            LazyVGrid(columns: SourceCardLayout.columns, alignment: .leading, spacing: SourceCardLayout.spacing) {
-                ForEach(library.embySources) { source in
-                    serverCard(id: source.id, name: source.name, kind: "emby", username: source.username,
-                               counts: serverMediaCounts[source.id], brandAsset: source.kind.assetName) {
-                        selectedHomeCatalog = "emby:\(source.id.uuidString)"; mobileTab = .home
-                    }
-                    .task(id: source) {
-                        await loadMediaCounts(source)
-                        await library.resolveServerUsername(id: source.id)
-                    }
-                    .contextMenu {
-                        Button("刷新连接与统计", systemImage: "arrow.clockwise") {
-                            Task { await loadMediaCounts(source, force: true) }
-                        }.disabled(checkingServers.contains(source.id))
-                        Button("编辑服务器", systemImage: "pencil") {
-                            serverDraft = ServerAddressDraft(address: source.primaryAddress,
-                                                             name: source.displayName ?? "")
-                            if serverDraft.path == "/emby/" { serverDraft.path = "" }
-                            replacementToken = ""; embyReplacementUsername = source.username ?? ""
-                            embyReplacementPassword = ""; embyReplacementUsesToken = source.usesTokenLogin ?? false
-                            editingEmby = source
-                        }
-                        Button("线路管理", systemImage: "point.3.connected.trianglepath.dotted") {
-                            managingMobileServerLines = .init(id: source.id)
-                        }
-                        Button("移除服务器", systemImage: "trash", role: .destructive) {
-                            pendingSourceRemoval = .init(id: source.id, name: source.name, kind: "emby")
-                        }
-                    }
+        LazyVGrid(columns: SourceCardLayout.columns, alignment: .leading, spacing: SourceCardLayout.spacing) {
+            ForEach(library.embySources) { source in
+                serverCard(id: source.id, name: source.name, kind: "emby", username: source.username,
+                           counts: serverMediaCounts[source.id], brandAsset: source.kind.assetName) {
+                    selectedHomeCatalog = "emby:\(source.id.uuidString)"; mobileTab = .home
                 }
-                ForEach(library.jellyfinSources) { source in
-                    serverCard(id: source.id, name: source.name, kind: "jellyfin", username: source.username,
-                               counts: serverMediaCounts[source.id]) {
-                        selectedHomeCatalog = "jellyfin:\(source.id.uuidString)"; mobileTab = .home
-                    }
-                    .task(id: source) {
-                        await loadMediaCounts(source)
-                        await library.resolveServerUsername(id: source.id)
-                    }
-                    .contextMenu {
-                        Button("刷新连接与统计", systemImage: "arrow.clockwise") {
-                            Task { await loadMediaCounts(source, force: true) }
-                        }.disabled(checkingServers.contains(source.id))
-                        Button("编辑服务器", systemImage: "pencil") {
-                            serverDraft = ServerAddressDraft(address: source.primaryAddress,
-                                                             name: source.displayName ?? "")
-                            replacementToken = ""; jellyfinUsername = source.username ?? ""; jellyfinPassword = ""
-                            jellyfinUsesToken = source.usesTokenLogin ?? false; editingJellyfin = source
-                        }
-                        Button("线路管理", systemImage: "point.3.connected.trianglepath.dotted") {
-                            managingMobileServerLines = .init(id: source.id)
-                        }
-                        Button("移除服务器", systemImage: "trash", role: .destructive) {
-                            pendingSourceRemoval = .init(id: source.id, name: source.name, kind: "jellyfin")
-                        }
-                    }
+                .task(id: source) {
+                    await loadMediaCounts(source)
+                    await library.resolveServerUsername(id: source.id)
                 }
-                ForEach(library.plexSources) { source in
-                    serverCard(id: source.id, name: source.name, kind: "plex", username: source.username,
-                               counts: serverMediaCounts[source.id]) {
-                        selectedHomeCatalog = "plex:\(source.id.uuidString)"; mobileTab = .home
+                .contextMenu {
+                    Button("刷新连接与统计", systemImage: "arrow.clockwise") {
+                        Task { await loadMediaCounts(source, force: true) }
+                    }.disabled(checkingServers.contains(source.id))
+                    Button("编辑服务器", systemImage: "pencil") {
+                        serverDraft = ServerAddressDraft(address: source.primaryAddress,
+                                                         name: source.displayName ?? "")
+                        if serverDraft.path == "/emby/" { serverDraft.path = "" }
+                        replacementToken = ""; embyReplacementUsername = source.username ?? ""
+                        embyReplacementPassword = ""; embyReplacementUsesToken = source.usesTokenLogin ?? false
+                        editingEmby = source
                     }
-                    .task(id: source) {
-                        await loadMediaCounts(source)
-                        await library.resolveServerUsername(id: source.id)
+                    Button("线路管理", systemImage: "point.3.connected.trianglepath.dotted") {
+                        managingMobileServerLines = .init(id: source.id)
                     }
-                    .contextMenu {
-                        Button("刷新连接与统计", systemImage: "arrow.clockwise") {
-                            Task { await loadMediaCounts(source, force: true) }
-                        }.disabled(checkingServers.contains(source.id))
-                        Button("编辑服务器", systemImage: "pencil") {
-                            serverDraft = ServerAddressDraft(address: source.primaryAddress,
-                                                             name: source.displayName ?? "", defaultPort: "32400")
-                            replacementToken = ""; editingPlex = source
-                        }
-                        Button("线路管理", systemImage: "point.3.connected.trianglepath.dotted") {
-                            managingMobileServerLines = .init(id: source.id)
-                        }
-                        Button("移除服务器", systemImage: "trash", role: .destructive) {
-                            pendingSourceRemoval = .init(id: source.id, name: source.name, kind: "plex")
-                        }
+                    Button("移除服务器", systemImage: "trash", role: .destructive) {
+                        pendingSourceRemoval = .init(id: source.id, name: source.name, kind: "emby")
                     }
                 }
             }
-            if library.embySources.isEmpty && library.jellyfinSources.isEmpty && library.plexSources.isEmpty {
-                ContentUnavailableView {
-                    Label {
-                        Text("尚无影视服务器").font(.subheadline.weight(.semibold))
-                    } icon: {
-                        Image(systemName: "server.rack")
+            ForEach(library.jellyfinSources) { source in
+                serverCard(id: source.id, name: source.name, kind: "jellyfin", username: source.username,
+                           counts: serverMediaCounts[source.id]) {
+                    selectedHomeCatalog = "jellyfin:\(source.id.uuidString)"; mobileTab = .home
+                }
+                .task(id: source) {
+                    await loadMediaCounts(source)
+                    await library.resolveServerUsername(id: source.id)
+                }
+                .contextMenu {
+                    Button("刷新连接与统计", systemImage: "arrow.clockwise") {
+                        Task { await loadMediaCounts(source, force: true) }
+                    }.disabled(checkingServers.contains(source.id))
+                    Button("编辑服务器", systemImage: "pencil") {
+                        serverDraft = ServerAddressDraft(address: source.primaryAddress,
+                                                         name: source.displayName ?? "")
+                        replacementToken = ""; jellyfinUsername = source.username ?? ""; jellyfinPassword = ""
+                        jellyfinUsesToken = source.usesTokenLogin ?? false; editingJellyfin = source
                     }
-                } description: {
-                    Text("点击右上角的加号连接 Emby、Jellyfin 或 Plex").font(.footnote)
+                    Button("线路管理", systemImage: "point.3.connected.trianglepath.dotted") {
+                        managingMobileServerLines = .init(id: source.id)
+                    }
+                    Button("移除服务器", systemImage: "trash", role: .destructive) {
+                        pendingSourceRemoval = .init(id: source.id, name: source.name, kind: "jellyfin")
+                    }
+                }
+            }
+            ForEach(library.plexSources) { source in
+                serverCard(id: source.id, name: source.name, kind: "plex", username: source.username,
+                           counts: serverMediaCounts[source.id]) {
+                    selectedHomeCatalog = "plex:\(source.id.uuidString)"; mobileTab = .home
+                }
+                .task(id: source) {
+                    await loadMediaCounts(source)
+                    await library.resolveServerUsername(id: source.id)
+                }
+                .contextMenu {
+                    Button("刷新连接与统计", systemImage: "arrow.clockwise") {
+                        Task { await loadMediaCounts(source, force: true) }
+                    }.disabled(checkingServers.contains(source.id))
+                    Button("编辑服务器", systemImage: "pencil") {
+                        serverDraft = ServerAddressDraft(address: source.primaryAddress,
+                                                         name: source.displayName ?? "", defaultPort: "32400")
+                        replacementToken = ""; editingPlex = source
+                    }
+                    Button("线路管理", systemImage: "point.3.connected.trianglepath.dotted") {
+                        managingMobileServerLines = .init(id: source.id)
+                    }
+                    Button("移除服务器", systemImage: "trash", role: .destructive) {
+                        pendingSourceRemoval = .init(id: source.id, name: source.name, kind: "plex")
+                    }
                 }
             }
         }

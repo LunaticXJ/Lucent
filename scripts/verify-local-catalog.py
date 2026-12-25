@@ -19,12 +19,23 @@ collection = collection[collection.index('enum LocalCatalogCollection:'):collect
 source = '\n'.join([read('PlaybackProgressPolicy.swift').split('import SwiftUI')[0], read('LocalizationPreferences.swift'), read('MediaCard.swift'), read('LocalCatalogIndex.swift'), collection, address_helpers, read('AggregateLibraryModels.swift'), read('MediaItem.swift'), jelly, features,
     'enum MediaInfoLabels { static func known(_ value: String?) -> String? { value } }',
     read('LocalLibraryCatalog.swift'), read('MediaNameParser.swift'), read('TMDBService.swift').split('// Keep the canonical URL')[0].replace('TMDBRoutes.shared','FixtureSession.shared')])
+cache = read('LocalMediaCache.swift')
+requests = cache[cache.index('    @MainActor private static var imageRequests:'):cache.index('    func readRange(')]
 source += r'''
+actor ArtworkDiskStore {
+ static let shared = ArtworkDiskStore()
+ var entries = [String: Data]()
+ func read(_ key: String) -> Data? { entries[key] }
+ func store(_ data: Data, key: String) { entries[key] = data }
+}
+actor ArtworkWorkGate {
+ static let downloads = ArtworkWorkGate()
+ func acquire() async throws {}
+ func release() {}
+}
 struct LocalMediaCache: Sendable {
  static let shared = LocalMediaCache()
- @MainActor func imageData(key: String, fetch: @escaping @MainActor () async throws -> Data) async throws -> Data {
-  try await fetch()
- }
+''' + requests + r'''
 }
 enum FixtureSession {
  static let shared: URLSession = {
@@ -33,6 +44,8 @@ enum FixtureSession {
  }()
 }
 final class Fixture: URLProtocol {
+ static let lock = NSLock()
+ nonisolated(unsafe) static var paths = Set<String>()
  override class func canInit(with request: URLRequest) -> Bool { true }
  override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
  override func startLoading() {
@@ -45,7 +58,22 @@ final class Fixture: URLProtocol {
   } else if url.path.contains("/episode/") {
    json = ["name":"第一集","overview":"单集简介","still_path":"/still.jpg","air_date":"2026-10-01","vote_average":8.5]
   } else {
-   json = ["id":2,"title":"沙丘","overview":"电影简介","poster_path":"/poster.jpg","backdrop_path":"/backdrop.jpg","vote_average":8.1,"release_date":"2021-09-15","genres":[["name":"科幻"]],"credits":["cast":[["id":3,"name":"演员","character":"角色","profile_path":"/person.jpg"]]]]
+   Self.lock.lock()
+   let count = Self.paths.insert(url.path).inserted
+   Self.lock.unlock()
+   precondition(count, "Duplicate detail request: \(url.path)")
+   let requested = URLComponents(url:url,resolvingAgainstBaseURL:false)!.queryItems!.first { $0.name == "append_to_response" }?.value ?? ""
+   precondition(requested.contains(url.path.contains("/tv/") ? "content_ratings" : "release_dates"))
+   var details: [String:Any] = ["id":2,"title":"沙丘","overview":"电影简介","poster_path":"/poster.jpg","backdrop_path":"/backdrop.jpg","vote_average":8.1,"release_date":"2021-09-15","genres":[["name":"科幻"]],"credits":["cast":[["id":3,"name":"演员","character":"角色","profile_path":"/person.jpg"]]]]
+   if url.path.contains("/tv/") {
+    details["content_ratings"] = ["results":[["iso_3166_1":"US","rating":"TV-14"]]]
+   } else {
+    details["release_dates"] = ["results":[["iso_3166_1":"US","release_dates":[["certification":""],["type":3,"certification":"PG-13"]]]]]
+   }
+   precondition(["images","videos","credits","alternative_titles","translations"].allSatisfy { requested.split(separator:",").contains(Substring($0)) })
+   details["images"] = ["posters":[],"logos":[],"backdrops":[]]
+   details["videos"] = ["results":[]]
+   json = details
   }
   client!.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
   client!.urlProtocol(self, didLoad: try! JSONSerialization.data(withJSONObject: json)); client!.urlProtocolDidFinishLoading(self)
@@ -70,8 +98,34 @@ final class Fixture: URLProtocol {
   precondition(CatalogMatching.best(results,title:"Dune",year:1984)?.id == 1)
   precondition(CatalogMatching.best(results,title:"沙丘",year:nil) == nil)
   precondition(CatalogMatching.best(results,title:"沙丘",year:2020) == nil)
-  let meta = try await TMDBService.catalog(id:2,television:false,token:"fixture")
+  async let catalogRequest = TMDBService.catalog(id:2,television:false,token:"fixture")
+  async let videoRequest = TMDBService.extras(id:2,television:false,token:"fixture")
+  let (meta, videoDetails) = try await (catalogRequest, videoRequest)
+  precondition(videoDetails.credits?.cast.first?.id == 3)
   precondition(meta.catalogVersion == 2 && meta.year == 2021 && meta.genres == ["科幻"] && meta.cast?.first?.profilePath == "/person.jpg")
+  precondition(meta.officialRating == "PG-13")
+  let series = try await TMDBService.catalog(id:2,television:true,token:"fixture")
+  precondition(series.officialRating == "TV-14")
+  // Home artwork may come from the server, or from a pre-classification cache.
+  let poster = JellyfinItem.ImageTags(primary:"server", thumb:nil)
+  let movie = JellyfinItem(id:"movie",name:"沙丘",type:"Movie",imageTags:poster,providerIds:["Tmdb":"2"])
+  let previousArtwork = try JSONDecoder().decode(TMDBService.DetailArtwork.self,from:Data(#"{"logoURL":"https://test.invalid/logo"}"#.utf8))
+  let hero = try await TMDBService.homeArtwork(remote:movie,metadata:nil,cached:previousArtwork,title:"沙丘",television:false,
+       language:"zh-CN",token:"fixture",displayWidthPixels:1080)
+  precondition(hero.officialRating == "PG-13" && hero.logoURL == previousArtwork.logoURL && hero.posterURL == nil)
+  let seriesRemote = JellyfinItem(id:"show",name:"沙丘",type:"Series",imageTags:poster,providerIds:["Tmdb":"2"])
+  let showHero = try await TMDBService.homeArtwork(remote:seriesRemote,metadata:nil,cached:nil,title:"沙丘",television:true,
+       language:"zh-CN",token:"fixture",displayWidthPixels:1080)
+  precondition(showHero.officialRating == "TV-14" && showHero.posterURL == nil)
+  let server = JellyfinItem(id:"server",name:"沙丘",type:"Movie",imageTags:poster,officialRating:"G")
+  let direct = try await TMDBService.homeArtwork(remote:server,metadata:nil,cached:nil,title:"沙丘",television:false,
+       language:"zh-CN",token:"fixture",displayWidthPixels:1080)
+  precondition(direct.officialRating == "G")
+  let artwork = try await TMDBService.detailArtwork(id:2,television:false,language:TMDBService.deviceLanguage,token:"fixture")
+  precondition(artwork.officialRating == "PG-13")
+  let aliases = try await TMDBService.recognitionDetails(id:2,kind:.movie,token:"fixture")
+  precondition(aliases?.id == 2)
+  print("PASS: one detail request per movie/series for concurrent credits, catalog, hero, ratings and aliases")
   let episode = try await TMDBService.catalogEpisode(id:2,season:1,number:1,token:"fixture")
   precondition(episode.stillPath == "/still.jpg")
   let parsed = MediaNameParser.parse(relativePath:"玉簟秋/第2季/01.mkv")

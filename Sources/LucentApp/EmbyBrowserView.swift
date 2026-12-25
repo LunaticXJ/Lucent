@@ -193,7 +193,7 @@ private struct EmbyBrowserPageView: View {
             guard initialized else { return }
             await reload()
         }
-        .navigationDestination(item: $selectedDirectory) { route in
+        .lucentMediaDestination(item: $selectedDirectory) { route in
             EmbyBrowserPageView(source: source, parentID: route.parentID, title: route.title,
                 showsDone: false, catalogLibraryID: route.libraryID, catalogType: route.catalog, facet: route.facet,
                 onBack: { withAnimation { selectedDirectory = nil } }).lucentSecondaryPage()
@@ -242,7 +242,7 @@ private struct EmbyBrowserPageView: View {
     private var catalogPage: some View {
         #if os(macOS)
         browserContent.toolbar {
-            if facet == nil {
+            if facet == nil && selectedDirectory == nil && selectedItemID == nil {
                 ToolbarItem(placement: .principal) {
                     catalogPicker.fixedSize()
                 }

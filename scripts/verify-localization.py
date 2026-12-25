@@ -7,6 +7,8 @@ import tempfile
 
 root = pathlib.Path(__file__).resolve().parents[1]
 source = (root / 'Sources/LucentApp/LocalizationPreferences.swift').read_text()
+# LocalizationPreferences also extends the profile model; this isolated fixture only needs its name.
+source += '\nstruct ViewerProfile { var name: String }\n'
 checks = r'''
 func expect(_ condition: @autoclosure () -> Bool, _ name: String) {
     precondition(condition(), name)
@@ -61,7 +63,7 @@ with tempfile.TemporaryDirectory(prefix='lucent-locale-') as directory:
     script.write_text(source + '\n' + checks)
     subprocess.run(['swift', '-module-cache-path', '/tmp/lucent-swift-module-cache', str(script)], check=True)
 catalog = json.loads((root / 'Sources/LucentApp/Resources/Localizable.xcstrings').read_text())
-for key in ['首页', '片源', '设置', '语言与地区', '界面语言', '字幕首选语言', '播放手势']:
+for key in ['首页', '片源', '设置', '语言', '外观', '界面语言', '字幕首选语言', '播放手势']:
     for language in ['en', 'zh-Hant']:
         assert catalog['strings'][key]['localizations'][language]['stringUnit']['value']
 print(f"PASS: localized UI catalog ({len(catalog['strings'])} keys)")

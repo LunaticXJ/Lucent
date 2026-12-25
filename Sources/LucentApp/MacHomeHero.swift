@@ -9,9 +9,9 @@ struct MacHomeHero: View {
     let entries: [NativeMediaEntry]
     @ObservedObject var model: NativeHomeModel
     let height: CGFloat
-    let background: Color
+    let isVisible: Bool
     let open: (NativeMediaEntry) -> Void
-    let theme: (String, (dark: Color, light: Color), ColorScheme?) -> Void
+    let theme: (String, NSImage, ColorScheme?) -> Void
     @State private var hovered = false
     @State private var lastInteraction = Date.distantPast
 
@@ -31,7 +31,6 @@ struct MacHomeHero: View {
         })
         .frame(height: height)
         .clipped()
-        .background(background)
         .overlay(alignment: .bottom) {
             HStack(spacing: 0) {
                 ForEach(entries.indices, id: \.self) { offset in
@@ -62,8 +61,8 @@ struct MacHomeHero: View {
         .onChange(of: entries.map(\.id), initial: true) { _, _ in
             index = min(max(0, index), max(0, entries.count - 1))
         }
-        .task(id: [String(autoplay)] + entries.map(\.id)) {
-            guard autoplay else { return }
+        .task(id: [String(autoplay && isVisible)] + entries.map(\.id)) {
+            guard autoplay && isVisible else { return }
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(5)) } catch { return }
                 guard entries.count > 1, Date().timeIntervalSince(lastInteraction) >= 5 else { continue }
@@ -76,10 +75,10 @@ struct MacHomeHero: View {
             Image(systemName: symbol)
                 .font(.system(size: 20, weight: .medium))
                 .frame(width: 48, height: 48)
-                .background(LucentUI.page.opacity(0.88), in: Circle())
                 .contentShape(Circle())
         }
-        .buttonStyle(.plain)
+        .lucentNativeGlassButton(circle: true, expands: true)
+        .frame(width: 48, height: 48)
         .accessibilityLabel(label)
     }
 
@@ -99,7 +98,7 @@ private struct MacHomeHeroCard: View {
     let entry: NativeMediaEntry
     @ObservedObject var model: NativeHomeModel
     let open: () -> Void
-    let theme: ((dark: Color, light: Color), ColorScheme?) -> Void
+    let theme: (NSImage, ColorScheme?) -> Void
     @State private var artwork: TMDBService.DetailArtwork?
     @State private var serverLogoRequest: URLRequest?
     @State private var resolved = false
@@ -140,7 +139,7 @@ private struct MacHomeHeroCard: View {
             Button(action: open) {
                 GeometryReader { geometry in
                     NativeHeroBackground(entry: entry, onImage: { image in
-                        theme(DetailPosterPalette.colors(from: image, darkFallback: .black),
+                        theme(image,
                               Self.toolbarScheme(for: image, viewport: geometry.size))
                     })
                     .frame(width: geometry.size.width, height: geometry.size.height)
@@ -161,6 +160,7 @@ private struct MacHomeHeroCard: View {
                 HStack(spacing: 8) {
                     if let year = entry.yearText ?? date { Text(year) }
                     if !genres.isEmpty { Text(genres.prefix(3).joined(separator: " · ")).lineLimit(1) }
+                    ContentRatingBadge(rating: detail?.officialRating ?? entry.officialRating ?? artwork?.officialRating)
                 }
                 .font(.callout.weight(.semibold))
                 if !summary.isEmpty {
@@ -185,7 +185,7 @@ private struct MacHomeHeroCard: View {
         .sheet(isPresented: $synopsis) { LucentSynopsisSheet(title: "简介", text: summary) { synopsis = false } }
         .task(id: cacheKey + "|" + (library.activeServerAddress(entry.catalog.sourceID) ?? "")) {
             artwork = model.cachedHeroArtwork(cacheKey)
-            resolved = artwork != nil
+            resolved = artwork != nil && (entry.officialRating != nil || artwork?.officialRating != nil || artwork?.hasRecentRatingLookup == true)
             if let id = entry.catalog.sourceID, let remote = entry.remote {
                 let connection: (address: String, userID: String, token: String)?
                 if let source = library.embySources.first(where: { $0.id == id }),
@@ -208,9 +208,10 @@ private struct MacHomeHeroCard: View {
             guard !resolved else { return }
             guard !Task.isCancelled else { return }
             let token = KeychainPasswordStore.metadataToken
-            let result = try? await TMDBService.detailArtwork(remote: detail ?? entry.remote, metadata: entry.local?.metadata,
+            let result = try? await TMDBService.homeArtwork(remote: detail ?? entry.remote, metadata: entry.local?.metadata, cached: artwork,
                 title: entry.title, television: entry.remote?.type == "Series" || entry.plex?.type == "show" || entry.local?.identity?.seriesName != nil,
-                language: TMDBService.deviceLanguage, token: token, displayWidthPixels: LucentDisplay.maximumArtworkPixels)
+                language: TMDBService.deviceLanguage, token: token, displayWidthPixels: LucentDisplay.maximumArtworkPixels,
+                knownRating: entry.officialRating)
             guard !Task.isCancelled else { return }
             artwork = result; resolved = true
             if let result { model.storeHeroArtwork(result, for: cacheKey) }

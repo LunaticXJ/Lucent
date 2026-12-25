@@ -93,6 +93,7 @@ struct NativeAppShell<Home: View, Sources: View, Search: View, Settings: View>: 
     let searchModel: NativeSearchModel
     let refreshCatalog: (NativeCatalog) -> Void
     #if os(macOS)
+    @State private var windowArtwork: NSImage?
     @Environment(\.openSettings) private var openSettings
     #endif
     #if os(tvOS)
@@ -127,6 +128,7 @@ struct NativeAppShell<Home: View, Sources: View, Search: View, Settings: View>: 
                     .buttonStyle(.plain)
             }
             .listStyle(.sidebar)
+            .scrollContentBackground(windowArtwork == nil ? .automatic : .hidden)
             .lucentPageTitle("Lucent").navigationSplitViewColumnWidth(min: 180, ideal: 220)
         } detail: {
             switch page {
@@ -136,6 +138,14 @@ struct NativeAppShell<Home: View, Sources: View, Search: View, Settings: View>: 
             case .settings: NavigationStack { home() }
             }
         }.frame(minWidth: 900, minHeight: 640)
+        .environment(\.usesMacWindowArtwork, true)
+        .onPreferenceChange(MacWindowArtworkKey.self) { windowArtwork = $0 }
+        .background {
+            if let windowArtwork {
+                MacArtworkCanvas(image: windowArtwork)
+                    .ignoresSafeArea()
+            }
+        }
         .onChange(of: page) { previous, current in
             if current == .settings {
                 page = previous == .settings ? .home : previous
@@ -171,6 +181,7 @@ struct NativeAppShell<Home: View, Sources: View, Search: View, Settings: View>: 
                                     .frame(maxHeight: .infinity, alignment: .topLeading)
                                     .ignoresSafeArea(edges: .top)
                         }
+                        .ignoresSafeArea(.container, edges: .horizontal)
                     }
             }.tabItem { Label("首页", systemImage: "house") }.tag(NativeAppPage.home)
             sources().tabItem { Label("片源", systemImage: "externaldrive") }.tag(NativeAppPage.sources)
@@ -636,6 +647,7 @@ struct TVDetailHero<Title: View, Actions: View>: View {
     let summary: String
     let information: String
     var metadata: String = ""
+    var officialRating: String?
     var rating: Double? = nil
     let isLoading: Bool
     let isTitleLoading: Bool
@@ -683,7 +695,7 @@ struct TVDetailHero<Title: View, Actions: View>: View {
     }
 
     @ViewBuilder private var informationContent: some View {
-        if rating.map({ $0 > 0 }) == true || !metadata.isEmpty {
+        if rating.map({ $0 > 0 }) == true || !metadata.isEmpty || officialRating != nil {
             HStack(spacing: 12) {
                 if let rating, rating > 0 {
                     HStack(spacing: 6) {
@@ -692,6 +704,7 @@ struct TVDetailHero<Title: View, Actions: View>: View {
                     }
                 }
                 if !metadata.isEmpty { Text(metadata).lineLimit(1) }
+                ContentRatingBadge(rating: officialRating)
             }
             .font(.system(size: 29, weight: .semibold))
             .foregroundStyle(.white)
@@ -1037,6 +1050,9 @@ struct NativeMediaEntry: Identifiable, Sendable {
     var title: String { remote?.name ?? plex?.title ?? local?.catalogDisplayTitle ?? "" }
     var overview: String { remote?.overview ?? local?.metadata?.summary ?? "" }
     var rating: Double? { remote?.communityRating ?? plex?.rating ?? local?.metadata?.rating }
+    var officialRating: String? {
+        remote?.officialRating ?? plex?.contentRating ?? local?.serverOfficialRating ?? local?.metadata?.officialRating
+    }
     var year: Int? { remote?.displayYear ?? plex?.year ?? local?.catalogDisplayYear }
     var yearText: String? { remote?.displayYearText ?? local?.catalogDisplayYearText ?? plex?.year.map(String.init) }
     var isMovie: Bool {
@@ -1125,6 +1141,37 @@ struct NativeMediaCard: View {
     var isContinuing = false
     var captionSpacing: CGFloat = 9
     var homeCard = false
+
+    static var homeSpacing: CGFloat {
+        #if os(tvOS)
+        44
+        #else
+        14
+        #endif
+    }
+
+    static func homeWidth(_ landscape: Bool) -> CGFloat {
+        #if os(tvOS)
+        landscape ? NativeLayout.landscapeWidth : NativeLayout.posterWidth
+        #else
+        landscape ? 260 : 136
+        #endif
+    }
+
+    static let tvCaptionSpacing: CGFloat = 30
+
+    static func home(_ entry: NativeMediaEntry, landscape: Bool = false, continuing: Bool = false) -> some View {
+        #if os(tvOS)
+        let spacing = tvCaptionSpacing
+        let compact = false
+        #else
+        let spacing: CGFloat = 6
+        let compact = true
+        #endif
+        return NativeMediaCard(entry: entry, landscape: landscape, showsProgress: continuing,
+                               isContinuing: continuing, captionSpacing: spacing, homeCard: compact)
+            .frame(width: homeWidth(landscape))
+    }
 
     var body: some View {
         let points = landscape ? NativeLayout.landscapeWidth : (homeCard ? NativeLayout.posterWidth : NativeLayout.gridMaximum)
@@ -1585,11 +1632,7 @@ struct NativeHomeView: View {
     @Environment(\.colorScheme) private var macColorScheme
     @State private var macViewportHeight: CGFloat = 740
     @State private var macTitleScheme: ColorScheme?
-    @State private var macHeroColors: (dark: Color, light: Color)?
-    private var macHomeBackground: Color {
-        guard !heroes.isEmpty, let macHeroColors else { return LucentUI.page }
-        return macColorScheme == .dark ? macHeroColors.dark : macHeroColors.light
-    }
+    @State private var macHeroImage: NSImage?
     #endif
     #if os(tvOS)
     @Environment(\.focusTelevisionHomeTab) private var focusTelevisionHomeTab
@@ -1733,10 +1776,10 @@ struct NativeHomeView: View {
         }
         .scrollIndicators(.hidden)
         .ignoresSafeArea(.container, edges: heroes.isEmpty ? [] : .top)
-        .background(macHomeBackground)
+        .background { MacDetailArtworkBackground(image: heroes.isEmpty ? nil : macHeroImage) }
         .toolbarBackgroundVisibility(heroes.isEmpty ? .automatic : .hidden, for: .windowToolbar)
         .navigationTitle(heroes.isEmpty ? catalog.name : "")
-        .toolbar { macHomeToolbar }
+        .toolbar { if selected == nil && allShelf == nil { macHomeToolbar } }
         #endif
     }
 
@@ -1831,7 +1874,7 @@ struct NativeHomeView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(LucentUI.page)
                     .lucentPageTitle(catalog.name)
-                    .toolbar { macHomeToolbar }
+                    .toolbar { if selected == nil && allShelf == nil { macHomeToolbar } }
             } else {
                 homeScroll
             }
@@ -1854,8 +1897,8 @@ struct NativeHomeView: View {
             await model.publishTopShelf(catalogID: catalog.id, entries: topShelfEntries, library: library)
         }
         #endif
-        .navigationDestination(item: $selected) { route in
-            NativeEntryPage(route: route).environmentObject(library)
+        .lucentMediaDestination(item: $selected) { route in
+            NativeEntryPage(route: route, onBack: { selected = nil }).environmentObject(library)
                 #if os(tvOS)
                 .environment(\.tvHomeArtworkSeed, homeArtworkSeed(for: route))
                 #endif
@@ -1863,7 +1906,7 @@ struct NativeHomeView: View {
         #if os(tvOS)
         .navigationDestination(item: $topShelfSelection) { NativeEntryPage(route: $0).environmentObject(library) }
         #endif
-        .navigationDestination(item: $allShelf) { shelf in
+        .lucentMediaDestination(item: $allShelf) { shelf in
             if let context = shelf.entries.first?.catalog,
                let id = context.sourceID, let source = library.embySources.first(where: { $0.id == id }),
                shelf.parentID != nil || shelf.id == "libraries" {
@@ -1909,10 +1952,10 @@ struct NativeHomeView: View {
     }
 
     private func shelfSkeleton(landscape: Bool) -> some View {
-        let width = cardWidth(landscape)
-        return HStack(spacing: homeCardSpacing) {
+        let width = NativeMediaCard.homeWidth(landscape)
+        return HStack(spacing: NativeMediaCard.homeSpacing) {
             ForEach(0..<4) { _ in
-                VStack(alignment: .leading, spacing: homeCaptionSpacing) {
+                VStack(alignment: .leading, spacing: NativeMediaCard.tvCaptionSpacing) {
                     DetailSkeletonBlock(cornerRadius: LucentUI.cardRadius)
                         .frame(width: width, height: landscape ? width * 9 / 16 : width * 1.5)
                     DetailSkeletonBlock().frame(width: width * 0.65, height: 20)
@@ -2003,7 +2046,7 @@ struct NativeHomeView: View {
             }
             if !shelf.entries.isEmpty {
                 ScrollView(.horizontal) {
-                    LazyHStack(alignment: .top, spacing: homeCardSpacing) {
+                    LazyHStack(alignment: .top, spacing: NativeMediaCard.homeSpacing) {
                         ForEach(shelf.entries.prefix(Self.homeShelfLimit)) { entry in
                             Button { selected = entry.destination(in: library) } label: {
                                 homeShelfCard(entry, shelf: shelf)
@@ -2040,25 +2083,12 @@ struct NativeHomeView: View {
     }
     #endif
 
-    #if os(tvOS)
-    private var homeCaptionSpacing: CGFloat { 30 }
-    #endif
-
     @ViewBuilder private func homeShelfCard(_ entry: NativeMediaEntry, shelf: NativeShelf) -> some View {
         if shelf.id == "libraries" {
             mediaLibraryCard(entry, title: entry.title)
         } else {
-        #if os(tvOS)
-        let isContinuing = shelf.id == "continue" || shelf.id == LocalCatalogCollection.continueWatching.rawValue
-        NativeMediaCard(entry: entry, landscape: shelf.landscape, showsProgress: isContinuing,
-                               isContinuing: isContinuing, captionSpacing: homeCaptionSpacing)
-            .frame(width: cardWidth(shelf.landscape))
-        #else
-        let isContinuing = shelf.id == "continue" || shelf.id == LocalCatalogCollection.continueWatching.rawValue
-        NativeMediaCard(entry: entry, landscape: shelf.landscape, showsProgress: isContinuing, isContinuing: isContinuing,
-                               captionSpacing: 6, homeCard: true)
-            .frame(width: cardWidth(shelf.landscape))
-        #endif
+            let continuing = shelf.id == "continue" || shelf.id == LocalCatalogCollection.continueWatching.rawValue
+            NativeMediaCard.home(entry, landscape: shelf.landscape, continuing: continuing)
         }
     }
 
@@ -2116,7 +2146,7 @@ struct NativeHomeView: View {
 
     private var mediaLibraryCaptionSpacing: CGFloat {
         #if os(tvOS)
-        homeCaptionSpacing
+        NativeMediaCard.tvCaptionSpacing
         #else
         6
         #endif
@@ -2148,7 +2178,7 @@ struct NativeHomeView: View {
 
     private var localMediaRow: some View {
         ScrollView(.horizontal) {
-            LazyHStack(alignment: .top, spacing: homeCardSpacing) {
+            LazyHStack(alignment: .top, spacing: NativeMediaCard.homeSpacing) {
                 ForEach(localOverviewShelves) { collection in
                     Button { allShelf = collection } label: {
                         if let entry = collection.entries.first {
@@ -2179,15 +2209,7 @@ struct NativeHomeView: View {
         #if os(macOS)
         232
         #else
-        cardWidth(true)
-        #endif
-    }
-
-    private var homeCardSpacing: CGFloat {
-        #if os(tvOS)
-        44
-        #else
-        14
+        NativeMediaCard.homeWidth(true)
         #endif
     }
 
@@ -2198,21 +2220,14 @@ struct NativeHomeView: View {
         16
         #endif
     }
-    private func cardWidth(_ landscape: Bool) -> CGFloat {
-        #if os(tvOS)
-        landscape ? NativeLayout.landscapeWidth : NativeLayout.posterWidth
-        #else
-        landscape ? 260 : 136
-        #endif
-    }
     private var hero: some View {
         #if os(macOS)
         MacHomeHero(index: $heroIndex, entries: heroes, model: model,
-            height: max(360, macViewportHeight * 0.84), background: macHomeBackground,
-            open: { selected = $0.destination(in: library) }, theme: { id, colors, scheme in
+            height: max(360, macViewportHeight * 0.84), isVisible: selected == nil && allShelf == nil,
+            open: { selected = $0.destination(in: library) }, theme: { id, image, scheme in
                 guard heroes.indices.contains(currentHeroIndex), heroes[currentHeroIndex].id == id else { return }
                 macTitleScheme = scheme
-                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.6)) { macHeroColors = colors }
+                macHeroImage = image
             })
         #else
         let entry = heroes[currentHeroIndex]
@@ -2296,9 +2311,10 @@ struct NativeHomeView: View {
             .task(id: "\(entry.id)|\(contentLocalizationID)") {
                 heroArtwork = nil
                 let token = KeychainPasswordStore.metadataToken
-                let artwork = try? await TMDBService.detailArtwork(remote: entry.remote, metadata: entry.local?.metadata,
-                    title: entry.title, television: entry.remote?.type == "Series" || entry.local?.identity?.seriesName != nil,
-                    language: TMDBService.deviceLanguage, token: token, displayWidthPixels: LucentDisplay.maximumArtworkPixels)
+                let artwork = try? await TMDBService.homeArtwork(remote: entry.remote, metadata: entry.local?.metadata, cached: nil,
+                    title: entry.title, television: entry.remote?.type == "Series" || entry.plex?.type == "show" || entry.local?.identity?.seriesName != nil,
+                    language: TMDBService.deviceLanguage, token: token, displayWidthPixels: LucentDisplay.maximumArtworkPixels,
+                    knownRating: entry.officialRating)
                 guard !Task.isCancelled else { return }
                 heroArtwork = artwork
                 #if os(tvOS)
@@ -2418,6 +2434,7 @@ struct NativeHomeView: View {
                 }
                 if let year = entry.yearText { Text(year) }
                 Text(type).lineLimit(1)
+                ContentRatingBadge(rating: entry.officialRating ?? artwork?.officialRating)
             }
             .font(.system(size: 24, weight: .semibold))
             if !entry.overview.isEmpty {
@@ -2465,7 +2482,7 @@ struct TelevisionHomeCardRow<Card: View>: View {
 
     var body: some View {
         ScrollView(.horizontal) {
-            LazyHStack(alignment: .top, spacing: 44) {
+            LazyHStack(alignment: .top, spacing: NativeMediaCard.homeSpacing) {
                 ForEach(entries) { entry in
                     Button { onSelect(entry) } label: { card(entry) }
                         .buttonStyle(.borderless)

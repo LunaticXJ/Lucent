@@ -35,7 +35,9 @@ final class LucentOrientationDelegate: NSObject, UIApplicationDelegate {
 @main
 struct LucentApp: App {
     init() {
-        #if os(iOS)
+        #if os(macOS)
+        AppIconChoice.restoreDockIcon()
+        #elseif os(iOS)
         UITabBar.appearance().tintColor = .label
         UITabBar.appearance().unselectedItemTintColor = .label
         #endif
@@ -44,6 +46,10 @@ struct LucentApp: App {
         #endif
     }
     @StateObject private var library = LibraryStore()
+    #if os(tvOS)
+    // Snapshot the system icon once per process, before the first window appears.
+    @State private var showingLaunch = AppIconChoice.current == .primary
+    #endif
     #if os(iOS)
     @UIApplicationDelegateAdaptor(LucentOrientationDelegate.self) private var orientationDelegate
     #endif
@@ -82,9 +88,19 @@ struct LucentApp: App {
             .environmentObject(library)
             .modifier(LocalizationEnvironment())
             #if os(macOS)
-            .onAppear { AppIconChoice.restoreDockIcon() }
+            .onReceive(DistributedNotificationCenter.default().publisher(for: AppIconChoice.dockIconRequest)) { _ in
+                AppIconChoice.publishDockIcon()
+            }
             #elseif os(tvOS)
             .onAppear { TVAppIconSelection.shared.refresh() }
+            .disabled(showingLaunch)
+            .allowsHitTesting(!showingLaunch)
+            .accessibilityHidden(showingLaunch)
+            .overlay {
+                if showingLaunch {
+                    LucentLaunchView { showingLaunch = false }
+                }
+            }
             #endif
             #if os(iOS)
             .modifier(LaunchArtworkHandoff())

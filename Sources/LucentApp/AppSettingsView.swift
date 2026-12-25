@@ -34,11 +34,6 @@ struct AppSettingsView: View {
     @AppStorage("lucent.player.seekInterval") private var seekInterval = 10.0
     @AppStorage("lucent.player.showRemainingTime") private var showRemainingTime = false
     @AppStorage("lucent.player.videoScaleMode") private var videoScaleMode = VideoScaleMode.fit.rawValue
-    @AppStorage("tmdbRelayEnabled") private var tmdbRelayEnabled = true
-    @AppStorage("tmdbAPIBase") private var apiBase = ""
-    @AppStorage("tmdbImageBase") private var imageBase = ""
-    @State private var apiDraft = UserDefaults.standard.string(forKey: "tmdbAPIBase") ?? ""
-    @State private var imageDraft = UserDefaults.standard.string(forKey: "tmdbImageBase") ?? ""
     @State private var metadataTokenInput = ""
     @State private var metadataTokenConfigured = false
     @State private var metadataTokenStatus: String?
@@ -59,7 +54,7 @@ struct AppSettingsView: View {
 
     #if os(macOS)
     private enum MacCategory: String, CaseIterable {
-        case language = "语言与地区", appearance = "外观与首页"
+        case language = "语言", appearance = "外观"
         case playback = "播放", danmaku = "弹幕"
         case library = "聚合媒体库", downloads = "下载管理", storage = "缓存与存储"
         case profiles = "观看资料", sync = "同步与服务"
@@ -84,17 +79,19 @@ struct AppSettingsView: View {
             }
             .listStyle(.sidebar)
             .frame(width: 226)
-            .background(.regularMaterial)
+            .background(.regularMaterial, ignoresSafeAreaEdges: .top)
             Divider()
+                .ignoresSafeArea(.container, edges: .top)
             NavigationStack {
                 macCategoryContent.id(category)
                     .navigationTitle(LocalizedStringKey(category.rawValue))
                     .lucentNavigationTitleStyle()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .background(LucentUI.page)
+            .background(LucentUI.page, ignoresSafeAreaEdges: .top)
         }
         .frame(width: 820, height: 580)
+        .toolbarBackground(.hidden, for: .windowToolbar)
         .onChange(of: library.activeProfile?.isChild) { _, isChild in
             if isChild == true, category == .sync { category = .profiles }
         }
@@ -126,11 +123,11 @@ struct AppSettingsView: View {
         #else
         Form {
             Section("通用") {
-                NavigationLink { settingsDestination("语言与地区", symbol: "globe", help: "选择界面、元数据、字幕和音轨语言。") { LocalizationSettingsView() } } label: {
-                    settingsRow("语言与地区", icon: "globe")
+                NavigationLink { settingsDestination("语言", symbol: "globe", help: "选择界面、元数据、字幕和音轨语言。") { LocalizationSettingsView() } } label: {
+                    settingsRow("语言", icon: "globe")
                 }
-                NavigationLink { settingsDestination("外观与首页", symbol: "circle.lefthalf.filled", help: appearanceHelp) { appearancePage } } label: {
-                    settingsRow("外观与首页", icon: "circle.lefthalf.filled")
+                NavigationLink { settingsDestination("外观", symbol: "circle.lefthalf.filled", help: appearanceHelp) { appearancePage } } label: {
+                    settingsRow("外观", icon: "circle.lefthalf.filled")
                 }
             }
             Section("观看体验") {
@@ -225,7 +222,7 @@ struct AppSettingsView: View {
     }
 
     private var appearancePage: some View {
-        settingsPage("外观与首页") {
+        settingsPage("外观") {
             #if !os(tvOS)
             Section {
                 LucentSettingsPicker("主题", selection: $appearance, value: Text(LocalizedStringKey(appearance == "dark" ? "深色" : appearance == "light" ? "浅色" : "跟随系统")), prefersInitialFocus: true) {
@@ -326,18 +323,7 @@ struct AppSettingsView: View {
     }
 
     private var metadataSection: some View {
-        Section("在线元数据") {
-            Toggle("直连失败时使用 TMDB 备用服务", isOn: $tmdbRelayEnabled)
-            Text("备用服务 tmdb.398000.xyz 和自定义 API 服务可读取查询内容与 TMDB 凭据。请仅使用可信的 HTTPS 地址，留空恢复自动选择。地址无需包含 /3 或 /t/p。")
-                .font(.footnote).foregroundStyle(.secondary)
-            TextField("TMDB API 地址", text: $apiDraft).autocorrectionDisabled().lucentTextInput()
-            TextField("TMDB 图片地址", text: $imageDraft).autocorrectionDisabled().lucentTextInput()
-            Button("保存 TMDB 地址") {
-                apiBase = apiDraft
-                imageBase = imageDraft
-            }.disabled(!TMDBRoutes.valid(apiDraft) || !TMDBRoutes.valid(imageDraft) ||
-                       (apiBase == apiDraft && imageBase == imageDraft))
-
+        Section {
             LabeledContent("自定义 TMDB", value: metadataTokenConfigured ? "令牌已配置".lucentLocalized : "尚未配置".lucentLocalized)
             SecureField("API 密钥或读取令牌", text: $metadataTokenInput, prompt: lucentFieldPrompt("API 密钥或读取令牌", required: false))
                     .tvSettingHelp("TMDB 令牌", "填写 TMDB 凭据，用于匹配影片资料和图片。")
@@ -351,6 +337,8 @@ struct AppSettingsView: View {
             if let metadataTokenStatus {
                 Text(metadataTokenStatus.lucentLocalized).font(.subheadline).foregroundStyle(.secondary)
             }
+        } header: { Text("在线元数据") } footer: {
+            Text("直连失败时自动使用备用服务 tmdb.398000.xyz。该服务可读取查询内容与 TMDB 凭据。")
         }
     }
 
@@ -507,8 +495,7 @@ struct AppSettingsView: View {
 }
 
 enum AppIconChoice: String, CaseIterable, Identifiable {
-    case primary = "AppIcon"
-    case graphiteIce = "AppIconGraphiteIce"
+    case primary = "AppIconOriginal"
     case graphiteRose = "AppIconGraphiteRose"
     case mintFold = "AppIconMintFold"
 
@@ -532,15 +519,47 @@ enum AppIconChoice: String, CaseIterable, Identifiable {
     }
 
     #if os(macOS)
+    static var dockIconRequest: Notification.Name {
+        Notification.Name((Bundle.main.bundleIdentifier ?? "com.lucent.app.macos") + ".dockIconRequested")
+    }
+
+    @MainActor static func publishDockIcon() {
+        guard let id = Bundle.main.bundleIdentifier,
+              Bundle.main.object(forInfoDictionaryKey: "NSDockTilePlugIn") != nil else { return }
+        DistributedNotificationCenter.default().postNotificationName(
+            Notification.Name(id + ".dockIconChanged"), object: current.rawValue, userInfo: nil, deliverImmediately: true)
+    }
+
     @MainActor static func restoreDockIcon() {
-        NSApplication.shared.applicationIconImage = current == .primary ? nil : NSImage(named: current.previewName)
+        let choice = current
+        publishDockIcon()
+        if let plugins = Bundle.main.builtInPlugInsURL,
+           let plugin = Bundle(url: plugins.appendingPathComponent("LucentDock.docktileplugin")),
+           let file = plugin.url(forResource: choice.rawValue, withExtension: "icns"),
+           let icon = NSImage(contentsOf: file) {
+            NSApplication.shared.applicationIconImage = icon
+            return
+        }
+        guard choice != .primary, let artwork = NSImage(named: choice.previewName) else {
+            NSApplication.shared.applicationIconImage = nil
+            return
+        }
+        // Dock replacements bypass the system's app icon mask and optical margins.
+        let icon = Image(nsImage: artwork)
+            .resizable()
+            .frame(width: 440, height: 440)
+            .clipShape(RoundedRectangle(cornerRadius: 100, style: .continuous))
+            .shadow(color: .black.opacity(0.22), radius: 9, y: 5)
+            .frame(width: 512, height: 512)
+        let renderer = ImageRenderer(content: icon)
+        renderer.scale = 2
+        NSApplication.shared.applicationIconImage = renderer.nsImage
     }
     #endif
 
     var title: LocalizedStringKey {
         switch self {
         case .primary: "默认图标"
-        case .graphiteIce: "冰蓝石墨"
         case .graphiteRose: "淡粉石墨"
         case .mintFold: "薄荷折影"
         }
@@ -566,7 +585,7 @@ final class TVAppIconSelection {
         let selection = RecentTopShelf.emptyArtworkSelection(in: directory)
         let selectedName = try? String(contentsOf: selection, encoding: .utf8)
         do {
-            let name = icon.systemName ?? "AppIconTV"
+            let name = icon.systemName ?? RecentTopShelf.originalArtworkName
             if name == selectedName, RecentTopShelf.emptyArtwork(in: directory) != nil { return }
             let folder = RecentTopShelf.emptyArtworkDirectory(in: directory)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -625,7 +644,8 @@ private struct AppIconSettingsSection: View {
                     } label: {
                         Image(icon.previewName)
                             .resizable()
-                            .frame(width: 58, height: 58)
+                            .aspectRatio(1, contentMode: .fit)
+                            .frame(maxWidth: 58)
                             .clipShape(RoundedRectangle(cornerRadius: 13))
                             .padding(4)
                             .overlay {
@@ -643,7 +663,13 @@ private struct AppIconSettingsSection: View {
                     #endif
                 }
             }
-            #if os(tvOS)
+            #if os(macOS)
+            if selectedName != nil {
+                Text("自选图标用于程序坞，访达中的应用图标为默认声波图标。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            #elseif os(tvOS)
             if showFailure {
                 Text("无法更换图标")
                     .font(.caption)

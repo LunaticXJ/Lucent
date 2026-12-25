@@ -116,6 +116,23 @@ open Lucent.xcodeproj
 
 MPVKit 由 SwiftPM 拉取 `project.yml` 中锁定的 revision。三个 target 为 `Lucent-iOS`、`Lucent-tvOS` 和 `Lucent-macOS`。
 
+### 本地构建与安装
+
+在仓库根目录执行。其他编程智能体可直接从 `scripts/lucent.sh --help` 获取入口。只需编译时使用 `build`，安装时使用 `install`，它会先构建，成功后再安装，不启动应用。
+
+```sh
+scripts/lucent.sh devices                 # 查看可用模拟器和真机
+scripts/lucent.sh build ios               # iPhone 和 iPad 通用编译检查
+scripts/lucent.sh build tv                # tvOS 通用编译检查
+scripts/lucent.sh build mac               # 本机编译
+scripts/lucent.sh install mac             # 安装到 ~/Applications/Lucent.app
+scripts/lucent.sh install tv-sim          # Lucent Apple TV 4K
+scripts/lucent.sh install ios-sim         # 项目指定的 iPhone 17 Pro Max 模拟器
+scripts/lucent.sh install ios "$UDID"     # 先将 UDID 设为指定 iPhone 或 iPad 的设备标识
+```
+
+模拟器目标可在末尾指定 UDID。安装会启动目标模拟器，找不到指定设备时先核对设备列表。首次使用需要下载 SwiftPM 依赖。默认构建目录为 `output/DerivedData`，可用 `LUCENT_DERIVED_DATA` 指定绝对路径。Mac 本地安装使用临时签名，iOS 真机使用下方的个人团队配置，两者均无 iCloud 同步。
+
 ### 每台 Mac 单独配置开发签名
 
 在 Xcode 的 Settings → Accounts 登录这台 Mac 使用的 Apple 账号。首次配置时在仓库根目录执行以下命令，已有配置会保留。
@@ -146,8 +163,8 @@ open -e Config/Signing.local.xcconfig
 
 ### 构建 6078
 
-- 优先使用影视服务器提供的图片，按设备和显示尺寸请求海报并缓存。支持自定义 TMDB API 和图片地址，以及直连失败时改用备用服务。
-- **TMDB 凭据提醒**：备用服务 `tmdb.398000.xyz` 和自定义 API 服务可以读取查询内容与 TMDB 凭据。请仅配置可信的 HTTPS 地址。该选项与在线字幕认证相互独立。
+- 优先使用影视服务器提供的图片，按设备和显示尺寸请求海报并缓存。TMDB 接口和图片直连失败时自动使用备用服务。
+- **TMDB 凭据提醒**：备用服务 `tmdb.398000.xyz` 可以读取查询内容与 TMDB 凭据。在线字幕认证独立配置。
 - 播放设置增加「精确跳转」。开启后快进、快退和拖动会优先定位到目标时间，等待可能变长。
 - tvOS 全部剧集页支持多选，批量操作位于右上角，标题和操作区随列表滚动。
 
@@ -244,7 +261,7 @@ python3 scripts/verify-network-usage.py
 
 这些脚本验证数据与静态契约，不能代替画面、字幕、声音和切换体验验收。真实 Emby 检查使用 `scripts/verify_emby_direct.py`，通过环境变量指定地址与用户名，从系统钥匙串读取密码；请勿向仓库提交令牌、签名媒体地址或账号密码。
 
-Personal Team 不支持工程的 iCloud entitlement。使用个人团队调试 iPhone 时，构建前临时移除 iCloud 权限，构建后恢复原文件。此安装包无法使用 iCloud 同步。安装与运行验证分开执行，默认安装后由用户手动验证。
+Personal Team 真机构建通过命令行指定 `LUCENT_SIGNING_MODE=Personal`，使用 `Config/Personal/iOS.entitlements`，无需编辑工程的 iCloud 权限文件。安装后默认由用户手动验证。
 
 ## 已知限制
 

@@ -37,9 +37,12 @@ struct RecentTopShelf: Codable, Equatable {
         emptyArtworkDirectory(in: directory).appendingPathComponent("selected.txt")
     }
 
+    // Use a fresh cache key for the enlarged, gradient-backed artwork.
+    static let originalArtworkName = "AppIconTVOriginal-v3"
+
     static func emptyArtwork(in directory: URL) -> URL? {
         guard let name = try? String(contentsOf: emptyArtworkSelection(in: directory), encoding: .utf8),
-              ["AppIconTV", "AppIconTVGraphiteIce", "AppIconTVGraphiteRose", "AppIconTVMintFold"].contains(name) else { return nil }
+              ["AppIconTVGraphiteRose", "AppIconTVMintFold", originalArtworkName].contains(name) else { return nil }
         let image = emptyArtworkDirectory(in: directory).appendingPathComponent(name + ".jpg")
         return FileManager.default.fileExists(atPath: image.path) ? image : nil
     }

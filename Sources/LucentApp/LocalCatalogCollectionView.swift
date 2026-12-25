@@ -393,7 +393,7 @@ struct LocalCatalogCollectionView: View {
             Button("取消", role: .cancel) {}
         }
         #endif
-        .navigationDestination(item: $selectedCollection) { destination in
+        .lucentMediaDestination(item: $selectedCollection) { destination in
             Group {
                 LocalCatalogCollectionView(collection: destination, detailPresented: $detailPresented,
                                            onBack: { withAnimation { selectedCollection = nil } }).environmentObject(library)
@@ -402,7 +402,7 @@ struct LocalCatalogCollectionView: View {
         #if os(macOS)
         .macCatalogDetail(itemID: $selectedItemID, library: library)
         #else
-        .navigationDestination(item: $selectedItemID) { id in
+        .lucentMediaDestination(item: $selectedItemID) { id in
             Group {
                 #if os(iOS)
                 if #available(iOS 18, *), let transitionKey {
@@ -536,7 +536,7 @@ struct LucentFavoritesView: View {
         }
         .background(LucentUI.page)
         .lucentCollectionChrome(title: "收藏", televisionMorePage: true) { EmptyView() }
-        .navigationDestination(item: $selectedGroupID) { id in
+        .lucentMediaDestination(item: $selectedGroupID) { id in
             if let group = groups.first(where: { $0.id == id }) {
                 ScrollView {
                     #if os(tvOS)
@@ -557,7 +557,7 @@ struct LucentFavoritesView: View {
                     .lucentSecondaryPage()
             }
         }
-        .navigationDestination(item: $selectedItemID) { id in
+        .lucentMediaDestination(item: $selectedItemID) { id in
             MediaDetailView(itemID: id, onBack: { selectedItemID = nil })
                 .environmentObject(library).lucentSecondaryPage()
         }

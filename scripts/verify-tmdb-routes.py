@@ -37,8 +37,9 @@ final class Stub: URLProtocol, @unchecked Sendable {
 @main struct Test {
     static func main() async throws {
         let defaults = UserDefaults.standard
-        defaults.setVolatileDomain(["tmdbRelayEnabled":true,"tmdbAPIBase":"","tmdbImageBase":""],forName:"LucentTest")
-        precondition(!TMDBRoutes.valid("http://untrusted.example"))
+        // Upgrades must ignore both custom hosts and a previously disabled relay.
+        defaults.setVolatileDomain(["tmdbRelayEnabled": false, "tmdbAPIBase": "https://old.example",
+                                    "tmdbImageBase": "https://old.example"], forName: "LucentTest")
         var r = URLRequest(url:URL(string:"https://api.themoviedb.org/3/movie/1?language=zh-CN")!)
         r.setValue("Bearer fixture",forHTTPHeaderField:"Authorization")
         let (_, api) = try await TMDBRoutes.shared.data(for:r)

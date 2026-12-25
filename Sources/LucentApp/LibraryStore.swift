@@ -1230,6 +1230,7 @@ final class LibraryStore: ObservableObject {
                         items[itemIndex].missingSince = nil
                         if items[itemIndex].metadata == nil { items[itemIndex].title = remote.name }
                         items[itemIndex].serverSummary = remote.overview
+                        items[itemIndex].serverOfficialRating = remote.officialRating
                         if items[itemIndex].serverPosterKey != remote.imageTags?.primary,
                            items[itemIndex].metadata == nil { clearPoster(index: itemIndex) }
                         items[itemIndex].serverPosterKey = remote.imageTags?.primary
@@ -1250,6 +1251,7 @@ final class LibraryStore: ObservableObject {
                         item.watched = remote.userData?.played ?? false
                         item.stateUpdatedAt = remote.remoteStateDate ?? Date()
                         item.serverSummary = remote.overview
+                        item.serverOfficialRating = remote.officialRating
                         item.serverPosterKey = remote.imageTags?.primary
                         item.serverFileExtension = remote.fileExtension
                         items.insert(item, at: 0)
@@ -1442,6 +1444,7 @@ final class LibraryStore: ObservableObject {
             }
             items[index].missingSince = nil
             items[index].title = value.name; items[index].identity = value.identity
+            items[index].serverOfficialRating = value.officialRating ?? items[index].serverOfficialRating
             items[index].serverSummary = value.overview; items[index].serverPosterKey = value.imageTags?.primary
             items[index].serverFileExtension = value.fileExtension
             if let ticks = value.runTimeTicks, ticks > 0 { items[index].duration = Double(ticks) / 10_000_000 }
@@ -1601,6 +1604,7 @@ final class LibraryStore: ObservableObject {
                                                               partKey: partKey)
                         if items[itemIndex].metadata == nil { items[itemIndex].title = remote.title }
                         items[itemIndex].serverSummary = remote.summary
+                        items[itemIndex].serverOfficialRating = remote.contentRating
                         if items[itemIndex].serverPosterKey != remote.thumb,
                            items[itemIndex].metadata == nil { clearPoster(index: itemIndex) }
                         items[itemIndex].serverPosterKey = remote.thumb
@@ -1620,6 +1624,7 @@ final class LibraryStore: ObservableObject {
                         item.watched = (remote.viewCount ?? 0) > 0
                         item.stateUpdatedAt = remote.lastViewedAt.map { Date(timeIntervalSince1970: $0) } ?? Date()
                         item.serverSummary = remote.summary
+                        item.serverOfficialRating = remote.contentRating
                         item.serverPosterKey = remote.thumb
                         items.insert(item, at: 0)
                     }
@@ -1656,6 +1661,7 @@ final class LibraryStore: ObservableObject {
         item.position = (remote.viewOffset ?? 0) / 1000
         item.watched = (remote.viewCount ?? 0) > 0
         item.serverSummary = remote.summary
+        item.serverOfficialRating = remote.contentRating
         item.serverPosterKey = remote.thumb
         items.insert(item, at: 0)
         save()
@@ -2059,6 +2065,7 @@ final class LibraryStore: ObservableObject {
         item.watched = remote.userData?.played ?? false
         item.stateUpdatedAt = remote.remoteStateDate
         item.serverSummary = remote.overview
+        item.serverOfficialRating = remote.officialRating
         item.serverPosterKey = remote.imageTags?.primary
         item.serverFileExtension = remote.fileExtension
         return item

@@ -144,9 +144,11 @@ struct NativeSourcesView: View {
     @Binding var chooseServer: Bool
     @State private var pendingServerKind: NativeServerKind?
     @AppStorage("lucent.library.displayName") private var libraryDisplayName = ""
+    #if os(tvOS)
     private var displayLibraryName: String {
         libraryDisplayName.isEmpty ? "我的媒体库".lucentLocalized : libraryDisplayName
     }
+    #endif
     #if os(macOS)
     @State private var libraryStorageManager = false
     @State private var importStorageChooser = false
@@ -189,8 +191,7 @@ struct NativeSourcesView: View {
             }
         }
         .background(LucentUI.page)
-        .navigationTitle(desktopTab == .library && library.activeProfile?.isChild != true
-                         ? displayLibraryName : "片源".lucentLocalized)
+        .navigationTitle("片源")
         .toolbar {
             if library.activeProfile?.isChild != true {
                 ToolbarItem(placement: .principal) {

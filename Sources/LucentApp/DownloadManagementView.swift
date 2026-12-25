@@ -64,6 +64,9 @@ private struct DownloadStorage {
 
 struct DownloadManagementView: View {
     @EnvironmentObject private var library: LibraryStore
+    #if os(macOS)
+    @State private var showingPreferences = false
+    #endif
     @State private var completed = false
     @State private var editing = false
     @State private var selection = Set<UUID>()
@@ -95,15 +98,34 @@ struct DownloadManagementView: View {
         let rows = completed ? files : tasks
         let ids = Set(rows.map(\.id))
         let selected = ids.intersection(selection)
+        let downloadTabs = Picker("下载管理", selection: $completed) {
+            Text("下载中 \(tasks.count)").tag(false)
+            Text("已下载 \(files.count)").tag(true)
+        }
+        .pickerStyle(.segmented).labelsHidden()
         VStack(spacing: 0) {
-            Picker("下载管理", selection: $completed) {
-                Text("下载中 \(tasks.count)").tag(false)
-                Text("已下载 \(files.count)").tag(true)
+            #if os(macOS)
+            HStack(spacing: 12) {
+                downloadTabs
+                    .fixedSize()
+                Spacer()
+                if !editing {
+                    Button("下载设置", systemImage: "gearshape") { showingPreferences = true }
+                }
+                selectionButton(empty: rows.isEmpty)
             }
-            .pickerStyle(.segmented).labelsHidden().padding()
-            if !editing {
+            .padding(16)
+            #else
+            downloadTabs.padding()
+            #endif
+            if !editing && !rows.isEmpty {
                 controls(rows, ids: ids)
+                    #if os(macOS)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 12)
+                    #else
                     .padding(.horizontal).padding(.vertical, 10)
+                    #endif
             }
             Divider()
             Group {
@@ -121,6 +143,9 @@ struct DownloadManagementView: View {
                         }
                     }
                     .listStyle(.plain)
+                    #if os(macOS)
+                    .scrollContentBackground(.hidden)
+                    #endif
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
             if editing {
@@ -131,6 +156,18 @@ struct DownloadManagementView: View {
             }
             capacity
         }
+        #if os(macOS)
+        .background(LucentUI.page)
+        .sheet(isPresented: $showingPreferences) {
+            NavigationStack {
+                DownloadPreferences()
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                MacSettingsDoneBar { showingPreferences = false }
+            }
+            .frame(width: 580, height: 520)
+        }
+        #else
         .navigationTitle("下载管理")
         .lucentNavigationTitleStyle()
         .toolbar {
@@ -138,10 +175,10 @@ struct DownloadManagementView: View {
                 if !editing {
                     NavigationLink { DownloadPreferences() } label: { Label("下载设置", systemImage: "gearshape") }
                 }
-                LucentSelectionButton(title: "选择下载", editing: $editing, selection: $selection)
-                    .disabled(busy || (rows.isEmpty && !editing))
+                selectionButton(empty: rows.isEmpty)
             }
         }
+        #endif
         .onDisappear { finishSelection() }
         .onChange(of: completed) { _, _ in finishSelection() }
         .onChange(of: ids) { _, newIDs in
@@ -172,6 +209,11 @@ struct DownloadManagementView: View {
                 try? await Task.sleep(for: .seconds(5))
             } while !Task.isCancelled
         }
+    }
+
+    private func selectionButton(empty: Bool) -> some View {
+        LucentSelectionButton(title: "选择下载", editing: $editing, selection: $selection)
+            .disabled(busy || (empty && !editing))
     }
 
     @ViewBuilder private var capacity: some View {

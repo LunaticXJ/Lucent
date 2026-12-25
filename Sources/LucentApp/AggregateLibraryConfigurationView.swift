@@ -73,21 +73,31 @@ struct AggregateLibraryConfigurationView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 dashboard
-                if library.libraryStorages.isEmpty {
-                    desktopSection("存储") { MacSourceEmptyRow("尚未添加存储") }
-                } else {
-                    VStack(alignment: .leading, spacing: MacSourceLayout.sectionSpacing) {
-                        Text("存储").font(.headline).accessibilityAddTraits(.isHeader)
+                desktopSection("存储") {
+                    if library.libraryStorages.isEmpty {
+                        MacSourceEmptyRow("尚未添加", icon: "externaldrive.badge.plus")
+                    } else {
                         storageGrid
                     }
                 }
-                desktopSection("文件源", outlined: true) {
+                desktopSection("文件源") {
                     if library.fileSources.isEmpty {
-                        MacSourceEmptyRow("尚未导入文件源")
+                        MacSourceEmptyRow("尚未导入", icon: "folder.badge.plus")
                     } else {
-                        ForEach(library.fileSources) { source in
-                            configFileSourceRow(source)
-                            if source.id != library.fileSources.last?.id { Divider() }
+                        VStack(spacing: 0) {
+                            ForEach(library.fileSources) { source in
+                                configFileSourceRow(source)
+                                if source.id != library.fileSources.last?.id { Divider() }
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 4)
+                        .frame(maxWidth: .infinity)
+                        .background(LucentUI.panel, in: RoundedRectangle(cornerRadius: LucentUI.sectionRadius))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: LucentUI.sectionRadius)
+                                .strokeBorder(Color.primary.opacity(0.24), lineWidth: 1)
+                                .allowsHitTesting(false)
                         }
                     }
                 }
@@ -98,22 +108,11 @@ struct AggregateLibraryConfigurationView: View {
         .background(LucentUI.page)
     }
 
-    private func desktopSection<Rows: View>(_ title: LocalizedStringKey, outlined: Bool = false,
-                                             @ViewBuilder rows: () -> Rows) -> some View {
+    private func desktopSection<Rows: View>(_ title: LocalizedStringKey,
+                                           @ViewBuilder rows: () -> Rows) -> some View {
         VStack(alignment: .leading, spacing: MacSourceLayout.sectionSpacing) {
             Text(title).font(.headline).accessibilityAddTraits(.isHeader)
-            VStack(spacing: 0, content: rows)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 4)
-                .frame(maxWidth: .infinity)
-                .background(LucentUI.panel, in: RoundedRectangle(cornerRadius: LucentUI.sectionRadius))
-                .overlay {
-                    if outlined {
-                        RoundedRectangle(cornerRadius: LucentUI.sectionRadius)
-                            .strokeBorder(Color.primary.opacity(0.24), lineWidth: 1)
-                            .allowsHitTesting(false)
-                    }
-                }
+            rows()
         }
     }
     #endif
@@ -322,8 +321,11 @@ struct AggregateLibraryConfigurationView: View {
             #else
             HStack(spacing: 14) {
                 libraryBadgeIcon
-                Text("电影 \(libraryMovieCount) · 剧集 \(librarySeriesCount) · 视频 \(libraryConfigVideoCount) · \(Image(systemName: LucentUI.unmatchedMediaSymbol)) 待匹配 \(libraryConfigUnmatchedCount)")
-                    .font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(displayLibraryName).font(.headline).lineLimit(1)
+                    Text("电影 \(libraryMovieCount) · 剧集 \(librarySeriesCount) · 视频 \(libraryConfigVideoCount) · 待匹配 \(libraryConfigUnmatchedCount)")
+                        .font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+                }
                 Spacer(minLength: 0)
                 #if os(macOS)
                 MacSourceActionPopover(showsButton: dashboardHovered) { dismiss in
@@ -488,14 +490,24 @@ struct MacSourceActionPopover<Actions: View>: View {
 
 struct MacSourceEmptyRow: View {
     let title: LocalizedStringKey
+    let icon: String?
 
-    init(_ title: LocalizedStringKey) { self.title = title }
+    init(_ title: LocalizedStringKey, icon: String? = nil) {
+        self.title = title
+        self.icon = icon
+    }
 
     var body: some View {
-        Text(title)
-            .font(.callout)
-            .foregroundStyle(.secondary)
-            .multilineTextAlignment(.center)
+        Group {
+            if let icon {
+                SourceEmptyHint(title, icon: icon)
+            } else {
+                Text(title)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+        }
             .frame(maxWidth: .infinity, minHeight: 116)
             .background(LucentUI.panel, in: RoundedRectangle(cornerRadius: LucentUI.sectionRadius))
             .overlay {

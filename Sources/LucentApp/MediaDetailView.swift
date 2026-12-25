@@ -63,6 +63,7 @@ struct MediaDetailView: View {
     @State private var selectedPlexPartID: Int?
     @State private var selectedPlexMediaIndex = 0
     @State private var advancedDetailItem: MediaItem?
+    @State private var similarItemID: UUID?
     let itemID: UUID
     var onBack: (() -> Void)? = nil
 
@@ -85,7 +86,7 @@ struct MediaDetailView: View {
                             forceRemoteVersion = false
                             selectedTranscodeBitrate = nil
                             presentPlayback(selected)
-                        }, onMore: { selected in advancedDetailItem = selected }, onBack: goBack)
+                        }, onMore: { selected in advancedDetailItem = selected }, similarItemID: $similarItemID, onBack: goBack)
 
                     } else {
                         MovieDetailView(item: item, onPlay: { selected in
@@ -97,7 +98,7 @@ struct MediaDetailView: View {
                             forceRemoteVersion = false
                             selectedTranscodeBitrate = nil
                             presentPlayback(selected)
-                        }, onMore: { advancedDetailItem = item }, onBack: goBack)
+                        }, onMore: { advancedDetailItem = item }, similarItemID: $similarItemID, onBack: goBack)
 
                     }
                 } else {
@@ -115,6 +116,9 @@ struct MediaDetailView: View {
             .toolbar(.hidden, for: .navigationBar)
             .toolbar(.hidden, for: .tabBar)
             #endif
+            .lucentMediaDestination(item: $similarItemID) { id in
+                MediaDetailView(itemID: id, onBack: { similarItemID = nil })
+            }
             .sheet(item: $advancedDetailItem) { selected in
                 NavigationStack {
                     legacyDetail(selected)
@@ -746,31 +750,120 @@ struct LocalPosterView: View {
 }
 
 
-#if os(macOS)
 extension View {
-    func macCatalogDetail(itemID: Binding<UUID?>, library: LibraryStore) -> some View {
-        let showingDetail = itemID.wrappedValue != nil
-        return self
-            .accessibilityHidden(showingDetail)
-            .allowsHitTesting(!showingDetail)
-            .overlay {
-                if let id = itemID.wrappedValue {
-                    MediaDetailView(itemID: id, onBack: { itemID.wrappedValue = nil })
-                        .id(id)
-                        .environmentObject(library)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(LucentUI.page)
+    @ViewBuilder func lucentMediaDestination<Item: Hashable, Destination: View>(
+        item: Binding<Item?>, @ViewBuilder destination: @escaping (Item) -> Destination
+    ) -> some View {
+        #if os(macOS)
+        modifier(MacMediaSlide(item: item, destination: destination))
+        #else
+        navigationDestination(item: item, destination: destination)
+        #endif
+    }
+}
+
+#if os(macOS)
+extension EnvironmentValues {
+    @Entry var macSlidePage = false
+    @Entry var macPageCovered = false
+}
+
+struct MacSlideTitle: PreferenceKey {
+    static var defaultValue: String? { nil }
+
+    static func reduce(value: inout String?, nextValue: () -> String?) {
+        if let title = nextValue() { value = title }
+    }
+}
+
+private struct MacChildPresented: PreferenceKey {
+    static var defaultValue: Bool { false }
+    static func reduce(value: inout Bool, nextValue: () -> Bool) {
+        value = value || nextValue()
+    }
+}
+
+// Allow the poster to extend under the window toolbar while clipping the
+// moving pages at the sidebar boundary.
+private struct MacSlideBounds: Shape {
+    func path(in rect: CGRect) -> Path {
+        Path(rect.insetBy(dx: 0, dy: -rect.height))
+    }
+}
+
+private struct MacMediaSlide<Item: Hashable, Destination: View>: ViewModifier {
+    @Binding var item: Item?
+    let destination: (Item) -> Destination
+    @State private var hasChild = false
+    @State private var pageTitle: String?
+    @Environment(\.macPageCovered) private var covered
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        let presented = item != nil
+        // Keep the previous page mounted, including its scroll position. Both
+        // offsets use the detail column's actual width, independent of AppKit.
+        GeometryReader { proxy in
+            let width = proxy.size.width
+            ZStack {
+                content
+                    .frame(width: width, height: proxy.size.height)
+                    .environment(\.macPageCovered, covered || presented)
+                    .allowsHitTesting(!presented)
+                    .accessibilityHidden(presented)
+                    .offset(x: presented ? -width : 0)
+                if let item {
+                    destination(item)
+                        .environment(\.macSlidePage, true)
+                        .onPreferenceChange(MacSlideTitle.self) { pageTitle = $0 }
+                        .onPreferenceChange(MacChildPresented.self) { hasChild = $0 }
+                        .frame(width: width, height: proxy.size.height)
+                        .id(item)
+                        .transition(.offset(x: width))
+                        .zIndex(1)
                 }
             }
-            .navigationBarBackButtonHidden(showingDetail)
-            .toolbar {
-                if showingDetail {
-                    ToolbarItem(placement: .navigation) {
-                        Button("返回媒体列表", systemImage: "chevron.left") { itemID.wrappedValue = nil }
-                            .labelStyle(.iconOnly)
+            .animation(reduceMotion ? nil : .smooth(duration: 0.44), value: presented)
+        }
+        .clipShape(MacSlideBounds())
+        .transformPreference(MacChildPresented.self) { $0 = $0 || presented }
+        .onChange(of: presented) { _, visible in
+            if !visible {
+                hasChild = false
+                pageTitle = nil
+            }
+        }
+        .toolbar {
+            if presented && !hasChild && !covered {
+                ToolbarItem(placement: .navigation) {
+                    Button("返回", systemImage: "chevron.left") { item = nil }
+                        .labelStyle(.iconOnly)
+                        .keyboardShortcut("[", modifiers: .command)
+                }
+                if let pageTitle, !pageTitle.isEmpty {
+                    if #available(macOS 26, *) {
+                        ToolbarItem(placement: .navigation) { titleLabel(pageTitle) }
+                            .sharedBackgroundVisibility(.hidden)
+                    } else {
+                        ToolbarItem(placement: .navigation) { titleLabel(pageTitle) }
                     }
                 }
             }
+        }
+    }
+
+    private func titleLabel(_ title: String) -> some View {
+        Text(LocalizedStringKey(title)).font(.headline).lineLimit(1)
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
+extension View {
+    func macCatalogDetail(itemID: Binding<UUID?>, library: LibraryStore) -> some View {
+        lucentMediaDestination(item: itemID) { id in
+            MediaDetailView(itemID: id, onBack: { itemID.wrappedValue = nil })
+                .environmentObject(library)
+        }
     }
 }
 #endif

@@ -48,6 +48,8 @@
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Lucent 需要访问你添加的局域网媒体片源和弹幕服务器。</string>
+	<key>UILaunchStoryboardName</key>
+	<string>LucentTVLaunch</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>

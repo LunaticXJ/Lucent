@@ -645,7 +645,6 @@ enum ServerDetailClient {
         return request
     }
 
-    #if os(macOS)
     static func similar(baseAddress: String, userID: String, itemID: String, token: String) async throws -> [JellyfinItem] {
         struct Result: Decodable {
             let items: [JellyfinItem]
@@ -667,7 +666,6 @@ enum ServerDetailClient {
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw EmbyError.requestFailed }
         return try JSONDecoder().decode(Result.self, from: data).items
     }
-    #endif
 
     static func item(baseAddress: String, userID: String, itemID: String,
                      token: String, fields: String = "People,Genres,Overview,MediaSources,ProviderIds") async throws -> JellyfinItem {

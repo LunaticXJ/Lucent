@@ -14,6 +14,7 @@ struct MediaCard: Codable, Sendable {
     let seriesStatus: String?
     let seriesEndDate: String?
     private(set) var genres: [String]?
+    private(set) var officialRating: String?
     private(set) var releaseDate: String?
     let seriesName: String?
     let season: Int?
@@ -37,6 +38,7 @@ struct MediaCard: Codable, Sendable {
         rating = asSeries ? item.metadata?.rating : (item.catalogEpisode?.rating ?? item.metadata?.rating)
         seriesStatus = item.metadata?.seriesStatus; seriesEndDate = item.metadata?.seriesEndDate
         year = item.catalogDisplayYear; genres = item.metadata?.genres
+        officialRating = item.serverOfficialRating ?? item.metadata?.officialRating
         releaseDate = item.catalogEpisode?.airDate ?? item.metadata?.releaseDate
         if case .episode(let series, let seasonValue, let episodeValue, _) = item.identity {
             seriesName = item.metadata?.localizedTitle ?? series; season = seasonValue; episode = episodeValue
@@ -50,6 +52,7 @@ struct MediaCard: Codable, Sendable {
         providerIDs = item.providerIds
         id = item.id; title = item.name; kind = item.type; summary = item.overview
         rating = item.communityRating; year = item.displayYear; genres = item.genres
+        officialRating = item.officialRating
         seriesStatus = item.status; seriesEndDate = item.endDate
         releaseDate = item.premiereDate; seriesName = item.seriesName
         season = item.parentIndexNumber; episode = item.indexNumber; durationTicks = item.runTimeTicks
@@ -69,6 +72,7 @@ struct MediaCard: Codable, Sendable {
         merged.providerIDs = providerIDs?.isEmpty == false ? providerIDs : fallback.providerIDs
         merged.summary = summary?.isEmpty == false ? summary : fallback.summary
         merged.rating = rating ?? fallback.rating
+        merged.officialRating = officialRating?.isEmpty == false ? officialRating : fallback.officialRating
         merged.year = year ?? fallback.year
         merged.genres = genres?.isEmpty == false ? genres : fallback.genres
         merged.releaseDate = releaseDate?.isEmpty == false ? releaseDate : fallback.releaseDate
@@ -96,7 +100,7 @@ struct MediaCard: Codable, Sendable {
             parentIndexNumber: season, indexNumber: episode, productionYear: year,
             premiereDate: releaseDate, status: seriesStatus, endDate: seriesEndDate, communityRating: rating, runTimeTicks: durationTicks,
             userData: .init(played: played, isFavorite: favorite, playbackPositionTicks: positionTicks,
-                            lastPlayedDate: nil, unplayedItemCount: nil), overview: summary, providerIds: providerIDs)
+                            lastPlayedDate: nil, unplayedItemCount: nil), overview: summary, officialRating: officialRating, providerIds: providerIDs)
     }
 }
 

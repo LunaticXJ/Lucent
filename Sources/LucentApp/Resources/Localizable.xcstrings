@@ -2976,6 +2976,28 @@
         }
       }
     },
+    "暂未添加" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "None added yet"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暂未添加"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暫未新增"
+          }
+        }
+      }
+    },
     "最低 TMDB 评分" : {
       "localizations" : {
         "en" : {
@@ -4969,9 +4991,6 @@
         }
       }
     },
-    "备用服务 tmdb.398000.xyz 和自定义 API 服务可读取查询内容与 TMDB 凭据。请仅使用可信的 HTTPS 地址，留空恢复自动选择。地址无需包含 /3 或 /t/p。" : {
-
-    },
     "备用线路" : {
       "localizations" : {
         "en" : {
@@ -5056,28 +5075,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "外觀"
-          }
-        }
-      }
-    },
-    "外观与首页" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Appearance & Home"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "外观与首页"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "外觀與首頁"
           }
         }
       }
@@ -6087,9 +6084,6 @@
           }
         }
       }
-    },
-    "尚无影视服务器" : {
-
     },
     "尚未导入文件源" : {
       "localizations" : {
@@ -12894,28 +12888,6 @@
     "点击" : {
 
     },
-    "点击右上角的加号连接 Emby、Jellyfin 或 Plex" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tap + to connect Emby, Jellyfin, or Plex."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "点击右上角的加号连接 Emby、Jellyfin 或 Plex"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "點擊右上角的加號連接 Emby、Jellyfin 或 Plex"
-          }
-        }
-      }
-    },
     "片名" : {
       "localizations" : {
         "en" : {
@@ -13727,6 +13699,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "目錄選項"
+          }
+        }
+      }
+    },
+    "直连失败时自动使用备用服务 tmdb.398000.xyz。该服务可读取查询内容与 TMDB 凭据。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "If a direct connection fails, Lucent automatically uses tmdb.398000.xyz. This service can read your queries and TMDB credentials."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "直连失败时自动使用备用服务 tmdb.398000.xyz。该服务可读取查询内容与 TMDB 凭据。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "直連失敗時自動使用備用服務 tmdb.398000.xyz。該服務可讀取查詢內容與 TMDB 憑證。"
           }
         }
       }
@@ -16085,28 +16079,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "語言"
-          }
-        }
-      }
-    },
-    "语言与地区" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Language & Region"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "语言与地区"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "語言與地區"
           }
         }
       }

@@ -28,6 +28,20 @@ enum LucentClipboard {
     }
 }
 
+#if os(macOS)
+private struct MacPageTitle: ViewModifier {
+    let title: String
+    @Environment(\.macSlidePage) private var sliding
+    @Environment(\.macPageCovered) private var covered
+
+    func body(content: Content) -> some View {
+        content
+            .navigationTitle(sliding || covered ? Text("") : Text(LocalizedStringKey(title)))
+            .preference(key: MacSlideTitle.self, value: sliding && !covered ? title : nil)
+    }
+}
+#endif
+
 extension View {
     /// tvOS's large navigation title can inherit a low-contrast bar treatment
     /// over our content background. Keep the title in the native toolbar, with
@@ -42,6 +56,8 @@ extension View {
                         .accessibilityAddTraits(.isHeader)
                 }
             }
+        #elseif os(macOS)
+        modifier(MacPageTitle(title: title))
         #else
         navigationTitle(LocalizedStringKey(title)).lucentNavigationTitleStyle()
         #endif

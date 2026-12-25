@@ -7,6 +7,9 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		A768B98882724376A7C41540 /* LucentLaunchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 70D14ABE29A643C09E136F29 /* LucentLaunchView.swift */; };
+		30190531AEE74A34BABA6631 /* Launch.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 5E8668A0C6E74A42AC438759 /* Launch.xcassets */; };
+		899687D795C34B058C8F41EF /* LucentTVLaunch.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 4D452975F18A43E6A1CF9CFC /* LucentTVLaunch.storyboard */; };
 		003BF4DAF08E93334E94569C /* MetadataMatchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB61CECD00AF476B45B5B456 /* MetadataMatchView.swift */; };
 		00851FA4619CDA27ABEE5D91 /* HTTPDownloader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 63F0C5CFCD219967D8C56420 /* HTTPDownloader.swift */; };
 		00A45412742ABAF03A8CD962 /* PlaybackTransitionCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F95D43C252A1080FD7FFEC6 /* PlaybackTransitionCoordinator.swift */; };
@@ -388,6 +391,9 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		70D14ABE29A643C09E136F29 /* LucentLaunchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LucentLaunchView.swift; sourceTree = "<group>"; };
+		5E8668A0C6E74A42AC438759 /* Launch.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Launch.xcassets; sourceTree = "<group>"; };
+		4D452975F18A43E6A1CF9CFC /* LucentTVLaunch.storyboard */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; path = LucentTVLaunch.storyboard; sourceTree = "<group>"; };
 		01708FE3B303834E6076CE73 /* LucentUI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LucentUI.swift; sourceTree = "<group>"; };
 		04E544A82F1CA8933FE2B117 /* SubtitleFonts */ = {isa = PBXFileReference; lastKnownFileType = folder; name = SubtitleFonts; path = Sources/LucentApp/Resources/SubtitleFonts; sourceTree = SOURCE_ROOT; };
 		06E255E6C8F0DC77540D5E80 /* TopShelfProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TopShelfProvider.swift; sourceTree = "<group>"; };
@@ -539,6 +545,15 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
+		569B88198CB444C492AE49CE /* TVLaunch */ = {
+			isa = PBXGroup;
+			children = (
+				70D14ABE29A643C09E136F29 /* LucentLaunchView.swift */,
+				5E8668A0C6E74A42AC438759 /* Launch.xcassets */,
+			);
+			path = Sources/TVLaunch;
+			sourceTree = "<group>";
+		};
 		0429C9EC790BC2B84C8A59D5 /* LucentTopShelf */ = {
 			isa = PBXGroup;
 			children = (
@@ -557,6 +572,7 @@
 				318E5A5A4C241E86AA335E67 /* Config */,
 				BF372696FDDC5546659FDAF3 /* Generated */,
 				D58DC4521887DA036879238E /* LucentApp */,
+				569B88198CB444C492AE49CE /* TVLaunch */,
 				0429C9EC790BC2B84C8A59D5 /* LucentTopShelf */,
 				696E54D0E5973D216C7BC921 /* Packages */,
 				9CD3887FD370BE993EBFBF18 /* TopShelfShared */,
@@ -614,6 +630,7 @@
 		BF372696FDDC5546659FDAF3 /* Generated */ = {
 			isa = PBXGroup;
 			children = (
+				4D452975F18A43E6A1CF9CFC /* LucentTVLaunch.storyboard */,
 				B75C416CFD7D0BD81ED6006F /* LucentBrandLaunch.storyboard */,
 			);
 			path = Generated;
@@ -900,6 +917,8 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				30190531AEE74A34BABA6631 /* Launch.xcassets in Resources */,
+				899687D795C34B058C8F41EF /* LucentTVLaunch.storyboard in Resources */,
 				8A257E0C47EB330C5E193B21 /* Assets.xcassets in Resources */,
 				B9767FD9107AFF0D069F9894 /* Localizable.xcstrings in Resources */,
 				D1F237711A95B86B687238AE /* ServerConfig in Resources */,
@@ -914,6 +933,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A768B98882724376A7C41540 /* LucentLaunchView.swift in Sources */,
 				42BA94D6C37F671677E3DD4D /* AggregateLibraryConfigurationView.swift in Sources */,
 				D308A47DFE6FB4CEF73F064F /* AggregateLibraryModels.swift in Sources */,
 				60C45B8F96C820A04EB25064 /* AggregateLibraryViews.swift in Sources */,
@@ -1290,7 +1310,7 @@
 		2436A09E91D5AF9533BA6E05 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "AppIconGraphiteIce AppIconGraphiteRose AppIconMintFold";
+				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "AppIconGraphiteRose AppIconMintFold";
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = "$(LUCENT_ENTITLEMENTS)/iOS.entitlements";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
@@ -1308,7 +1328,7 @@
 		50729ABD1514ACFC7D706457 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "AppIconTVGraphiteIce AppIconTVGraphiteRose AppIconTVMintFold";
+				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "AppIconTVGraphiteRose AppIconTVMintFold";
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIconTV;
 				ASSETCATALOG_COMPILER_LAUNCHIMAGE_NAME = LaunchImage;
 				CODE_SIGN_ENTITLEMENTS = "$(LUCENT_ENTITLEMENTS)/tvOS.entitlements";
@@ -1345,7 +1365,7 @@
 		656E07D260B8916631E4D661 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "AppIconGraphiteIce AppIconGraphiteRose AppIconMintFold";
+				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "AppIconGraphiteRose AppIconMintFold";
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = "$(LUCENT_ENTITLEMENTS)/iOS.entitlements";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
@@ -1443,7 +1463,7 @@
 		C565EEC0EE14114CA9766B94 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "AppIconTVGraphiteIce AppIconTVGraphiteRose AppIconTVMintFold";
+				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "AppIconTVGraphiteRose AppIconTVMintFold";
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIconTV;
 				ASSETCATALOG_COMPILER_LAUNCHIMAGE_NAME = LaunchImage;
 				CODE_SIGN_ENTITLEMENTS = "$(LUCENT_ENTITLEMENTS)/tvOS.entitlements";

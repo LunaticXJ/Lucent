@@ -39,7 +39,8 @@ final class WireFixture: URLProtocol {
    precondition(q("first_air_date_year") == "2024" && q("query") == "Wire" && q("include_adult") == "false")
    json = ["results":[["id":21,"name":"Wire","first_air_date":"2024-01-01"]]]
   case "/3/tv/21", "/3/movie/21":
-   precondition(q("append_to_response") == "alternative_titles,translations")
+   let extras = Set((q("append_to_response") ?? "").split(separator:","))
+   precondition(extras == ["images","videos","credits","alternative_titles","translations",url.path.contains("/tv/") ? "content_ratings" : "release_dates"])
    json = ["id":21,"name":"Wire","alternative_titles":["results":[["title":"别名"]]],"translations":["translations":[["data":["name":"译名"]]]],"seasons":[["season_number":2,"air_date":"2024-01-01"]]]
   case "/3/movie/404": status = 404; json = [:]
   case "/3/movie/401": status = 401; json = [:]

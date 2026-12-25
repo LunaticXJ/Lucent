@@ -26,6 +26,11 @@ assert(Mounted(latest: Array(0..<8), heroIndex: 0).mountedHeroIndices == [0, 1, 
 assert(Mounted(latest: Array(0..<8), heroIndex: 4, outgoingHeroIndex: 0).mountedHeroIndices == [0, 3, 4, 5])
 assert(Mounted(latest: Array(0..<8), heroIndex: 7, outgoingHeroIndex: 12, heroDragTarget: 0).mountedHeroIndices == [0, 6, 7])
 
+for direction: CGFloat in [-1, 1] {
+    assert(!HomeHeroLayout.shouldAdvance(translation: direction * 219, width: 440))
+    assert(!HomeHeroLayout.shouldAdvance(translation: direction * 220, width: 440))
+    assert(HomeHeroLayout.shouldAdvance(translation: direction * 221, width: 440))
+}
 let window = CGSize(width: 440, height: 956)
 let initial = HomeHeroLayout.height(windowSize: window, viewportSize: window, isPad: false, scale: 3)
 for height in [840.0, 780.0, 956.0] {

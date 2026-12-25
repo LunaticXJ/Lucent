@@ -289,6 +289,7 @@ enum JellyfinClient {
             URLQueryItem(name: "SortBy", value: "DateCreated"),
             URLQueryItem(name: "SortOrder", value: "Descending"),
             URLQueryItem(name: "StartIndex", value: String(start)),
+            URLQueryItem(name: "Fields", value: "ProviderIds,Genres,Overview"),
             URLQueryItem(name: "Limit", value: String(limit))
         ]
         request.url = components.url

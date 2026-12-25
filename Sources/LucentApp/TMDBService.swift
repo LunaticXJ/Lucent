@@ -50,6 +50,14 @@ enum TMDBService {
         var logoURL: URL?
         var localizedTitle: String? = nil
         var backdropURL: URL? = nil
+        var officialRating: String? = nil
+        // Older home snapshots may contain only image URLs or an empty server artwork marker.
+        var ratingCheckedAt: Date? = nil
+
+        var hasRecentRatingLookup: Bool {
+            guard let ratingCheckedAt else { return false }
+            return Date().timeIntervalSince(ratingCheckedAt) < 86_400
+        }
     }
     private struct ArtworkImage: Decodable {
         let file_path: String
@@ -64,7 +72,40 @@ enum TMDBService {
         let logos: [ArtworkImage]
         let backdrops: [ArtworkImage]?
     }
+    // Movie releases carry certifications per release, TV shows have one rating per region.
+    private struct RatingResults: Decodable {
+        struct Region: Decodable {
+            struct Release: Decodable {
+                let certification: String?
+                let type: Int?
+            }
+            let iso_3166_1: String
+            let rating: String?
+            let release_dates: [Release]?
+
+            var label: String? {
+                if let rating, !rating.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return rating }
+                let releases = (release_dates ?? []).filter {
+                    $0.certification?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+                }
+                return (releases.first { $0.type == 3 } ?? releases.first)?.certification
+            }
+        }
+        let results: [Region]
+
+        func rating(for country: String) -> String? {
+            results.first { $0.iso_3166_1 == country && $0.label != nil }?.label
+                ?? results.first { $0.iso_3166_1 == "US" && $0.label != nil }?.label
+        }
+    }
+
+    private static func ratingsPath(television: Bool) -> String {
+        television ? "content_ratings" : "release_dates"
+    }
+
     private struct ArtworkResponse: Decodable {
+        let release_dates: RatingResults?
+        let content_ratings: RatingResults?
         let title: String?
         let name: String?
         let images: Images
@@ -74,6 +115,46 @@ enum TMDBService {
         if let value = remote?.providerIds?.first(where: { $0.key.lowercased() == "tmdb" })?.value,
            let id = Int(value) { return id }
         return metadata?.providerID
+    }
+
+    /// A server poster, including a cached one, says nothing about the presence of a certification.
+    static func homeArtwork(remote: JellyfinItem?, metadata: MediaMetadata?, cached: DetailArtwork?,
+                            title: String, television: Bool, language: String, token: String,
+                            displayWidthPixels: Int, knownRating: String? = nil) async throws -> DetailArtwork {
+        let serverArtwork = remote?.imageTags?.primary != nil || remote?.backdropImageTags?.isEmpty == false
+        guard cached != nil || serverArtwork else {
+            var artwork = try await detailArtwork(remote: remote, metadata: metadata, title: title, television: television,
+                language: language, token: token, displayWidthPixels: displayWidthPixels)
+            artwork.ratingCheckedAt = Date()
+            return artwork
+        }
+
+        var artwork = cached ?? DetailArtwork(posterURL: nil, logoURL: nil)
+        if let rating = [remote?.officialRating, knownRating, metadata?.officialRating, artwork.officialRating]
+            .compactMap({ $0?.trimmingCharacters(in: .whitespacesAndNewlines) }).first(where: { !$0.isEmpty }) {
+            artwork.officialRating = rating
+            return artwork
+        }
+        guard !artwork.hasRecentRatingLookup else { return artwork }
+        let id: Int
+        if let matched = artworkID(remote: remote, metadata: metadata) {
+            id = matched
+        } else {
+            let results = try await search(title: title, television: television, token: token)
+            // Never assign another title's classification just because it was the first search hit.
+            guard let match = results.first(where: { candidate in
+                candidate.displayTitle.localizedCaseInsensitiveCompare(title) == .orderedSame &&
+                (remote?.productionYear.map { candidate.year == String($0) } ?? true)
+            }) else { return artwork }
+            id = match.id
+        }
+        try Task.checkCancellation()
+        let region = LocalizationPreferences.current.regionCode
+        let data = try await mediaData(id: id, television: television, language: language, token: token)
+        let details = try JSONDecoder().decode(ArtworkResponse.self, from: data)
+        artwork.officialRating = (details.release_dates ?? details.content_ratings)?.rating(for: region)
+        artwork.ratingCheckedAt = Date()
+        return artwork
     }
 
     static func detailArtwork(remote: JellyfinItem?, metadata: MediaMetadata?,
@@ -105,28 +186,7 @@ enum TMDBService {
         let locale = language.replacingOccurrences(of: "_", with: "-")
         let lang = locale.split(separator: "-").first.map(String.init) ?? "zh"
         let region = LocalizationPreferences.current.regionCode
-        let mediaType = television ? "tv" : "movie"
-        var components = URLComponents(string: "https://api.themoviedb.org/3/\(mediaType)/\(id)")!
-        components.queryItems = [
-            URLQueryItem(name: "append_to_response", value: "images"),
-            URLQueryItem(name: "language", value: locale),
-            URLQueryItem(name: "region", value: region),
-            URLQueryItem(name: "include_image_language", value: "\(locale),\(lang),en,null")
-        ]
-        let authorization = authorize(&components, credential: token)
-        var request = URLRequest(url: components.url!)
-        if let authorization { request.setValue(authorization, forHTTPHeaderField: "Authorization") }
-        request.timeoutInterval = 15
-        let cacheKey = "tmdb-artwork-v1|\(mediaType)|\(id)|\(locale)|\(region)"
-        let artworkRequest = request
-        let data = try await LocalMediaCache.shared.imageData(key: cacheKey) {
-            let (data, response) = try await TMDBRoutes.shared.data(for: artworkRequest)
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-                throw TMDBError.requestFailed
-            }
-            _ = try JSONDecoder().decode(ArtworkResponse.self, from: data)
-            return data
-        }
+        let data = try await mediaData(id: id, television: television, language: locale, token: token)
         let details = try JSONDecoder().decode(ArtworkResponse.self, from: data)
         let images = details.images
         func best(_ candidates: [ArtworkImage]) -> ArtworkImage? {
@@ -176,9 +236,42 @@ enum TMDBService {
         return DetailArtwork(posterURL: url(poster, size: posterSize),
                              logoURL: url(logo, size: logoSize),
                              localizedTitle: localizedTitle?.isEmpty == false ? localizedTitle : nil,
-                             backdropURL: url(backdrop, size: "w1280"))
+                             backdropURL: url(backdrop, size: "w1280"),
+                             officialRating: (details.release_dates ?? details.content_ratings)?.rating(for: region))
     }
+    // All consumers of a movie or series share the same URL and in-flight task.
+    // Width affects local artwork selection only. Credentials never enter the disk key.
+    private static func mediaData(id: Int, television: Bool, language: String, token: String) async throws -> Data {
+        let locale = language.replacingOccurrences(of: "_", with: "-")
+        let lang = locale.split(separator: "-").first.map(String.init) ?? "zh"
+        let region = LocalizationPreferences.current.regionCode
+        let mediaType = television ? "tv" : "movie"
+        var components = URLComponents(string: "https://api.themoviedb.org/3/\(mediaType)/\(id)")!
+        components.queryItems = [
+            URLQueryItem(name: "append_to_response", value: "images,credits,videos,alternative_titles,translations,\(ratingsPath(television: television))"),
+            URLQueryItem(name: "language", value: locale),
+            URLQueryItem(name: "region", value: region),
+            URLQueryItem(name: "include_image_language", value: "\(locale),\(lang),en,null")
+        ]
+        let authorization = authorize(&components, credential: token)
+        var request = URLRequest(url: components.url!)
+        if let authorization { request.setValue(authorization, forHTTPHeaderField: "Authorization") }
+        request.timeoutInterval = 15
+        let cacheKey = "tmdb-media-v1|\(mediaType)|\(id)|\(locale)|\(region)"
+        let detailRequest = request
+        return try await LocalMediaCache.shared.imageData(key: cacheKey) {
+            let (data, response) = try await TMDBRoutes.shared.data(for: detailRequest)
+            guard let http = response as? HTTPURLResponse else { throw TMDBError.requestFailed }
+            guard (200..<300).contains(http.statusCode) else { throw TMDBError.http(http.statusCode) }
+            struct Identity: Decodable { let id: Int }
+            guard try JSONDecoder().decode(Identity.self, from: data).id == id else { throw TMDBError.requestFailed }
+            return data
+        }
+    }
+
     private struct CatalogResponse: Decodable {
+        let release_dates: RatingResults?
+        let content_ratings: RatingResults?
         struct Genre: Decodable { let id: Int?; let name: String }
         struct Cast: Decodable { let id: Int; let name: String; let character: String?; let profile_path: String? }
         struct Credits: Decodable { let cast: [Cast] }
@@ -203,13 +296,14 @@ enum TMDBService {
 
     static func catalog(id: Int, television: Bool, token: String) async throws -> MediaMetadata {
         let localizationKey = LocalizationPreferences.current.contentID
-        let data = try await catalogData(path: "\(television ? "tv" : "movie")/\(id)", token: token, credits: true)
+        let data = try await mediaData(id: id, television: television, language: deviceLanguage, token: token)
         let value = try JSONDecoder().decode(CatalogResponse.self, from: data)
         let date = value.release_date ?? value.first_air_date
         return MediaMetadata(providerID: value.id, summary: value.overview, posterPath: value.poster_path,
             rating: value.vote_average, catalogVersion: 2, catalogKind: television ? .tv : .movie, localizedTitle: value.title ?? value.name,
             year: date.flatMap { Int($0.prefix(4)) }, releaseDate: date,
             genres: value.genres?.map(\.name), genreIDs: value.genres?.compactMap(\.id) ?? [],
+            officialRating: (value.release_dates ?? value.content_ratings)?.rating(for: LocalizationPreferences.current.regionCode),
             originCountries: value.origin_country ?? value.production_countries?.map(\.iso_3166_1) ?? [],
             originalLanguage: value.original_language, backdropPath: value.backdrop_path,
             cast: value.credits?.cast.prefix(30).map { .init(id: $0.id, name: $0.name, character: $0.character, profilePath: $0.profile_path) },
@@ -222,14 +316,13 @@ enum TMDBService {
             let name: String; let overview: String?; let still_path: String?; let air_date: String?; let vote_average: Double?
         }
         let localizationKey = LocalizationPreferences.current.contentID
-        let value = try JSONDecoder().decode(Episode.self, from: await catalogData(path: "tv/\(id)/season/\(season)/episode/\(number)", token: token))
+        let value = try JSONDecoder().decode(Episode.self, from: await episodeData(path: "tv/\(id)/season/\(season)/episode/\(number)", token: token))
         return .init(name: value.name, overview: value.overview, stillPath: value.still_path, airDate: value.air_date, rating: value.vote_average, localizationKey: localizationKey)
     }
 
-    private static func catalogData(path: String, token: String, credits: Bool = false) async throws -> Data {
+    private static func episodeData(path: String, token: String) async throws -> Data {
         var components = URLComponents(string: "https://api.themoviedb.org/3/\(path)")!
         components.queryItems = [.init(name: "language", value: deviceLanguage), .init(name: "region", value: LocalizationPreferences.current.regionCode)]
-        if credits { components.queryItems?.append(.init(name: "append_to_response", value: "credits")) }
         let authorization = authorize(&components, credential: token)
         var request = URLRequest(url: components.url!)
         request.timeoutInterval = 20
@@ -239,7 +332,7 @@ enum TMDBService {
         return data
     }
 
-    // Matching requests use their own typed responses, without pulling credits/images.
+    // Search, external ID lookup and episode groups use separate endpoints.
     private static func recognitionData(path: String, query: [URLQueryItem] = [], token: String) async throws -> Data? {
         var components = URLComponents(string: "https://api.themoviedb.org/3/\(path)")!
         components.queryItems = [.init(name: "language", value: deviceLanguage), .init(name: "region", value: LocalizationPreferences.current.regionCode)] + query
@@ -261,9 +354,13 @@ enum TMDBService {
         return try JSONDecoder().decode(SearchResponse.self, from: data).results
     }
     static func recognitionDetails(id: Int, kind: CatalogMediaKind, token: String) async throws -> CatalogCandidateDetails? {
-        guard let data = try await recognitionData(path: "\(kind.rawValue)/\(id)",
-            query: [.init(name: "append_to_response", value: "alternative_titles,translations")], token: token) else { return nil }
-        return try JSONDecoder().decode(CatalogCandidateDetails.self, from: data)
+        guard kind != .unknown else { return nil }
+        do {
+            let data = try await mediaData(id: id, television: kind == .tv, language: deviceLanguage, token: token)
+            return try JSONDecoder().decode(CatalogCandidateDetails.self, from: data)
+        } catch TMDBError.http(404) {
+            return nil
+        }
     }
     static func recognitionExternal(id: String, token: String) async throws -> [TMDBSearchResult] {
         struct Found: Decodable { var movie_results: [TMDBSearchResult]; var tv_results: [TMDBSearchResult] }
@@ -321,16 +418,7 @@ enum TMDBService {
     }
 
     static func extras(id: Int, television: Bool, token: String) async throws -> Extras {
-        var components = URLComponents(string: "https://api.themoviedb.org/3/\(television ? "tv" : "movie")/\(id)")!
-        components.queryItems = [URLQueryItem(name: "append_to_response", value: "credits,videos"),
-                                 URLQueryItem(name: "language", value: deviceLanguage), .init(name: "region", value: LocalizationPreferences.current.regionCode)]
-        let authorization = authorize(&components, credential: token)
-        var request = URLRequest(url: components.url!)
-        if let authorization { request.setValue(authorization, forHTTPHeaderField: "Authorization") }
-        request.timeoutInterval = 15
-        let (data, response) = try await TMDBRoutes.shared.data(for: request)
-        guard let response = response as? HTTPURLResponse,
-              (200..<300).contains(response.statusCode) else { throw TMDBError.requestFailed }
+        let data = try await mediaData(id: id, television: television, language: deviceLanguage, token: token)
         return try JSONDecoder().decode(Extras.self, from: data)
     }
 }
@@ -365,14 +453,6 @@ actor TMDBRoutes {
     private var fastest: String?
     private var refresh = Date.distantPast
     private var probe: Task<String?, Never>?
-
-    static func valid(_ value: String) -> Bool {
-        if value.isEmpty { return true }
-        guard let c = URLComponents(string: value), c.scheme == "https",
-              !(c.host ?? "").isEmpty, c.user == nil, c.password == nil,
-              c.query == nil, c.fragment == nil, c.url != nil else { return false }
-        return true
-    }
 
     private func best(_ hosts: [String]) async -> String? {
         if refresh > Date() { return fastest }
@@ -410,16 +490,9 @@ actor TMDBRoutes {
             return try await URLSession.shared.data(for: original)
         }
         let image = host == "image.tmdb.org"
-        let prefs = UserDefaults.standard
-        let custom = prefs.string(forKey: image ? "tmdbImageBase" : "tmdbAPIBase") ?? ""
-        var routes = image ? ["https://image.tmdb.org"] : ["https://api.tmdb.org","https://api.themoviedb.org"]
-        if !image, custom.isEmpty, let winner = await best(routes), winner == routes.last { routes.reverse() }
-        if !custom.isEmpty, Self.valid(custom) {
-            let base = custom.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            routes.removeAll { $0 == base }
-            routes.insert(base, at: 0)
-        }
-        if prefs.object(forKey: "tmdbRelayEnabled") as? Bool != false, !routes.contains(relay) { routes.append(relay) }
+        var routes = image ? ["https://image.tmdb.org"] : ["https://api.tmdb.org", "https://api.themoviedb.org"]
+        if !image, let winner = await best(routes), winner == routes.last { routes.reverse() }
+        routes.append(relay)
         let key = image ? "image|" : "api|"
         let ready = routes.filter { (blocked[key + $0] ?? .distantPast) <= Date() }
         var failure: Error = URLError(.cannotConnectToHost)

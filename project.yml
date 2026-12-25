@@ -75,12 +75,14 @@ targets:
         CODE_SIGN_ENTITLEMENTS: $(LUCENT_ENTITLEMENTS)/iOS.entitlements
         PRODUCT_BUNDLE_IDENTIFIER: $(LUCENT_BUNDLE_PREFIX).ios
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: "AppIconGraphiteIce AppIconGraphiteRose AppIconMintFold"
+        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: "AppIconGraphiteRose AppIconMintFold"
         TARGETED_DEVICE_FAMILY: '1,2'
   Lucent-tvOS:
     type: application
     platform: tvOS
     sources:
+      - path: Sources/TVLaunch
+      - path: Generated/LucentTVLaunch.storyboard
       - path: Sources/TopShelfShared
       - path: Sources/LucentApp
         excludes: [Resources/SubtitleFonts, Resources/ServerConfig]
@@ -103,6 +105,7 @@ targets:
     info:
       path: Generated/tvOS-Info.plist
       properties:
+        UILaunchStoryboardName: LucentTVLaunch
         LucentTVGroup: "$(LUCENT_TV_GROUP)"
         LucentSigningMode: "$(LUCENT_SIGNING_MODE)"
         CFBundleDisplayName: Lucent
@@ -121,7 +124,7 @@ targets:
         CODE_SIGN_ENTITLEMENTS: $(LUCENT_ENTITLEMENTS)/tvOS.entitlements
         PRODUCT_BUNDLE_IDENTIFIER: $(LUCENT_BUNDLE_PREFIX).tvos
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIconTV
-        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: "AppIconTVGraphiteIce AppIconTVGraphiteRose AppIconTVMintFold"
+        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: "AppIconTVGraphiteRose AppIconTVMintFold"
   LucentTopShelf:
     type: app-extension
     platform: tvOS

@@ -105,14 +105,32 @@ struct NativeServerBrowser: View {
             .padding(NativeLayout.pageInset)
             #endif
             if busy { LucentLoadingView(title: "正在读取内容").padding(30) }
+            #if !os(macOS)
             if let error { LucentStateView(title: "读取失败", message: error, actionTitle: "重试") { Task { await load() } } }
             if !busy && error == nil && entries.isEmpty { LucentStateView(title: "暂无影片", symbol: "film") }
+            #else
+            if !entries.isEmpty, let error {
+                LucentStateView(title: "读取失败", message: error, actionTitle: "重试") { Task { await load() } }
+                    .frame(maxWidth: .infinity)
+            }
+            #endif
             if more && !busy && error == nil && !entries.isEmpty { Button("加载更多") { Task { await load() } }.buttonStyle(.bordered).padding(24) }
         }
         #if os(tvOS)
         .scrollClipDisabled()
         #else
         .background(LucentUI.page)
+        #endif
+        #if os(macOS)
+        .overlay {
+            if entries.isEmpty {
+                if let error {
+                    LucentStateView(title: "读取失败", message: error, actionTitle: "重试") { Task { await load() } }
+                } else if !busy {
+                    LucentStateView(title: "暂无影片", symbol: "film")
+                }
+            }
+        }
         #endif
         .lucentCollectionChrome(title: title, televisionMorePage: true) {
             refreshButton

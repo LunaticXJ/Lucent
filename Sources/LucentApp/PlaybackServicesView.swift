@@ -245,8 +245,19 @@ struct SubtitleSearchView: View {
                     resultRows
                 } header: { if !results.isEmpty { Text("搜索结果") } }
             }
+            #if os(macOS)
+            .listStyle(.inset)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                HStack {
+                    Text("搜索字幕").font(.headline)
+                    Spacer()
+                    Button("完成") { closeSearch() }.keyboardShortcut(.defaultAction)
+                }.padding()
+            }
+            #else
             .lucentPageTitle("搜索字幕").lucentNavigationTitleStyle()
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { closeSearch() } } }
+            #endif
             .task { query = item.identity?.seriesName ?? item.metadata?.localizedTitle ?? item.title }
             .onChange(of: query) { _, _ in resetResults() }
             .fileImporter(isPresented: $importer, allowedContentTypes: SubtitleParser.supportedExtensions.compactMap { UTType(filenameExtension: $0) }) { result in

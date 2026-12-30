@@ -43,6 +43,7 @@ import QuartzCore
     @Published private(set) var phase: Phase = .loading
     @Published private(set) var manualMatch: Bool?
     var phaseLabel: String {
+        if phase == .failed, let status, !status.isEmpty { return status }
         if phase == .loading { return phase.rawValue.lucentLocalized }
         guard let manualMatch else { return phase.rawValue.lucentLocalized }
         return (manualMatch ? "手动".lucentLocalized : "自动".lucentLocalized) + phase.rawValue.lucentLocalized
@@ -563,9 +564,6 @@ struct DanmakuSettingsView: View {
             if enabled { Text(verbatim: model.phaseLabel) }
             else { Text("已关闭") }
         }
-        if enabled, model.phase == .failed, let status = model.status {
-            Text(verbatim: status).foregroundStyle(.red)
-        }
         if enabled, model.phase == .loaded, !model.comments.isEmpty {
             if let origin = model.origin {
                 let anime = origin.anime.isEmpty ? (item.identity?.seriesName ?? item.title) : origin.anime
@@ -627,7 +625,7 @@ struct DanmakuDisplayPanel: View {
                     adjustment("HDR 亮度", $brightness, 1...3, 0.5, PlaybackHDRBrightness.defaultValue, "×")
                 }
             }
-        }.font(.subheadline).frame(maxHeight: PlayerControlStyle.scaled(710))
+        }.playerDrawerFont(.subheadline).frame(maxHeight: PlayerControlStyle.scaled(710))
     }
 
     private func adjustment(_ title: LocalizedStringKey, _ value: Binding<Double>, _ range: ClosedRange<Double>,
@@ -647,7 +645,13 @@ struct DanmakuDisplayPanel: View {
             PlayerValueStepper(title: title, value: value, range: range, step: step)
             Button { value.wrappedValue = original } label: {
                 Image(systemName: "arrow.counterclockwise")
-            }.lucentNativeGlassButton(circle: true).accessibilityLabel("重置")
+            }
+                #if os(macOS)
+                .buttonStyle(.plain)
+                #else
+                .lucentNativeGlassButton(circle: true)
+                #endif
+                .accessibilityLabel("重置")
         }.frame(minHeight: 48)
         #endif
     }
@@ -696,8 +700,19 @@ struct DanmakuSearchView: View {
                     if !matches.isEmpty { Text("搜索结果") }
                 }
             }
+            #if os(macOS)
+            .listStyle(.inset)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                HStack {
+                    Text("搜索弹幕").font(.headline)
+                    Spacer()
+                    Button("完成") { close() }.keyboardShortcut(.defaultAction)
+                }.padding()
+            }
+            #else
             .lucentPageTitle("搜索弹幕").lucentNavigationTitleStyle()
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成", action: close) } }
+            #endif
             #endif
         }
         .task {

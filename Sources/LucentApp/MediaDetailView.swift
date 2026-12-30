@@ -163,7 +163,10 @@ struct WorksSortMenu: View {
                 }
             } header: { Text("排序") }
         } label: {
-            Image(systemName: "line.3.horizontal.decrease").font(.system(size: 19, weight: .medium))
+            Image(systemName: "line.3.horizontal.decrease")
+                #if !os(macOS)
+                .font(.system(size: 19, weight: .medium))
+                #endif
         }
         .buttonStyle(.automatic)
         .accessibilityLabel("排序")
@@ -1039,6 +1042,8 @@ private struct MacMediaSlide<Item: Hashable, Destination: View>: ViewModifier {
                     .environment(\.macPageCovered, covered || presented)
                     .allowsHitTesting(!presented)
                     .accessibilityHidden(presented)
+                    // Slide the page without animating layout changes inside its shelves.
+                    .transaction(value: presented) { $0.animation = nil }
                     .offset(x: presented ? -width : 0)
                 if let item {
                     destination(item)
@@ -1051,7 +1056,7 @@ private struct MacMediaSlide<Item: Hashable, Destination: View>: ViewModifier {
                         .zIndex(1)
                 }
             }
-            .animation(reduceMotion ? nil : .smooth(duration: 0.44), value: presented)
+            .animation(reduceMotion ? nil : .timingCurve(0.25, 0.1, 0.25, 1, duration: 0.48), value: presented)
         }
         .clipShape(MacSlideBounds())
         .transformPreference(MacChildPresented.self) { $0 = $0 || presented }

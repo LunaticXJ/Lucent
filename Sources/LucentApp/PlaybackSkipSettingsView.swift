@@ -315,17 +315,49 @@ struct PlayerValueStepper<Value: Strideable>: View where Value.Stride: SignedNum
     let step: Value.Stride
 
     var body: some View {
+        #if os(macOS)
+        HStack(spacing: 0) {
+            Button {
+                value = max(range.lowerBound, value.advanced(by: -step))
+            } label: {
+                Image(systemName: "minus").frame(width: 28, height: 24)
+            }
+            .disabled(value <= range.lowerBound)
+            .accessibilityLabel("减少")
+            Divider().frame(height: 14)
+            Button {
+                value = min(range.upperBound, value.advanced(by: step))
+            } label: {
+                Image(systemName: "plus").frame(width: 28, height: 24)
+            }
+            .disabled(value >= range.upperBound)
+            .accessibilityLabel("增加")
+        }
+        .buttonStyle(.plain)
+        .background(.quaternary, in: Capsule())
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(Text(title))
+        #else
         Stepper(title, value: $value, in: range, step: step).labelsHidden().fixedSize()
+        #endif
     }
 }
 #endif
 
 extension View {
+    @ViewBuilder func playerDrawerFont(_ fallback: Font) -> some View {
+        #if os(macOS)
+        font(.system(size: NSFont.menuFont(ofSize: 0).pointSize))
+        #else
+        font(fallback)
+        #endif
+    }
+
     @ViewBuilder func playerDrawerHeading() -> some View {
         #if os(tvOS)
         font(TVDrawerMetrics.font.weight(.semibold)).accessibilityAddTraits(.isHeader)
         #else
-        font(.headline)
+        playerDrawerFont(.headline).fontWeight(.semibold)
         #endif
     }
 }
@@ -374,6 +406,8 @@ extension View {
     @ViewBuilder func playerDrawerRowSize() -> some View {
         #if os(tvOS)
         frame(height: TVDrawerMetrics.height)
+        #elseif os(macOS)
+        frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
         #else
         frame(minHeight: 48)
         #endif
@@ -407,7 +441,11 @@ struct PlayerSettingRows<Content: View>: View {
         }
         #else
         ScrollView {
-            VStack(alignment: .leading, spacing: 14, content: content).padding(14)
+            VStack(alignment: .leading, spacing: 14, content: content)
+                #if os(macOS)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                #endif
+                .padding(14)
         }
         .scrollBounceBehavior(.basedOnSize)
         .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
@@ -431,7 +469,11 @@ struct PlayerSettingGroup<Content: View>: View {
         #if os(tvOS)
         Group(content: content)
         #else
-        VStack(spacing: 0, content: content).padding(.horizontal, 12)
+        VStack(spacing: 0, content: content)
+            #if os(macOS)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            #endif
+            .padding(.horizontal, 12)
             .background(.quaternary, in: RoundedRectangle(cornerRadius: 18))
         #endif
     }
@@ -442,6 +484,8 @@ private struct PlayerDrawerSectionTitle: View {
     var body: some View {
         #if os(tvOS)
         Text(title).font(TVDrawerMetrics.font).foregroundStyle(.secondary).accessibilityAddTraits(.isHeader)
+        #elseif os(macOS)
+        Text(title).playerDrawerFont(.body).foregroundStyle(.secondary).padding(.leading, 10)
         #else
         Text(title).font(.footnote).foregroundStyle(.secondary).padding(.leading, 10)
         #endif
@@ -519,6 +563,20 @@ struct PlayerSettingsDrawer<Content: View>: View {
 }
 
 #else
+#if os(macOS)
+private struct MacDrawerSwitch: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack {
+            configuration.label
+            Spacer(minLength: 8)
+            Toggle(isOn: configuration.$isOn) { configuration.label }
+                .labelsHidden()
+                .toggleStyle(SwitchToggleStyle(tint: LucentUI.switchTint))
+        }
+    }
+}
+#endif
+
 struct PlayerSettingsDrawer<Content: View>: View {
     let dismiss: () -> Void
     @ViewBuilder let content: (@escaping () -> Void) -> Content
@@ -542,8 +600,16 @@ struct PlayerSettingsDrawer<Content: View>: View {
                         .padding(.trailing, PlayerControlStyle.outerInset)
                         .focusSection()
                         #else
+                        #if os(macOS)
+                        .frame(width: min(340, max(0, geometry.size.width - 32)))
+                        .buttonStyle(.plain)
+                        .controlSize(.regular)
+                        .toggleStyle(MacDrawerSwitch())
+                        .playerDrawerFont(.body)
+                        #else
                         .frame(width: min(420, max(0, geometry.size.width - 24)))
                         .toggleStyle(SwitchToggleStyle(tint: LucentUI.switchTint))
+                        #endif
                         .modifier(LucentGlass(shape: RoundedRectangle(cornerRadius: 30, style: .continuous)))
                         .padding(16)
                         #endif
@@ -556,6 +622,20 @@ struct PlayerSettingsDrawer<Content: View>: View {
         .onExitCommand(perform: dismiss)
         #endif
         .accessibilityAddTraits(.isModal)
+    }
+}
+#endif
+
+#if !os(tvOS)
+struct PlayerApplyButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text("应用").playerDrawerFont(.subheadline)
+        }
+        .controlSize(.regular)
+        .lucentNativeGlassButton()
     }
 }
 #endif
@@ -601,13 +681,13 @@ struct MobileSkipPanel: View {
                 Text("片头片尾").playerDrawerHeading()
                 Spacer()
                 #if !os(tvOS)
-                Button("保存") { save(close) }.lucentNativeGlassButton().disabled(session.duration <= 0)
+                PlayerApplyButton { save(close) }.disabled(session.duration <= 0)
                 #endif
             }
             .playerDrawerHeaderInsets()
             Divider()
             if let error {
-                Text(error).font(.footnote).foregroundStyle(.red).padding(.horizontal).padding(.top, 6)
+                Text(error).playerDrawerFont(.footnote).foregroundStyle(.red).padding(.horizontal).padding(.top, 6)
             }
             PlayerSettingRows {
                 section("片头", kind: .intro, rule: $profile.intro)
@@ -631,7 +711,10 @@ struct MobileSkipPanel: View {
                 #endif
             }
         }
-        .font(.subheadline)
+        .playerDrawerFont(.subheadline)
+        #if os(macOS)
+        .frame(maxHeight: .infinity, alignment: .top)
+        #endif
         .frame(maxHeight: PlayerControlStyle.scaled(710))
     }
 
@@ -666,7 +749,12 @@ struct MobileSkipPanel: View {
                     Text("自动").tag(MobileSkipRule.Mode.automatic)
                     Text("手动").tag(MobileSkipRule.Mode.prompt)
                     Text("关闭").tag(MobileSkipRule.Mode.off)
-                }.labelsHidden().pickerStyle(.segmented).frame(maxWidth: PlayerControlStyle.scaled(204))
+                }.labelsHidden().pickerStyle(.segmented)
+                #if os(macOS)
+                .playerDrawerFont(.body)
+                #else
+                .frame(maxWidth: PlayerControlStyle.scaled(204))
+                #endif
             }.frame(minHeight: 46)
             #endif
             if rule.wrappedValue.mode != .off {
@@ -682,7 +770,12 @@ struct MobileSkipPanel: View {
                     Picker("时间来源", selection: source) {
                         Text("自动获取").tag(false)
                         Text("手动设置").tag(true)
-                    }.labelsHidden().pickerStyle(.segmented).frame(maxWidth: PlayerControlStyle.scaled(204))
+                    }.labelsHidden().pickerStyle(.segmented)
+                    #if os(macOS)
+                    .playerDrawerFont(.body)
+                    #else
+                    .frame(maxWidth: PlayerControlStyle.scaled(204))
+                    #endif
                 }.frame(minHeight: 46)
                 #endif
                 if rule.wrappedValue.manual {
@@ -700,9 +793,18 @@ struct MobileSkipPanel: View {
                         TVDrawerLabel(title: "结束时间", value: Text(verbatim: range.end == session.duration ? "视频结束".lucentLocalized : stamp(range.end)), symbol: nil)
                             .padding(.horizontal, TVDrawerMetrics.inset).frame(height: TVDrawerMetrics.height)
                         #else
-                        LabeledContent("开始时间", value: stamp(range.start)).frame(minHeight: 38)
-                        LabeledContent("结束时间", value: range.end == session.duration ? "视频结束".lucentLocalized : stamp(range.end))
-                            .frame(minHeight: 38)
+                        HStack {
+                            Text("开始时间")
+                            Spacer()
+                            Text(verbatim: stamp(range.start)).monospacedDigit()
+                        }.frame(minHeight: 38)
+                        PlayerSettingDivider()
+                        HStack {
+                            Text("结束时间")
+                            Spacer()
+                            Text(verbatim: range.end == session.duration ? "视频结束".lucentLocalized : stamp(range.end))
+                                .monospacedDigit()
+                        }.frame(minHeight: 38)
                         #endif
                     }
                     PlayerSettingDivider()
@@ -725,7 +827,7 @@ struct MobileSkipPanel: View {
                                 .labelStyle(.iconOnly).frame(width: 40, height: 40)
                                 .disabled(session.introStatus == "获取中…")
                         }
-                    }.font(.footnote).foregroundStyle(.secondary).frame(minHeight: 40)
+                    }.playerDrawerFont(.footnote).foregroundStyle(.secondary).frame(minHeight: 40)
                     #endif
                 }
             }
@@ -962,15 +1064,17 @@ struct SubtitleDisplayPanel: View {
                             Text("转为简体").tag(1)
                             Text("转为繁体").tag(2)
                         }.pickerStyle(.menu).labelsHidden()
-                        #if !os(tvOS)
+                        #if os(iOS)
                         .controlSize(.small)
                         #endif
-                        .font(.footnote).lineLimit(1)
+                        #if os(macOS)
+                        .menuIndicator(.visible)
+                        #endif
+                        .playerDrawerFont(.footnote).lineLimit(1)
                     }.frame(minHeight: 48)
                     #endif
                     PlayerSettingDivider()
                     Toggle("PGS 字幕比例修正", isOn: $settings.correctPGS).playerDrawerRowSize()
-                    PlayerSettingDivider()
                     if !settings.custom {
                         PlayerSettingDivider()
                         row("底色不透明度", $background, 0...1, 0.05, 0, "%")
@@ -991,6 +1095,9 @@ struct SubtitleDisplayPanel: View {
                         .padding(.horizontal, -TVDrawerMetrics.segmentInset)
                         .animation(.smooth(duration: 0.22), value: secondary)
                         #else
+                        #if os(macOS)
+                        .labelsHidden()
+                        #endif
                         .pickerStyle(.segmented).padding(.vertical, 10)
                         #endif
                         Toggle("加粗", isOn: style.bold).playerDrawerRowSize()
@@ -1017,7 +1124,7 @@ struct SubtitleDisplayPanel: View {
                     }.frame(maxWidth: .infinity, minHeight: 40)
                 }
             }
-        }.font(.subheadline).frame(maxHeight: PlayerControlStyle.scaled(710))
+        }.playerDrawerFont(.subheadline).frame(maxHeight: PlayerControlStyle.scaled(710))
     }
 
     private func colorRow(_ title: LocalizedStringKey, _ value: Binding<String>) -> some View {
@@ -1045,7 +1152,12 @@ struct SubtitleDisplayPanel: View {
             }.frame(maxWidth: .infinity)
         }
         #else
-        ColorPicker(title, selection: Binding(get: { CaptionSettings.color(value.wrappedValue) }, set: { color in
+        HStack {
+            #if os(macOS)
+            Text(title)
+            Spacer(minLength: 8)
+            #endif
+            ColorPicker(title, selection: Binding(get: { CaptionSettings.color(value.wrappedValue) }, set: { color in
             var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
             #if os(macOS)
             guard let rgb = NSColor(color).usingColorSpace(.sRGB) else { return }
@@ -1054,7 +1166,22 @@ struct SubtitleDisplayPanel: View {
             guard UIColor(color).getRed(&r, green: &g, blue: &b, alpha: &a) else { return }
             #endif
             value.wrappedValue = [r,g,b,a].map { String(format: "%02X", Int((max(0, min(1, $0)) * 255).rounded())) }.joined()
-        }), supportsOpacity: true).frame(minHeight: 48)
+            }), supportsOpacity: true)
+            #if os(macOS)
+            .labelsHidden()
+            .simultaneousGesture(TapGesture().onEnded {
+                let point = NSEvent.mouseLocation
+                DispatchQueue.main.async {
+                    let panel = NSColorPanel.shared
+                    guard panel.isVisible, let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }) else { return }
+                    let bounds = screen.visibleFrame.insetBy(dx: 8, dy: 8)
+                    let x = point.x - panel.frame.width - 24
+                    panel.setFrameTopLeftPoint(NSPoint(x: max(bounds.minX, min(x, bounds.maxX - panel.frame.width)),
+                        y: min(bounds.maxY, max(bounds.minY + panel.frame.height, point.y + 32))))
+                }
+            })
+            #endif
+        }.playerDrawerRowSize()
         #endif
     }
 
@@ -1074,7 +1201,12 @@ struct SubtitleDisplayPanel: View {
                 .monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
             PlayerValueStepper(title: title, value: value, range: range, step: step)
             Button { value.wrappedValue = reset } label: { Image(systemName: "arrow.counterclockwise") }
-                .lucentNativeGlassButton(circle: true).accessibilityLabel("重置")
+                #if os(macOS)
+                .buttonStyle(.plain)
+                #else
+                .lucentNativeGlassButton(circle: true)
+                #endif
+                .accessibilityLabel("重置")
         }.frame(minHeight: 48)
         #endif
     }

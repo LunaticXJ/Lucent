@@ -1,6 +1,9 @@
 import SwiftUI
 
 struct MovieDetailView: View {
+    #if os(macOS)
+    @Environment(\.macPageCovered) private var macPageCovered
+    #endif
     #if os(tvOS)
     @Namespace private var detailFocusScope
     @FocusState private var detailPlayFocused: Bool
@@ -223,7 +226,7 @@ struct MovieDetailView: View {
         .toolbar(.hidden, for: .navigationBar)
         #else
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
-        .toolbar { ToolbarItem(placement: .primaryAction) { navigationActions } }
+        .toolbar { if !macPageCovered { ToolbarItem(placement: .primaryAction) { navigationActions } } }
         #endif
         .onReceive(library.$items) { values in
             if server == nil, let current = values.first(where: { $0.id == item.id }) { detail = current.localDetailItem() }

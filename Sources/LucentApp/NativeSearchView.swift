@@ -199,6 +199,14 @@ struct NativeSearchView: View {
             let term = model.submitted
             if model.busy && groups.isEmpty {
                 LucentLoadingView(title: "正在搜索").frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if groups.isEmpty && !model.errors.isEmpty {
+                ScrollView {
+                    VStack(spacing: 8) {
+                        ForEach(model.errors, id: \.self) { Text($0).foregroundStyle(.secondary) }
+                    }
+                    .multilineTextAlignment(.center)
+                    .containerRelativeFrame([.horizontal, .vertical])
+                }
             } else if groups.isEmpty && model.errors.isEmpty {
                 VStack(spacing: 16) {
                     Image(systemName: "magnifyingglass").font(.system(size: 84, weight: .light))

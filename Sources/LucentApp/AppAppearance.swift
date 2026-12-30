@@ -1,4 +1,34 @@
 import SwiftUI
+#if os(macOS)
+import AppKit
+
+private struct MacThemeWindow: NSViewRepresentable {
+    let theme: AppTheme
+
+    final class Anchor: NSView {
+        var theme = AppTheme.system
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            apply()
+        }
+
+        func apply() {
+            guard let window else { return }
+            switch theme {
+            case .system: window.appearance = nil
+            case .light: window.appearance = NSAppearance(named: .aqua)
+            case .dark: window.appearance = NSAppearance(named: .darkAqua)
+            }
+        }
+    }
+
+    func makeNSView(context: Context) -> Anchor { Anchor() }
+    func updateNSView(_ view: Anchor, context: Context) {
+        view.theme = theme
+        view.apply()
+    }
+}
+#endif
 #if os(iOS) || os(tvOS)
 import UIKit
 #endif
@@ -41,8 +71,12 @@ struct AppAppearance: ViewModifier {
             .background(Color("AppBackground").ignoresSafeArea())
             #if os(iOS) || os(tvOS)
             .background(AppearanceWindowAnchor(style: theme.interfaceStyle).allowsHitTesting(false))
+            #elseif os(macOS)
+            .background(MacThemeWindow(theme: theme).allowsHitTesting(false))
             #endif
+            #if !os(macOS)
             .preferredColorScheme(theme.colorScheme)
+            #endif
     }
 }
 

@@ -463,8 +463,8 @@ struct NativeSourcesView: View {
     #if os(macOS)
     #endif
     @ViewBuilder private func storageEditor(_ storage: LibraryStorage, embedded: Bool = false) -> some View {
-        if storage.kind == .smb || storage.kind == .webDAV {
-            StorageConnectionEditor(kind: storage.kind == .smb ? .smb : .webDAV,
+        if storage.kind == .smb || storage.kind == .webDAV || storage.kind == .ftp {
+            StorageConnectionEditor(kind: storage.kind == .smb ? .smb : (storage.kind == .ftp ? .ftp : .webDAV),
                 existingID: library.libraryStorages.contains(where: { $0.id == storage.id }) ? storage.id : nil,
                 close: { selectedStorage = nil }, embedded: embedded)
                 .environmentObject(library)
@@ -483,6 +483,12 @@ struct NativeSourcesView: View {
         }
         Button { select(.webDAV) } label: {
             Label("WebDAV", systemImage: "network")
+                #if os(tvOS)
+                .frame(maxWidth: .infinity)
+                #endif
+        }
+        Button { select(.ftp) } label: {
+            Label("FTP", systemImage: "network")
                 #if os(tvOS)
                 .frame(maxWidth: .infinity)
                 #endif
@@ -700,7 +706,7 @@ struct NativeSourcesView: View {
             get: { selectedStorage.map { TelevisionStorageEditorRoute(id: $0.id, kind: $0.kind) } },
             set: { if $0 == nil { closeTelevisionStorageEditor() } }
         )) { route in
-            StorageConnectionEditor(kind: route.kind == .smb ? .smb : .webDAV,
+            StorageConnectionEditor(kind: route.kind == .smb ? .smb : (route.kind == .ftp ? .ftp : .webDAV),
                 existingID: library.libraryStorages.contains(where: { $0.id == route.id }) ? route.id : nil,
                 close: closeTelevisionStorageEditor, embedded: true)
                 .environmentObject(library)
@@ -748,7 +754,7 @@ struct NativeSourcesView: View {
             pendingStorage = library.libraryStorages.first { $0.id == id }; storageManager = false
         })
     }
-    private enum StorageAction { case local, smb, webDAV, cloud, dlna }
+    private enum StorageAction { case local, smb, webDAV, ftp, cloud, dlna }
     #if os(macOS)
     @State private var pendingAddStorageAction: StorageAction?
     #endif
@@ -757,9 +763,9 @@ struct NativeSourcesView: View {
         case .local: addFolder()
         case .cloud: addCloud()
         case .dlna: addDLNA()
-        case .smb, .webDAV:
+        case .smb, .webDAV, .ftp:
             // New storage uses a transient identity and the same editor as existing connections.
-            selectedStorage = .init(id: UUID(), name: "", subtitle: "", kind: action == .smb ? .smb : .webDAV)
+            selectedStorage = .init(id: UUID(), name: "", subtitle: "", kind: action == .smb ? .smb : (action == .ftp ? .ftp : .webDAV))
         }
     }
     private func loadCounts(_ value: NativeCatalog) async {
@@ -940,9 +946,13 @@ struct NativeServerEditor: View {
                         if kind.embyKind != nil && existingID == nil { TextField("用户 ID", text: $userID, prompt: lucentFieldPrompt("用户 ID", required: true)) }
                     } else {
                         TextField("用户名", text: $username, prompt: lucentFieldPrompt("用户名", required: existingID == nil))
+                        #if os(macOS)
+                        MacPasswordField(text: $password, visible: $draft.showsPassword)
+                        #else
                         LabeledContent("密码") {
                             LucentPasswordInput(text: $password, visible: $draft.showsPassword)
                         }
+                        #endif
                     }
                 }
                 if let error { Section { Text(error).foregroundStyle(.red) } }

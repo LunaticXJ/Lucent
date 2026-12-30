@@ -717,17 +717,45 @@ func lucentFieldPrompt(_ name: String, required: Bool) -> Text {
         .foregroundStyle(.secondary)
 }
 
+#if os(macOS)
+struct MacPasswordField: View {
+    @Binding var text: String
+    @Binding var visible: Bool
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text("密码")
+            if text.isEmpty {
+                lucentFieldPrompt("密码", required: false)
+                    .fixedSize()
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+            LucentPasswordInput(text: $text, visible: $visible)
+        }
+    }
+}
+#endif
+
 struct LucentPasswordInput: View {
     @Binding var text: String
     @Binding var visible: Bool
     var body: some View {
         HStack(spacing: 8) {
             Group {
+                #if os(macOS)
+                if visible {
+                    TextField("密码", text: $text)
+                } else {
+                    SecureField("密码", text: $text)
+                }
+                #else
                 if visible {
                     TextField("密码", text: $text, prompt: lucentFieldPrompt("密码", required: false))
                 } else {
                     SecureField("密码", text: $text, prompt: lucentFieldPrompt("密码", required: false))
                 }
+                #endif
             }
             .labelsHidden()
             .textContentType(.password)
@@ -735,6 +763,7 @@ struct LucentPasswordInput: View {
             .autocorrectionDisabled()
             #if os(macOS)
             .multilineTextAlignment(.trailing)
+            .frame(maxWidth: .infinity, alignment: .trailing)
             #endif
             Button { visible.toggle() } label: {
                 Image(systemName: visible ? "eye.slash" : "eye")
@@ -1063,14 +1092,19 @@ struct LucentPlayButton: View {
                     .hidden().accessibilityHidden(true)
                     VStack(spacing: 2) {
                         Text(LocalizedStringKey(resumeTime == nil ? "开始播放" : "继续播放")).font(titleFont)
-                        if let episodeLabel {
-                            Text(resumeTime.map { "\(episodeLabel) \($0)" } ?? episodeLabel)
-                                .font(.caption).monospacedDigit()
-                        } else if let resumeTime {
-                            Text("上次播放到：\(resumeTime)").font(.caption)
-                        } else if let startingTitle, !startingTitle.isEmpty {
-                            Text(startingTitle).font(.caption).lineLimit(1)
+                        Group {
+                            if let episodeLabel {
+                                Text(resumeTime.map { "\(episodeLabel) \($0)" } ?? episodeLabel)
+                                    .font(.caption).monospacedDigit()
+                            } else if let resumeTime {
+                                Text("上次播放到：\(resumeTime)").font(.caption)
+                            } else if let startingTitle, !startingTitle.isEmpty {
+                                Text(startingTitle).font(.caption).lineLimit(1)
+                            }
                         }
+                        #if os(macOS)
+                        .foregroundStyle(.secondary)
+                        #endif
                     }
                 }
             }

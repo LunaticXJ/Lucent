@@ -1014,7 +1014,7 @@ final class LibraryStore: ObservableObject {
                               password: String?, syncAllowed: Bool) -> Bool {
         let name = name.trimmingCharacters(in:.whitespacesAndNewlines)
         guard !name.isEmpty, let url = URL(string:address), let host = url.host,
-              ["http","https"].contains(url.scheme?.lowercased() ?? ""), url.user == nil, url.password == nil,
+              ["http","https","ftp"].contains(url.scheme?.lowercased() ?? ""), url.user == nil, url.password == nil,
               url.scheme?.lowercased() == "https" || Self.isLocalHost(host) else {
             errorMessage = "请填写名称与有效地址；公网连接需使用 HTTPS。"; return false
         }
@@ -2895,8 +2895,27 @@ final class LibraryStore: ObservableObject {
                 }
                 try await copyHTTP(URLRequest(url: url), to: temporary, id: id)
             case .webDAVFile(let sourceID, let path):
-                guard let source = webDAVSources.first(where: { $0.id == sourceID }),
-                      let request = WebDAVClient.downloadRequest(
+                guard let source = webDAVSources.first(where: { $0.id == sourceID }) else { throw CocoaError(.fileReadNoPermission) }
+                if source.isFTP {
+                    let password = try KeychainPasswordStore.webDAVPassword(for: sourceID)
+                    FileManager.default.createFile(atPath: temporary.path, contents: nil)
+                    let output = try FileHandle(forWritingTo: temporary)
+                    defer { try? output.close() }
+                    var offset: UInt64 = 0
+                    repeat {
+                        try Task.checkCancellation()
+                        let position = offset
+                        let chunk = try await Task.detached(priority: .utility) {
+                            try WebDAVClient.readRange(source: source, password: password, path: path, offset: position, length: 4194304)
+                        }.value
+                        try output.write(contentsOf: chunk.data)
+                        offset += UInt64(chunk.data.count)
+                        recordBytes(id, Int64(clamping: offset), Int64(clamping: chunk.totalSize))
+                        if offset >= chunk.totalSize { break }
+                    } while true
+                    break
+                }
+                guard let request = WebDAVClient.downloadRequest(
                         source: source, password: try KeychainPasswordStore.webDAVPassword(for: sourceID), path: path
                       ) else { throw CocoaError(.fileReadNoPermission) }
                 try await copyHTTP(request, to: temporary, id: id)
@@ -3494,7 +3513,7 @@ extension LibraryStore {
     var libraryStorages: [LibraryStorage] {
         folders.map { .init(id: $0.id, name: $0.name, subtitle: "本地文件夹", kind: .local) } +
         smbSources.map { .init(id: $0.id, name: $0.name, subtitle: "SMB · \($0.host)/\($0.share)", kind: .smb) } +
-        webDAVSources.map { .init(id: $0.id, name: $0.name, subtitle: "WebDAV", kind: .webDAV) } +
+        webDAVSources.map { .init(id: $0.id, name: $0.name, subtitle: $0.isFTP ? "FTP" : "WebDAV", kind: $0.isFTP ? .ftp : .webDAV) } +
         cloudSources.map { .init(id: $0.id, name: $0.name, subtitle: $0.provider.title, kind: .cloud) } +
         dlnaSources.map { .init(id: $0.id, name: $0.name, subtitle: "DLNA", kind: .dlna) }
     }

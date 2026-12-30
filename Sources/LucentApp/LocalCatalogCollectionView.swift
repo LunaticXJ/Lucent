@@ -248,7 +248,9 @@ struct LocalCatalogCollectionView: View {
             }
         } label: {
             Image(systemName: "line.3.horizontal.decrease")
+                #if !os(macOS)
                 .font(.system(size: 19, weight: .medium))
+                #endif
         }
         .buttonStyle(.automatic)
         .accessibilityLabel("排序与筛选")
@@ -372,10 +374,12 @@ struct LocalCatalogCollectionView: View {
                         }
                     }
                 }.padding(.horizontal, gridInset).padding(.top, gridTopInset).padding(.bottom, 32)
+                #if !os(macOS)
                 if displayed.isEmpty {
                     LucentStateView(title: "暂无影片", symbol: collection.icon, message: "可以调整筛选条件，或在片源页面添加内容。")
                         .padding(.top, 80)
                 }
+                #endif
                 }
             }
             #if os(tvOS)
@@ -384,6 +388,13 @@ struct LocalCatalogCollectionView: View {
             .background(LucentUI.page)
             #endif
         }
+        #if os(macOS)
+        .overlay {
+            if displayed.isEmpty {
+                LucentStateView(title: "暂无影片", symbol: collection.icon, message: "可以调整筛选条件，或在片源页面添加内容。")
+            }
+        }
+        #endif
         .lucentCollectionChrome(title: pageTitle, televisionMorePage: true) { if selectedCollection == nil && selectedItemID == nil { filterMenu } }
         #if os(tvOS)
         .onPlayPauseCommand {
@@ -517,11 +528,13 @@ struct LucentFavoritesView: View {
             TVSecondaryPageHeader(title: "收藏") { EmptyView() }
             #endif
             LazyVStack(alignment: .leading, spacing: 28) {
+                #if !os(macOS)
                 if groups.isEmpty {
                     ContentUnavailableView("暂无收藏", systemImage: "heart",
                         description: Text("在内容详情页添加收藏后，会显示在这里。"))
                         .frame(maxWidth: .infinity).padding(.top, 64)
                 }
+                #endif
                 ForEach(groups) { group in
                     VStack(alignment: .leading, spacing: 12) {
                         Button {
@@ -555,6 +568,14 @@ struct LucentFavoritesView: View {
             }.padding(.horizontal, LucentUI.pageInset).padding(.top, 18).padding(.bottom, 32)
         }
         .background(LucentUI.page)
+        #if os(macOS)
+        .overlay {
+            if groups.isEmpty {
+                ContentUnavailableView("暂无收藏", systemImage: "heart",
+                    description: Text("在内容详情页添加收藏后，会显示在这里。"))
+            }
+        }
+        #endif
         .lucentCollectionChrome(title: "收藏", televisionMorePage: true) { EmptyView() }
         .lucentMediaDestination(item: $selectedGroupID) { id in
             if let group = groups.first(where: { $0.id == id }) {

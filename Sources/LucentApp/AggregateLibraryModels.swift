@@ -28,7 +28,7 @@ struct StorageDirectory: Identifiable, Equatable, Sendable {
 }
 
 struct LibraryStorage: Identifiable, Hashable, Sendable {
-    enum Kind: String, Hashable, Sendable { case local, smb, webDAV, cloud, dlna }
+    enum Kind: String, Hashable, Sendable { case local, smb, webDAV, ftp, cloud, dlna }
     let id: UUID
     let name: String
     let subtitle: String
@@ -37,7 +37,7 @@ struct LibraryStorage: Identifiable, Hashable, Sendable {
         switch kind {
         case .local: "folder"
         case .smb: "externaldrive.connected.to.line.below"
-        case .webDAV: "network"
+        case .webDAV, .ftp: "network"
         case .cloud: "cloud"
         case .dlna: "tv"
         }

@@ -1784,7 +1784,42 @@ struct NativeHomeView: View {
         }
         return Array((shelves.first(where: { $0.id == "latest" })?.entries ?? []).prefix(8))
     }
-    private var homeScroll: some View {
+    private func homeError(_ error: String) -> some View {
+        LucentStateView(title: "读取失败", symbol: "wifi.exclamationmark", message: error, actionTitle: "重试") { refresh() }
+    }
+
+    #if os(macOS)
+    private var showsFullPageError: Bool {
+        heroes.isEmpty && shelves.isEmpty && catalog.id != "library" && model.error != nil
+    }
+    #endif
+
+    private var homeEmptyState: some View {
+        LucentStateView(title: catalog.id == "library" ? "空空如也" : "暂无影片", symbol: "film",
+            actionTitle: "添加片源") {
+            if catalog.id == "library" { UserDefaults.standard.set(0, forKey: "lucent.sources.selectedKind") }
+            showSources()
+        }
+    }
+
+    @ViewBuilder private var homeScroll: some View {
+        #if os(macOS)
+        if showsFullPageError, let error = model.error {
+            homeError(error).frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            homeScroller.overlay {
+                if heroes.isEmpty && !showsHomeLoading && model.error == nil && shelves.isEmpty
+                    && (catalog.id != "library" || localOverviewShelves.isEmpty) {
+                    homeEmptyState
+                }
+            }
+        }
+        #else
+        homeScroller
+        #endif
+    }
+
+    private var homeScroller: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 30) {
                 #if os(tvOS)
@@ -1833,7 +1868,8 @@ struct NativeHomeView: View {
     private var macHomeTitle: some View {
         Text(catalog.name)
             .font(.headline)
-            .foregroundStyle((macTitleScheme ?? macColorScheme) == .dark ? Color.white : Color.black)
+            .foregroundStyle(.primary)
+            .environment(\.colorScheme, macTitleScheme ?? macColorScheme)
             .padding(.leading, 8)
             .accessibilityAddTraits(.isHeader)
     }
@@ -2028,13 +2064,21 @@ struct NativeHomeView: View {
                 .accessibilityLabel("正在读取内容")
             }
             #endif
-            if let error = model.error { LucentStateView(title: "读取失败", symbol: "wifi.exclamationmark", message: error, actionTitle: "重试") { refresh() } }
+            if let error = model.error {
+                #if os(macOS)
+                if !showsFullPageError { homeError(error).frame(maxWidth: .infinity) }
+                #else
+                homeError(error)
+                #endif
+            }
             if !showsHomeLoading && model.error == nil && shelves.isEmpty {
-                LucentStateView(title: catalog.id == "library" ? "空空如也" : "暂无影片", symbol: "film",
-                    actionTitle: "添加片源") {
-                    if catalog.id == "library" { UserDefaults.standard.set(0, forKey: "lucent.sources.selectedKind") }
-                    showSources()
-                }.frame(maxWidth: .infinity, minHeight: 400)
+                #if os(macOS)
+                if !heroes.isEmpty || (catalog.id == "library" && !localOverviewShelves.isEmpty) {
+                    homeEmptyState.frame(maxWidth: .infinity, minHeight: 400)
+                }
+                #else
+                homeEmptyState.frame(maxWidth: .infinity, minHeight: 400)
+                #endif
             }
             if catalog.id == "library" {
                 if let resume = visibleShelves.first(where: { $0.id == LocalCatalogCollection.continueWatching.rawValue }) {
@@ -2088,6 +2132,7 @@ struct NativeHomeView: View {
         macHomeSection(title: shelf.title, showAll: shelf.entries.isEmpty ? nil : { allShelf = shelf }) {
             if let message = model.shelfErrors[shelf.id] {
                 LucentStateView(title: "读取失败", message: message, actionTitle: "重试") { refresh() }
+                    .frame(maxWidth: .infinity)
             }
             if !shelf.entries.isEmpty {
                 ScrollView(.horizontal) {
@@ -2592,8 +2637,11 @@ struct NativeShelfGrid: View {
             .padding(MacLibraryGrid.inset)
         }
         .scrollIndicators(.hidden)
+        .overlay {
+            if shelf.entries.isEmpty { LucentStateView(title: "暂无影片", symbol: "film") }
+        }
         .lucentPageTitle(shelf.title)
-        .toolbar { if let worksSort { WorksSortMenu(sort: worksSort) } }
+        .toolbar { if selected == nil, let worksSort { WorksSortMenu(sort: worksSort) } }
         .background(LucentUI.page)
         #else
         ScrollView {

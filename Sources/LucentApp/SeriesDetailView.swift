@@ -226,6 +226,9 @@ struct DetailTitleArtwork: View {
 }
 
 struct SeriesDetailView: View {
+    #if os(macOS)
+    @Environment(\.macPageCovered) private var macPageCovered
+    #endif
     #if os(tvOS)
     @Namespace private var detailFocusScope
     @FocusState private var detailPlayFocused: Bool
@@ -609,9 +612,11 @@ struct SeriesDetailView: View {
                     ToolbarItem(placement: .navigation) { episodeGridTitle }
                 }
             }
-            ToolbarItem(placement: .primaryAction) {
-                if showAllEpisodes { episodeGridEditButton }
-                else { navigationActions }
+            if !macPageCovered {
+                ToolbarItem(placement: .primaryAction) {
+                    if showAllEpisodes { episodeGridEditButton }
+                    else { navigationActions }
+                }
             }
         }
         #endif

@@ -352,7 +352,11 @@ private struct EmbyBrowserPageView: View {
                             }
                         }
                     }
+                    #if os(macOS)
+                    if !entries.isEmpty { pageStatus }
+                    #else
                     pageStatus
+                    #endif
                 }
                 #if os(macOS)
                 .padding(MacLibraryGrid.inset)
@@ -368,6 +372,13 @@ private struct EmbyBrowserPageView: View {
             }
             #if os(tvOS)
             .scrollClipDisabled()
+            #endif
+            #if os(macOS)
+            .overlay {
+                if entries.isEmpty && (errorMessage != nil || (loaded && !loading)) {
+                    pageStatus
+                }
+            }
             #endif
             .refreshable { await reload(force: true) }
         }
@@ -422,7 +433,10 @@ private struct EmbyBrowserPageView: View {
             if !entries.isEmpty { ProgressView().padding(.vertical, 16) }
         } else if loaded && entries.isEmpty {
             LucentStateView(title: "暂无内容", symbol: "square.grid.3x3")
-                .frame(maxWidth: .infinity).padding(.top, 60)
+                .frame(maxWidth: .infinity)
+                #if !os(macOS)
+                .padding(.top, 60)
+                #endif
         } else if hasMorePages {
             Button { Task { await loadNextPage() } } label: {
                 Label("加载更多", systemImage: "chevron.down")

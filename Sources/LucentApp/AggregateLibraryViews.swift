@@ -414,7 +414,7 @@ struct StorageSourceCard: View {
     #endif
 
     private var canEditConnection: Bool {
-        storage.kind == .smb || storage.kind == .webDAV || storage.kind == .cloud
+        storage.kind == .smb || storage.kind == .webDAV || storage.kind == .ftp || storage.kind == .cloud
     }
 
     var body: some View {
@@ -535,7 +535,7 @@ struct StorageManagementView: View {
                 #else
                 List {
                     group("本地", kinds: [.local])
-                    group("网络共享", kinds: [.smb, .webDAV])
+                    group("网络共享", kinds: [.smb, .webDAV, .ftp])
                     group("网盘", kinds: [.cloud])
                     group("局域网媒体", kinds: [.dlna])
                 }
@@ -687,7 +687,17 @@ struct StorageDirectoryBrowser: View {
             #endif
             if loading { LucentLoadingView(title: "正在读取目录").frame(maxWidth: .infinity, maxHeight: .infinity) }
             else if let message {
+                #if os(macOS)
+                List { EmptyView() }
+                    .lucentDirectoryListStyle()
+                    .overlay {
+                        LucentStateView(title: "无法读取目录", symbol: "wifi.exclamationmark",
+                                        message: message, actionTitle: "重试") { Task { await load() } }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                #else
                 LucentStateView(title: "无法读取目录", symbol: "wifi.exclamationmark", message: message, actionTitle: "重试") { Task { await load() } }
+                #endif
             } else {
                 #if os(tvOS)
                 televisionDirectoryList
@@ -696,7 +706,9 @@ struct StorageDirectoryBrowser: View {
                     if selectionMode {
                         Section { directoryRow(current, currentRow: true) }
                     }
+                    #if !os(macOS)
                     if entries.isEmpty { Text("此目录为空，或没有可播放的视频").foregroundStyle(.secondary) }
+                    #endif
                     ForEach(entries) { entry in
                         if entry.isDirectory { directoryRow(entry) }
                         else {
@@ -706,6 +718,14 @@ struct StorageDirectoryBrowser: View {
                         }
                     }
                 }.lucentDirectoryListStyle()
+                #if os(macOS)
+                .overlay {
+                    if entries.isEmpty {
+                        Text("此目录为空，或没有可播放的视频").foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center).padding()
+                    }
+                }
+                #endif
                 #endif
             }
         }
@@ -1134,11 +1154,6 @@ struct StorageDirectoryBrowser: View {
                     .accessibilityLabel("选择\(entry.name)")
                     .frame(width: selectionColumnWidth, height: rowHeight)
             }
-            #if os(macOS)
-            if !selectionMode {
-                Color.clear.frame(width: selectionColumnWidth, height: rowHeight).accessibilityHidden(true)
-            }
-            #endif
             Button {
                 if currentRow { if selectionMode { toggle(entry) } }
                 else {

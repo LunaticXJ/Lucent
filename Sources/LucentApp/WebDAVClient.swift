@@ -2,6 +2,11 @@ import Foundation
 
 enum WebDAVClient {
     static func contents(source: WebDAVSource, password: String?, path: String) async throws -> [SourceDirectoryEntry] {
+        if source.isFTP {
+            return try await Task.detached(priority: .userInitiated) {
+                try FTPTransfer(source: source, password: password, directory: path).list(path)
+            }.value
+        }
         guard let base = URL(string: source.baseAddress),
               !path.split(separator: "/").contains("..") else { throw WebDAVError.invalidAddress }
         var directory = path.split(separator: "/").reduce(base) { $0.appendingPathComponent(String($1), isDirectory: true) }
@@ -37,6 +42,18 @@ enum WebDAVClient {
     }
 
     static func scan(source: WebDAVSource, password: String?) async throws -> [String] {
+        if source.isFTP {
+            var directories = [""]
+            var paths: [String] = []
+            while let path = directories.popLast() {
+                try Task.checkCancellation()
+                for entry in try await contents(source: source, password: password, path: path) {
+                    if entry.isDirectory { directories.append(entry.path) } else { paths.append(entry.path) }
+                    guard paths.count + directories.count <= 50000 else { throw WebDAVError.tooManyFiles }
+                }
+            }
+            return paths
+        }
         guard let base = URL(string: source.baseAddress) else { throw WebDAVError.invalidAddress }
         var pending = [base]
         var visited = Set<String>()
@@ -72,6 +89,12 @@ enum WebDAVClient {
     static func readRange(source: WebDAVSource, password: String?, path: String,
                           offset: UInt64, length: Int) throws -> SMBScanner.RangeResult {
         guard let url = fileURL(source: source, path: path) else { throw WebDAVError.invalidAddress }
+        if source.isFTP {
+            let parts = path.split(separator: "/")
+            guard let file = parts.last, !parts.contains("..") else { throw WebDAVError.invalidAddress }
+            let transfer = try FTPTransfer(source: source, password: password, directory: parts.dropLast().joined(separator: "/"))
+            return try transfer.range(String(file), offset: offset, length: length)
+        }
         let headers: [String: String]
         if source.username.isEmpty {
             headers = [:]
@@ -202,5 +225,175 @@ private enum WebDAVError: LocalizedError {
         case .directoryStatus(let code): "无法读取 WebDAV 目录（HTTP \(code)）。"
         case .tooManyFiles: "片源过大，请选择较小的目录。"
         }
+    }
+}
+
+import Darwin
+
+// FTP shares the persisted network directory record and keychain with WebDAV.
+// Passive data connections always use the control peer, never a PASV-provided host.
+private final class FTPChannel {
+    let fd: Int32
+
+    init(host: String, port: Int) throws {
+        var hints = addrinfo()
+        hints.ai_socktype = SOCK_STREAM
+        var list: UnsafeMutablePointer<addrinfo>?
+        guard getaddrinfo(host, String(port), &hints, &list) == 0, let first = list else {
+            throw URLError(.cannotFindHost)
+        }
+        defer { freeaddrinfo(first) }
+        var node: UnsafeMutablePointer<addrinfo>? = first
+        while let current = node {
+            let address = current.pointee
+            node = address.ai_next
+            let socketFD = socket(address.ai_family, SOCK_STREAM, 0)
+            guard socketFD >= 0 else { continue }
+            var timeout = timeval(tv_sec: 20, tv_usec: 0)
+            var enabled: Int32 = 1
+            setsockopt(socketFD, SOL_SOCKET, SO_NOSIGPIPE, &enabled, 4)
+            setsockopt(socketFD, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+            setsockopt(socketFD, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+            if connect(socketFD, address.ai_addr, address.ai_addrlen) == 0 {
+                fd = socketFD
+                return
+            }
+            Darwin.close(socketFD)
+        }
+        throw URLError(.cannotConnectToHost)
+    }
+
+    deinit { Darwin.close(fd) }
+
+    func read(_ limit: Int) throws -> Data {
+        var data = Data()
+        var bytes = [UInt8](repeating: 0, count: 65536)
+        while data.count < limit {
+            try Task.checkCancellation()
+            let count = recv(fd, &bytes, min(65536, limit - data.count), 0)
+            guard count >= 0 else { throw URLError(.networkConnectionLost) }
+            if count == 0 { break }
+            data.append(contentsOf: bytes.prefix(count))
+        }
+        return data
+    }
+
+    func reply(_ command: String? = nil) throws -> String {
+        if let command {
+            guard !command.utf8.contains(where: { $0 < 32 }) else { throw URLError(.badURL) }
+            let bytes = Array((command + "\r\n").utf8)
+            try bytes.withUnsafeBytes { buffer in
+                var sent = 0
+                while sent < buffer.count {
+                    let n = send(fd, buffer.baseAddress!.advanced(by: sent), buffer.count - sent, 0)
+                    guard n > 0 else { throw URLError(.networkConnectionLost) }
+                    sent += n
+                }
+            }
+        }
+        var prefix: String?
+        for _ in 0..<128 {
+            var line = [UInt8]()
+            while line.count < 8192 {
+                var byte: UInt8 = 0
+                guard recv(fd, &byte, 1, 0) == 1 else { throw URLError(.networkConnectionLost) }
+                if byte == 10 { break }
+                if byte != 13 { line.append(byte) }
+            }
+            let result = String(decoding: line, as: UTF8.self)
+            if prefix == nil { prefix = String(result.prefix(3)) + " " }
+            if let prefix, result.hasPrefix(prefix) { return result }
+        }
+        throw URLError(.badServerResponse)
+    }
+}
+
+private struct FTPTransfer {
+    let control: FTPChannel
+    let host: String
+
+    init(source: WebDAVSource, password: String?, directory: String) throws {
+        guard let url = URLComponents(string: source.baseAddress), let server = url.host,
+              !directory.split(separator: "/").contains("..") else { throw URLError(.badURL) }
+        host = server
+        control = try FTPChannel(host: server, port: url.port ?? 21)
+        guard try control.reply().hasPrefix("220") else { throw URLError(.badServerResponse) }
+        let user = source.username.isEmpty ? "anonymous" : source.username
+        var login = try control.reply("USER " + user)
+        if login.hasPrefix("331") { login = try control.reply("PASS " + (password ?? "")) }
+        guard login.hasPrefix("230") else { throw URLError(.userAuthenticationRequired) }
+        _ = try control.reply("OPTS UTF8 ON")
+        guard try control.reply("TYPE I").hasPrefix("2") else { throw URLError(.badServerResponse) }
+        let path = (url.path + "/" + directory).split(separator: "/").joined(separator: "/")
+        guard try control.reply("CWD /" + path).hasPrefix("250") else { throw URLError(.fileDoesNotExist) }
+    }
+
+    func passive() throws -> FTPChannel {
+        let response = try control.reply("EPSV")
+        let port: Int
+        if response.hasPrefix("229"), let part = response.split(separator: "(").last?.split(separator: ")").first,
+           let separator = part.first, let number = part.split(separator: separator).last.flatMap({ Int($0) }) {
+            port = number
+        } else {
+            let reply = try control.reply("PASV")
+            let fields = reply.split(separator: "(").last?.split(separator: ")").first?.split(separator: ",").compactMap { UInt8($0) } ?? []
+            guard reply.hasPrefix("227"), fields.count == 6 else { throw URLError(.badServerResponse) }
+            port = Int(fields[4]) * 256 + Int(fields[5])
+        }
+        guard port > 0 && port <= 65535 else { throw URLError(.badServerResponse) }
+        return try FTPChannel(host: host, port: port)
+    }
+
+    func list(_ path: String) throws -> [SourceDirectoryEntry] {
+        var channel = try passive()
+        var response = try control.reply("MLSD")
+        let machine = response.hasPrefix("1")
+        if !machine {
+            channel = try passive()
+            response = try control.reply("LIST")
+        }
+        guard response.hasPrefix("1") else { throw URLError(.cannotParseResponse) }
+        let limit = 32 * 1024 * 1024
+        let data = try channel.read(limit)
+        guard data.count < limit, try control.reply().hasPrefix("2") else { throw URLError(.badServerResponse) }
+        return String(decoding: data, as: UTF8.self).split(whereSeparator: { $0.isNewline }).compactMap { row in
+            let name: String
+            let folder: Bool
+            let size: Int64?
+            if machine {
+                let parts = row.split(separator: " ", maxSplits: 1)
+                guard parts.count == 2 else { return nil }
+                let facts = parts[0].lowercased().split(separator: ";")
+                folder = facts.contains("type=dir")
+                guard folder || facts.contains("type=file") else { return nil }
+                size = facts.first { $0.hasPrefix("size=") }.flatMap { Int64($0.dropFirst(5)) }
+                name = String(parts[1])
+            } else {
+                let parts = row.split(maxSplits: 8, whereSeparator: { $0.isWhitespace })
+                guard parts.count == 9, row.first == "d" || row.first == "-" else { return nil }
+                folder = row.first == "d"
+                size = Int64(parts[4])
+                name = String(parts[8])
+            }
+            guard name != ".", name != "..", !name.contains("/"),
+                  folder || SourceDirectoryEntry.videoExtensions.contains((name as NSString).pathExtension.lowercased()) else { return nil }
+            let relative = path.isEmpty ? name : path + "/" + name
+            return SourceDirectoryEntry(name: name, path: relative, isDirectory: folder, sizeBytes: size)
+        }
+    }
+
+    func range(_ name: String, offset: UInt64, length: Int) throws -> SMBScanner.RangeResult {
+        let reply = try control.reply("SIZE " + name)
+        guard reply.hasPrefix("213 "), let total = UInt64(reply.dropFirst(4)), length > 0 else { throw URLError(.badServerResponse) }
+        guard offset < total else { return .init(data: Data(), totalSize: total) }
+        let channel = try passive()
+        if offset > 0 {
+            guard try control.reply("REST " + String(offset)).hasPrefix("350") else { throw URLError(.unsupportedURL) }
+        }
+        guard try control.reply("RETR " + name).hasPrefix("1") else { throw URLError(.cannotOpenFile) }
+        let count = Int(min(total - offset, UInt64(length)))
+        let data = try channel.read(count)
+        guard data.count == count else { throw URLError(.networkConnectionLost) }
+        return .init(data: data, totalSize: total)
     }
 }

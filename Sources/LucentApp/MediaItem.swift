@@ -107,6 +107,7 @@ struct SMBSource: Codable, Identifiable, Equatable, Sendable {
 }
 
 struct WebDAVSource: Codable, Identifiable, Equatable, Sendable {
+    var isFTP: Bool { baseAddress.lowercased().hasPrefix("ftp://") }
     let id: UUID
     var baseAddress: String
     var syncAllowed: Bool? = nil

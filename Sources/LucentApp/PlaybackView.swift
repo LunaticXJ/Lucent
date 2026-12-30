@@ -10,6 +10,45 @@ import AppKit
 import UIKit
 #endif
 
+#if os(macOS)
+private struct PlaybackTitlebarProbe: NSViewRepresentable {
+    @Binding var centerY: CGFloat
+
+    final class Probe: NSView {
+        var update: ((CGFloat) -> Void)?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            needsLayout = true
+        }
+
+        override func layout() {
+            super.layout()
+            guard let button = window?.standardWindowButton(.closeButton),
+                  !button.isHiddenOrHasHiddenAncestor else {
+                update?(18)
+                return
+            }
+            let rect = convert(button.bounds, from: button)
+            let distance = isFlipped ? rect.midY - bounds.minY : bounds.maxY - rect.midY
+            update?(distance > 0 ? distance : 18)
+        }
+    }
+
+    func makeNSView(context: Context) -> Probe { Probe() }
+
+    func updateNSView(_ view: Probe, context: Context) {
+        view.update = { [weak view] value in
+            DispatchQueue.main.async {
+                guard view?.window != nil, abs(centerY - value) > 0.25 else { return }
+                centerY = value
+            }
+        }
+        view.needsLayout = true
+    }
+}
+#endif
+
 enum PlaybackHDRBrightness {
     static let choices: [Double] = [1, 1.5, 2, 2.5, 3]
     static let defaultValue = 1.5
@@ -67,6 +106,86 @@ private struct SubtitleBitmapView: View {
                 rendered = result.map { (source, gain, $0) }
             }
     }
+}
+
+private struct PlaybackRateEditor: View {
+    @State private var input: String
+    let close: () -> Void
+    let apply: (Float) -> Void
+
+    init(rate: Float, close: @escaping () -> Void, apply: @escaping (Float) -> Void) {
+        _input = State(initialValue: String(rate))
+        self.close = close
+        self.apply = apply
+    }
+
+    private var speed: Float? {
+        let number = input.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: ",", with: ".")
+        guard let value = Float(number), (0.5...8).contains(value) else { return nil }
+        return value
+    }
+
+    private func confirm() {
+        guard let speed else { return }
+        apply(speed)
+        close()
+    }
+
+    var body: some View {
+        #if os(tvOS)
+        VStack(spacing: 0) {
+            Text("自定义速度").playerDrawerHeading()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .playerDrawerHeaderInsets()
+            PlayerSettingRows {
+                TextField("播放速度", text: $input)
+                    .keyboardType(.decimalPad)
+                    .onSubmit(confirm)
+                TVPlayerAdjustment(title: "播放速度", value: Text(verbatim: input + "×"),
+                    increase: { adjust(1) }, decrease: { adjust(-1) },
+                    reset: { input = "1.0" }).drawerInitialFocus()
+                Button("应用", action: confirm).disabled(speed == nil)
+            }
+        }
+        #else
+        VStack(spacing: 0) {
+            HStack {
+                Text("自定义速度").playerDrawerHeading()
+                Spacer()
+                PlayerApplyButton(action: confirm).disabled(speed == nil)
+            }.playerDrawerHeaderInsets()
+            Divider()
+            PlayerSettingGroup {
+                HStack {
+                    Text("播放速度")
+                    Spacer()
+                    TextField("0.5–8", text: $input)
+                        #if os(iOS)
+                        .keyboardType(.decimalPad)
+                        #endif
+                        .multilineTextAlignment(.trailing)
+                        .frame(width: 96)
+                        .onSubmit(confirm)
+                    Text("×")
+                }.playerDrawerRowSize()
+            }.padding(14)
+            Text("请输入 0.5 到 8 之间的倍速")
+                .foregroundStyle(.secondary).padding(.bottom, 16)
+        }
+        #if os(macOS)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .frame(maxHeight: PlayerControlStyle.scaled(710))
+        #endif
+        #endif
+    }
+
+    #if os(tvOS)
+    private func adjust(_ direction: Int) {
+        let units = Int(((speed ?? 1) * 20).rounded()) + direction
+        input = String(Float(min(160, max(10, units))) / 20)
+    }
+    #endif
 }
 
 private struct MediaDetailsPanel: View {
@@ -168,9 +287,14 @@ private struct MediaDetailsPanel: View {
         .focusable()
         #else
         VStack(alignment: .leading, spacing: 6) {
-            Text(verbatim: title).font(.footnote).foregroundStyle(.secondary).padding(.leading, 10)
+            Text(verbatim: title).playerDrawerFont(.footnote).foregroundStyle(.secondary).padding(.leading, 10)
             VStack(spacing: 0) {
-                content()
+                Group(subviews: content()) { rows in
+                    ForEach(rows) { row in
+                        if row.id != rows.first?.id { PlayerSettingDivider() }
+                        row
+                    }
+                }
             }.padding(.horizontal, 13).padding(.vertical, 4)
                 .background(.quaternary, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         }
@@ -244,6 +368,9 @@ private struct MediaDetailsPanel: View {
                 #endif
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .playerDrawerHeaderInsets()
+            #if os(macOS)
+            Divider()
+            #endif
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     Color.clear.aspectRatio(16.0 / 9.0, contentMode: .fit)
@@ -298,7 +425,7 @@ private struct MediaDetailsPanel: View {
         #if os(tvOS)
         .frame(maxHeight: .infinity)
         #else
-        .font(.subheadline)
+        .playerDrawerFont(.subheadline)
         .frame(maxHeight: 740)
         #endif
         .task(id: item.id) { readStreams() }
@@ -342,7 +469,12 @@ private struct PlaybackWaveMark: View {
         .foregroundStyle(.white)
         .shadow(color: .black.opacity(0.6), radius: 3, y: 1)
         .accessibilityHidden(true)
+        #if os(macOS)
+        .onAppear { visible = true }
+        .onDisappear { visible = false }
+        #else
         .onScrollVisibilityChange(threshold: 0.01) { visible = $0 }
+        #endif
         .onChange(of: moving, initial: true) { _, active in
             if active { start = Date(); stopped = nil }
             else if visible && !reduceMotion { stopped = Date() }
@@ -454,6 +586,16 @@ private struct PlaybackNetworkSpeed: View {
     }
 }
 
+private func playbackNetworkSymbol(_ route: NetworkUsagePolicy.Route) -> String? {
+        switch route {
+        case .wifi: "wifi"
+        case .cellular: "cellularbars"
+        case .wired: "cable.connector"
+        case .offline: "wifi.slash"
+        case .unknown: nil
+        }
+    }
+
 #if os(iOS)
 private struct MobilePlaybackStatus: View {
     let title: String
@@ -463,16 +605,6 @@ private struct MobilePlaybackStatus: View {
     @State private var ownsMonitoring = false
     @State private var battery = UIDevice.current.batteryLevel
     @State private var charging = false
-
-    private var networkSymbol: String? {
-        switch route {
-        case .wifi: "wifi"
-        case .cellular: "cellularbars"
-        case .wired: "cable.connector"
-        case .offline: "wifi.slash"
-        case .unknown: nil
-        }
-    }
 
     private func updateBattery() {
         battery = UIDevice.current.batteryLevel
@@ -487,7 +619,7 @@ private struct MobilePlaybackStatus: View {
                     TimelineView(.everyMinute) { clock in
                         Text(clock.date, format: .dateTime.hour().minute())
                     }
-                    if let networkSymbol { Image(systemName: networkSymbol) }
+                    if let symbol = playbackNetworkSymbol(route) { Image(systemName: symbol) }
                     PlaybackNetworkSpeed(session: session, loading: loading)
                         .layoutPriority(1)
                 }
@@ -570,7 +702,9 @@ private struct TelevisionPlayerOverlayBackHandler: UIViewRepresentable {
 
     func updateUIView(_ view: ObserverView, context: Context) {
         view.action = action
-        view.recognizer.isEnabled = enabled
+        if view.recognizer.isEnabled != enabled {
+            view.recognizer.isEnabled = enabled
+        }
         view.seek = seek
         view.release = release
         view.moveVertically = moveVertically
@@ -668,8 +802,11 @@ private struct TelevisionPlayerOverlayBackHandler: UIViewRepresentable {
             }
         }
 
-        lazy var recognizer: UITapGestureRecognizer = {
-            let recognizer = UITapGestureRecognizer(target: self, action: #selector(handleBack))
+        // Claim Menu on key-down, including holds. Keep the drawer mounted until
+        // release so the same press cannot reach the newly exposed player.
+        lazy var recognizer: UILongPressGestureRecognizer = {
+            let recognizer = UILongPressGestureRecognizer(target: self, action: #selector(handleBack))
+            recognizer.minimumPressDuration = 0
             recognizer.allowedPressTypes = [NSNumber(value: UIPress.PressType.menu.rawValue)]
             recognizer.allowedTouchTypes = []
             recognizer.cancelsTouchesInView = true
@@ -686,7 +823,10 @@ private struct TelevisionPlayerOverlayBackHandler: UIViewRepresentable {
             for recognizer in [recognizer, backward, forward, upTap, downTap, revealTap] { recognizer.view?.removeGestureRecognizer(recognizer) }
         }
 
-        @objc private func handleBack() { action?() }
+        @objc private func handleBack(_ sender: UILongPressGestureRecognizer) {
+            guard sender.state == .ended else { return }
+            action?()
+        }
     }
 }
 
@@ -721,6 +861,9 @@ private struct PlayerSeasonMenu: View, Equatable {
                 }
             }
             .pickerStyle(.inline)
+            #if os(macOS)
+            .labelsHidden()
+            #endif
         } label: {
             HStack(spacing: 5) {
                 Text(selection.map { MediaIdentity.seasonTitle($0) } ?? "全部剧集")
@@ -733,7 +876,12 @@ private struct PlayerSeasonMenu: View, Equatable {
             .lucentVideoGlass()
             #endif
         }
-        #if os(tvOS)
+        #if os(macOS)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        #elseif os(tvOS)
         .menuStyle(.button)
         .lucentNativeGlassButton()
         #endif
@@ -824,7 +972,7 @@ struct PlaybackView: View {
     @AppStorage("lucent.danmaku.enabled") private var danmakuEnabled = false
     private enum PlayerPage {
         case subtitles, danmaku, synopsis, mediaInfo
-        case skip, danmakuDisplay, subtitleDisplay
+        case skip, danmakuDisplay, subtitleDisplay, customRate
     }
     @State private var playerPage: PlayerPage?
     @State private var skipDraft = PlaybackSkipDraft()
@@ -1214,24 +1362,14 @@ struct PlaybackView: View {
                             PlaybackNetworkSpeed(session: session, loading: true)
                                 .font(.system(size: 13, weight: .medium).monospacedDigit())
                                 .shadow(color: .black.opacity(0.65), radius: 3, y: 1)
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .frame(maxWidth: .infinity, alignment: .trailing)
                                 .lucentPlaybackHorizontalPadding()
-                                .padding(.top, 8)
+                                .frame(height: titlebarCenterY * 2)
                         }
                     }
                     #endif
                 #endif
                 Spacer(minLength: 0)
-                #if os(macOS)
-                if primaryControlsVisible {
-                    HStack {
-                        playbackLockButton
-                        Spacer()
-                    }
-                    .padding(.horizontal, 28)
-                }
-                Spacer(minLength: 0)
-                #endif
                 #if os(tvOS)
                 televisionFooter.playbackChromeVisible(!controlsLocked && primaryControlsVisible)
                 #else
@@ -1525,7 +1663,7 @@ struct PlaybackView: View {
                 if let playerPage {
                     AnyView(pageContent(playerPage))
                         #if os(iOS)
-                        .transition((playerPage == .mediaInfo || playerPage == .skip || playerPage == .danmakuDisplay || playerPage == .subtitleDisplay) ? .identity : .opacity)
+                        .transition((playerPage == .customRate || playerPage == .mediaInfo || playerPage == .skip || playerPage == .danmakuDisplay || playerPage == .subtitleDisplay) ? .identity : .opacity)
                         #endif
                 }
             }
@@ -1533,10 +1671,9 @@ struct PlaybackView: View {
             .allowsHitTesting(playerPage != nil)
         }
         #if os(tvOS)
-        // The transport below the overlay is disabled while a page is open.
-        // Register Back on the enabled parent so the focused List can reach it.
+        // Only normal playback uses the focus-based command. Overlays own Menu at the window.
         .environment(drawerNavigation)
-        .onExitCommand(perform: playerPage == nil || televisionDrawerOpen ? { handleTelevisionBack() } : nil)
+        .onExitCommand(perform: playerPage == nil && !televisionOverlayOwnsBack ? { handleTelevisionBack(fromWindow: false) } : nil)
         .background { televisionRemoteHandler }
         #endif
         #if !os(iOS)
@@ -2113,6 +2250,14 @@ struct PlaybackView: View {
         #endif
     }
 
+    private var waveSceneActive: Bool {
+        #if os(macOS)
+        true
+        #else
+        scenePhase == .active
+        #endif
+    }
+
     private func playerEpisodeCard(_ choice: EpisodeChoice) -> some View {
         let current = choice.id == currentEpisodeID || choice.item?.id == item.id
         let caption = Text("\(choice.number) · \(choice.title)")
@@ -2159,7 +2304,7 @@ struct PlaybackView: View {
                 if current {
                     Color.black.opacity(0.22)
                     PlaybackWaveMark(playing: playbackIsActive && !session.isPreparing && !session.isBuffering &&
-                                     !session.isSeekingPlayback && !isScanningForPlayback && scenePhase == .active)
+                                     !session.isSeekingPlayback && !isScanningForPlayback && waveSceneActive)
                         .transition(.opacity)
                 }
             }
@@ -2402,6 +2547,26 @@ struct PlaybackView: View {
         }
     }
 
+    #if os(macOS)
+    @State private var titlebarCenterY: CGFloat = 18
+
+    private var macPlaybackStatus: some View {
+        HStack(spacing: 7) {
+            PlaybackNetworkSpeed(session: session, loading: loadingOverlayVisible)
+            if let symbol = playbackNetworkSymbol(NetworkUsagePolicy.shared.route) {
+                Image(systemName: symbol)
+            }
+            TimelineView(.everyMinute) { clock in
+                Text(clock.date, format: .dateTime.hour().minute())
+            }
+        }
+        .font(.system(size: 13, weight: .medium).monospacedDigit())
+        .lineLimit(1)
+        .minimumScaleFactor(0.75)
+
+    }
+    #endif
+
     private static let videoScaleSymbol = "aspectratio"
 
     private var subtitleSearchPage: some View {
@@ -2410,7 +2575,7 @@ struct PlaybackView: View {
         }.environmentObject(library)
     }
 
-    #if os(iOS)
+    #if os(iOS) || os(macOS)
     private var mobilePlaybackTitle: String {
         guard case .episode(let series, let season, let number, let name) = item.identity else {
             return item.title
@@ -2430,7 +2595,9 @@ struct PlaybackView: View {
             playbackHeaderButtons
         }
         #if os(macOS)
-        .lucentPlaybackHorizontalPadding().padding(.top, 6).padding(.bottom, 12)
+        .frame(height: titlebarCenterY * 2)
+        .background { PlaybackTitlebarProbe(centerY: $titlebarCenterY).allowsHitTesting(false) }
+        .lucentPlaybackHorizontalPadding().padding(.bottom, 12)
         #else
         .lucentPlaybackHorizontalPadding().padding(.top, 8).padding(.bottom, 12)
         #endif
@@ -2441,15 +2608,15 @@ struct PlaybackView: View {
     private var playbackHeaderButtons: some View {
         ZStack {
             #if os(macOS)
-            Text(item.title)
-                .font(.system(size: 13, weight: .semibold))
+            Text(mobilePlaybackTitle)
+                .font(.headline)
                 .lineLimit(1)
-                .padding(.horizontal, 116)
+                .padding(.horizontal, 210)
             #endif
             HStack(spacing: 10) {
                 #if os(macOS)
-                PlaybackNetworkSpeed(session: session, loading: loadingOverlayVisible)
-                    .font(.system(size: 13, weight: .medium).monospacedDigit())
+                Spacer()
+                macPlaybackStatus
                 #else
                 roundControl("关闭播放器", systemImage: "xmark") {
                     #if os(iOS)
@@ -2461,7 +2628,9 @@ struct PlaybackView: View {
                     #endif
                 }
                 #endif
+                #if !os(macOS)
                 Spacer()
+                #endif
                 #if os(iOS)
                 HStack(spacing: 0) {
                     menuTool(.scale, "画面大小", symbol: Self.videoScaleSymbol)
@@ -2476,18 +2645,7 @@ struct PlaybackView: View {
                     }
                 }
                 .buttonStyle(.plain)
-                .lucentVideoGlass()
-                #else
-                if !session.useMPV {
-                    AudioRoutePicker(player: nativeWindowPlayer)
-                        .frame(width: PlayerControlStyle.controlSize, height: PlayerControlStyle.controlSize)
-                        .lucentVideoGlass()
-                        .accessibilityLabel("音频输出设备")
-                }
-                if nativeWindowPlayer != nil {
-                    roundControl("小窗播放", systemImage: "pip.enter") { playerWindow.start() }
-                        .disabled(!playerWindow.possible || session.engineSwitchTarget != nil)
-                }
+                .playbackMenuBar()
                 #endif
             }
         }
@@ -2601,6 +2759,9 @@ struct PlaybackView: View {
                 }
 
                 HStack(spacing: 0) {
+                    #if os(macOS)
+                    menuTool(.scale, "画面大小", symbol: Self.videoScaleSymbol)
+                    #endif
                     menuTool(.audio, "音轨，\(audioSummary)", symbol: "waveform.circle")
                     menuTool(.subtitles, "字幕，\(subtitleSummary)", symbol: "captions.bubble")
                     #if os(iOS) || os(macOS)
@@ -2663,7 +2824,11 @@ struct PlaybackView: View {
     }
 
     #if os(tvOS)
-    private func handleTelevisionBack() {
+    private func handleTelevisionBack(fromWindow: Bool) {
+        #if DEBUG
+        EngineLog.emit("[Lucent TV Back] owner=\(fromWindow ? "window" : "player") page=\(String(describing: playerPage)) expanded=\(drawerNavigation.expanded != nil) controls=\(controlsVisible)")
+        #endif
+        guard fromWindow == televisionOverlayOwnsBack else { return }
         guard Date().timeIntervalSince(televisionBackHandledAt) > 0.3 else { return }
         if drawerNavigation.expanded != nil, televisionDrawerOpen {
             televisionBackHandledAt = Date()
@@ -2712,23 +2877,27 @@ struct PlaybackView: View {
 
     private var televisionDrawerOpen: Bool {
         switch playerPage {
-        case .skip, .subtitleDisplay, .danmakuDisplay, .mediaInfo: true
-        default: false
+        case .skip, .subtitleDisplay, .danmakuDisplay, .mediaInfo, .customRate: true
+        case .subtitles, .danmaku, .synopsis, nil: false
         }
+    }
+
+    private var televisionOverlayOwnsBack: Bool {
+        televisionDrawerOpen || (playerPage == nil && (secondaryPanel != nil || showEpisodeList || isSeeking))
     }
 
     private var televisionRemoteHandler: some View {
         // Window-level fallback covers the interval before the drawer acquires
         // focus. Search and other full-screen pages own their own Back command.
         TelevisionPlayerOverlayBackHandler(
-            enabled: televisionDrawerOpen || (playerPage == nil && (secondaryPanel != nil || showEpisodeList || isSeeking)),
+            enabled: televisionOverlayOwnsBack,
             seekingEnabled: acceptsTelevisionScanPress,
             autoScanning: isScanningForPlayback,
             revealEnabled: acceptsTelevisionScanPress && !controlsVisible && televisionPlaybackFocus == nil,
             revealWithoutFocus: revealTelevisionControls,
             verticalNavigationEnabled: seekTrackFocused && primaryControlsVisible,
             moveVertically: moveFocusFromTelevisionSeekTrack,
-            action: handleTelevisionBack,
+            action: { handleTelevisionBack(fromWindow: true) },
             seek: startTelevisionScan,
             release: { pendingScanDirection = nil }
         )
@@ -3418,7 +3587,7 @@ struct PlaybackView: View {
 
 private extension View {
     @ViewBuilder func playbackMenuBar() -> some View {
-        #if os(iOS)
+        #if os(iOS) || os(macOS)
         // Only the bar's backdrop is glass. Each system menu owns its own source rect.
         fixedSize()
             .background { Color.clear.lucentVideoGlass().allowsHitTesting(false) }
@@ -3643,14 +3812,9 @@ private extension PlaybackView {
                         UIAction(title: speed.formatted(.number.precision(.fractionLength(0...2))) + "×",
                                  state: speed == rate ? .on : .off) { _ in session.setPlaybackRate(speed) }
                     }
-                    let custom = UIMenu(title: "自定义速度".lucentLocalized, children: [
-                        UIAction(title: "降低速度".lucentLocalized, attributes: .keepsMenuPresented) { _ in
-                            session.setPlaybackRate(max(0.25, session.playbackRate - 0.05))
-                        },
-                        UIAction(title: "提高速度".lucentLocalized, attributes: .keepsMenuPresented) { _ in
-                            session.setPlaybackRate(min(4, session.playbackRate + 0.05))
-                        }
-                    ])
+                    let custom = UIAction(title: "自定义速度".lucentLocalized) { _ in
+                        playerPage = .customRate
+                    }
                     custom.subtitle = rate.formatted(.number.precision(.fractionLength(1...2))) + "×"
                     actions.append(custom)
                     return actions
@@ -3666,27 +3830,44 @@ private extension PlaybackView {
         .equatable()
     }
 
+    @ViewBuilder private func menuChoices(_ panel: ControlPanel) -> some View {
+        switch panel {
+        case .scale: scaleChoices
+        case .rate: speedChoices
+        case .audio: audioChoices
+        case .subtitles: subtitleChoices
+        case .danmaku:
+            DanmakuSettingsView(model: danmaku, item: item, openSearch: { openSearchPage(.danmaku) },
+                                openDisplay: {
+                                    playerPage = .danmakuDisplay
+                                })
+        case .playlist: EmptyView()
+        case .chapters: chapterChoices
+        case .settings: settingsChoices
+        case .synopsis: EmptyView()
+        }
+    }
+
     private func nativeMenu<Label: View>(_ panel: ControlPanel, @ViewBuilder label: () -> Label) -> AnyView {
         let menu = Menu {
-            Section {
-                switch panel {
-                case .scale: scaleChoices
-                case .rate: speedChoices
-                case .audio: audioChoices
-                case .subtitles: subtitleChoices
-                case .danmaku:
-                    DanmakuSettingsView(model: danmaku, item: item, openSearch: { openSearchPage(.danmaku) },
-                                        openDisplay: {
-                                            playerPage = .danmakuDisplay
-                                        })
-                case .playlist: EmptyView()
-                case .chapters: chapterChoices
-                case .settings: settingsChoices
-                case .synopsis: EmptyView()
+            #if os(macOS)
+            switch panel {
+            case .audio, .subtitles, .danmaku, .settings:
+                Section {
+                    menuChoices(panel)
+                } header: {
+                    Text(LocalizedStringKey(panel.rawValue))
                 }
+            default:
+                menuChoices(panel)
+            }
+            #else
+            Section {
+                menuChoices(panel)
             } header: {
                 Text(LocalizedStringKey(panel.rawValue))
             }
+            #endif
         } label: { label() }
         .menuOrder(.fixed)
         #if os(iOS)
@@ -3697,7 +3878,8 @@ private extension PlaybackView {
         #elseif os(tvOS)
         .menuStyle(.button)
         #elseif os(macOS)
-        .menuStyle(.borderlessButton)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
         #endif
@@ -3705,22 +3887,11 @@ private extension PlaybackView {
     }
 
     @ViewBuilder var settingsChoices: some View {
-        #if os(macOS)
-        Menu {
-            scaleChoices
-        } label: {
-            Text("画面大小")
-            Text(LocalizedStringKey(videoScaleMode.title))
-        }
-        #endif
         Button("片头片尾") {
             session.editingSkip = true
             playerPage = .skip
         }
         Button("媒体信息") { playerPage = .mediaInfo }
-        #if os(macOS)
-        Button("简介") { playerPage = .synopsis }
-        #endif
     }
 
     var scaleChoices: some View {
@@ -3758,19 +3929,7 @@ private extension PlaybackView {
             }
         }.pickerStyle(.inline)
         #endif
-        Menu {
-            #if os(tvOS)
-            Text("自定义速度")
-            #endif
-            Button("降低速度") { session.setPlaybackRate(max(0.25, session.playbackRate - 0.05)) }
-            Button("提高速度") { session.setPlaybackRate(min(4, session.playbackRate + 0.05)) }
-        } label: {
-            Text("自定义速度")
-            Text("\(rate.formatted(.number.precision(.fractionLength(1...2))))×")
-        }
-        #if !os(macOS)
-        .menuActionDismissBehavior(.disabled)
-        #endif
+        Button("自定义速度") { playerPage = .customRate }
     }
 
     var chapterChoices: some View {
@@ -3789,7 +3948,7 @@ private extension PlaybackView {
 
     @ViewBuilder var audioChoices: some View {
         if !session.audioOptions.isEmpty {
-            #if os(tvOS)
+            #if os(tvOS) || os(macOS)
             ForEach(session.audioOptions.indices, id: \.self) { index in
                 let parts = session.menuAudioTitle(index, transcoding: transcodeBitrate != nil).components(separatedBy: " · ")
                 Toggle(isOn: Binding(get: { session.selectedAudioIndex == index }, set: { _ in session.selectAudio(index) })) {
@@ -3802,13 +3961,8 @@ private extension PlaybackView {
                 if let index { session.selectAudio(index) }
             })) {
                 ForEach(session.audioOptions.indices, id: \.self) { index in
-                    let name = session.audioOptions[index]
-                    let tracks = session.serverTracks.audio
-                    if transcodeBitrate == nil, tracks.count == session.audioOptions.count {
-                        Text(verbatim: PlaybackSession.audioLabel(tracks[index].title, detail: name)).tag(Optional(index))
-                    } else {
-                        Text(verbatim: name).tag(Optional(index))
-                    }
+                    Text(verbatim: session.menuAudioTitle(index, transcoding: transcodeBitrate != nil))
+                        .tag(Optional(index))
                 }
             }.pickerStyle(.inline)
             #endif
@@ -3884,6 +4038,7 @@ private extension PlaybackView {
         drawerNavigation.expanded = nil
         televisionBackHandledAt = Date()
         switch page {
+        case .customRate: televisionPlaybackFocus = .panel(.rate)
         case .danmaku, .danmakuDisplay: televisionPlaybackFocus = .panel(.danmaku)
         case .subtitles, .subtitleDisplay: televisionPlaybackFocus = .panel(.subtitles)
         default: televisionPlaybackFocus = .panel(.settings)
@@ -3895,7 +4050,11 @@ private extension PlaybackView {
 
     // Keep the playback surface mounted: its onDisappear tears down the session.
     @ViewBuilder private func pageContent(_ page: PlayerPage) -> some View {
-        if page == .mediaInfo {
+        if page == .customRate {
+            PlayerSettingsDrawer(dismiss: closePlayerPage) { close in
+                PlaybackRateEditor(rate: session.playbackRate, close: close, apply: session.setPlaybackRate)
+            }
+        } else if page == .mediaInfo {
             PlayerSettingsDrawer(dismiss: closePlayerPage) { _ in
                 MediaDetailsPanel(session: session, item: item, remoteID: currentEpisodeID,
                                   seriesID: episodeChoices.first?.remote?.seriesId)
@@ -3914,7 +4073,23 @@ private extension PlaybackView {
                 DanmakuDisplayPanel()
             }
         } else {
+            #if os(macOS)
+            if page == .subtitles || page == .danmaku {
+                GeometryReader { geo in
+                    Color.black.opacity(0.3).ignoresSafeArea().onTapGesture(perform: closePlayerPage)
+                    fullPlayerPage(page)
+                        .frame(width: min(480, max(0, geo.size.width - 48)),
+                               height: min(440, max(0, geo.size.height - 64)))
+                        .clipShape(RoundedRectangle(cornerRadius: 20))
+                        .shadow(radius: 20)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            } else {
+                fullPlayerPage(page)
+            }
+            #else
             fullPlayerPage(page)
+            #endif
         }
     }
 
@@ -3931,7 +4106,7 @@ private extension PlaybackView {
                         case .synopsis:
                             ScrollView { Text(item.serverSummary ?? item.metadata?.summary ?? "暂无简介".lucentLocalized).padding() }
                                 .navigationTitle("简介")
-                        case .skip, .danmakuDisplay, .subtitleDisplay: EmptyView()
+                        case .customRate, .skip, .danmakuDisplay, .subtitleDisplay: EmptyView()
                         case .subtitles, .danmaku, .mediaInfo: EmptyView()
                         }
                     }

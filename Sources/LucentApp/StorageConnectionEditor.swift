@@ -50,7 +50,7 @@ struct ServerAddressDraft {
 
 
 struct StorageConnectionEditor: View {
-    enum Kind { case smb, webDAV }
+    enum Kind { case smb, webDAV, ftp }
     @EnvironmentObject private var library: LibraryStore
     @StateObject private var discovery = SMBDiscovery()
     let kind: Kind
@@ -76,7 +76,7 @@ struct StorageConnectionEditor: View {
     @State private var checking = false
     @State private var shareRequest = UUID()
     @State private var error: String?
-    private var title: String { (existingID == nil ? "添加 " : "编辑 ") + (kind == .smb ? "SMB" : "WebDAV") }
+    private var title: String { (existingID == nil ? "添加 " : "编辑 ") + (kind == .smb ? "SMB" : (kind == .ftp ? "FTP" : "WebDAV")) }
     private var valid: Bool {
         !name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && !host.isEmpty &&
         (kind == .smb ? !share.isEmpty : address != nil)
@@ -84,7 +84,7 @@ struct StorageConnectionEditor: View {
     private var address: String? {
         let rawPort = port.trimmingCharacters(in:.whitespacesAndNewlines)
         guard rawPort.isEmpty || (Int(rawPort).map { (1...65535).contains($0) } == true) else { return nil }
-        var value = URLComponents(); value.scheme = https ? "https" : "http"
+        var value = URLComponents(); value.scheme = kind == .ftp ? "ftp" : (https ? "https" : "http")
         value.host = host.trimmingCharacters(in:.whitespacesAndNewlines)
         value.port = Int(rawPort)
         let trimmed = path.trimmingCharacters(in:.whitespacesAndNewlines)
@@ -132,21 +132,20 @@ struct StorageConnectionEditor: View {
             }
             Section("服务器地址") {
                 TextField("主机", text: $host, prompt: lucentFieldPrompt("主机", required: true))
-                if kind == .webDAV {
+                if kind != .smb {
                     TextField("路径", text: $path, prompt: lucentFieldPrompt("路径", required: false))
                     TextField("端口号", text: $port, prompt: lucentFieldPrompt("端口号", required: false))
-                    Toggle("HTTPS", isOn: $https).toggleStyle(.switch)
+                    if kind == .webDAV { Toggle("HTTPS", isOn: $https).toggleStyle(.switch) }
                 } else {
                     TextField("共享名称", text: $share, prompt: lucentFieldPrompt("共享名称", required: true))
                 }
             }
             Section("登录信息") {
                 TextField("用户名", text: $username, prompt: lucentFieldPrompt("用户名", required: false))
-                LabeledContent("密码") {
-                    LucentPasswordInput(text: $password, visible: $showPassword).privacySensitive()
-                }
+                MacPasswordField(text: $password, visible: $showPassword).privacySensitive()
                 if kind == .smb { TextField("域名", text: $domain, prompt: lucentFieldPrompt("域名", required: false)) }
             }
+            if kind == .ftp { Text("FTP 明文传输，仅限可信局域网。").foregroundStyle(.secondary) }
             if kind == .smb { Section { shareDiscovery } }
             Section { Toggle("允许云端同步", isOn: $syncAllowed).toggleStyle(.switch) }
             if let error { Section { Text(error).foregroundStyle(.red) } }
@@ -162,7 +161,7 @@ struct StorageConnectionEditor: View {
                     LucentFormField("协议") { Toggle("HTTPS",isOn:$https) }
                 }
                 LucentFormField("服务器地址") { TextField("服务器地址", text: $host, prompt: lucentFieldPrompt("服务器地址", required: true)).lucentURLInput() }
-                if kind == .webDAV {
+                if kind != .smb {
                         LucentFormField("路径") { TextField("路径", text: $path, prompt: lucentFieldPrompt("路径", required: false)) }
                 LucentFormField("端口号") { TextField("端口号", text: $port, prompt: lucentFieldPrompt("端口号", required: false)).lucentTimeInput() }
                 }
@@ -174,6 +173,7 @@ struct StorageConnectionEditor: View {
                     LucentPasswordInput(text: $password, visible: $showPassword).privacySensitive()
                     #endif
                 }
+                if kind == .ftp { Text("FTP 明文传输，仅限可信局域网。").foregroundStyle(.secondary) }
                 if kind == .smb {
                     LucentFormField("域名") { TextField("域名", text: $domain, prompt: lucentFieldPrompt("域名", required: false)) }
                     LucentFormField("共享名称") { TextField("共享名称", text: $share, prompt: lucentFieldPrompt("共享名称", required: true)) }
@@ -260,7 +260,11 @@ struct StorageConnectionEditor: View {
         .onAppear {
             guard !loaded else { return }; loaded = true
             if kind == .smb { discovery.start() }
-            guard let id = existingID else { name = kind == .smb ? "我的 SMB" : "我的 WebDAV"; return }
+            guard let id = existingID else {
+                if kind == .ftp { port = "21"; name = "我的 FTP" }
+                else { name = kind == .smb ? "我的 SMB" : "我的 WebDAV" }
+                return
+            }
             if kind == .smb, let source = library.smbSources.first(where: { $0.id == id }) {
                 name = source.name; host = source.host; share = source.share; username = source.username
                 domain = source.domain ?? ""; syncAllowed = source.syncAllowed != false
@@ -275,9 +279,10 @@ struct StorageConnectionEditor: View {
     }
     private func absorb(_ value: String) {
         guard value.contains("://"), let url = URLComponents(string:value), url.user == nil, url.password == nil,
-              let server = url.host, ["smb","http","https"].contains(url.scheme?.lowercased() ?? "") else { return }
+              let server = url.host, (kind == .ftp ? ["ftp"] : ["smb","http","https"]).contains(url.scheme?.lowercased() ?? "") else { return }
         host = server
-        if kind == .webDAV { https = url.scheme == "https"; port = url.port.map(String.init) ?? (https ? "443" : "80"); path = url.path }
+        if kind == .ftp { port = url.port.map(String.init) ?? "21"; path = url.path }
+        else if kind == .webDAV { https = url.scheme == "https"; port = url.port.map(String.init) ?? (https ? "443" : "80"); path = url.path }
         else if !url.path.isEmpty { share = url.path.trimmingCharacters(in:CharacterSet(charactersIn:"/")) }
     }
     private func findShares() {

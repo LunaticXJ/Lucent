@@ -146,7 +146,7 @@ struct LibraryView: View {
     @State private var pendingSourceRemoval: SourceRemoval?
     @State private var serverChecks: [UUID: ServerCheck] = [:]
     @State private var checkingServers: Set<UUID> = []
-    private enum SourceAddition { case folder, smb, webDAV, cloud, dlna, emby, fnos, zspace, ugreen, jellyfin, plex, libraryConfig }
+    private enum SourceAddition { case folder, smb, webDAV, ftp, cloud, dlna, emby, fnos, zspace, ugreen, jellyfin, plex, libraryConfig }
     private struct SourceRemoval: Identifiable {
         let id: UUID
         let name: String
@@ -182,6 +182,7 @@ struct LibraryView: View {
     @State private var browserUploadURL: URL?
     @State private var browserUploadServer: BrowserUploadServer?
     @State private var showSMB = false
+    @State private var addingFTP = false
     @State private var showWebDAV = false
     @State private var showJellyfin = false
     @State private var showEmby = false
@@ -859,7 +860,7 @@ struct LibraryView: View {
     }
 
     private func sourceChooser(_ scope: SourceChooserScope) -> some View {
-        MobileSourceChooser(title: scope == .storage ? "添加存储" : "配置/添加", showsDone: scope == .storage) {
+        MobileSourceChooser(title: scope == .storage ? "添加存储" : "配置/添加", showsDone: false) {
             if scope == .all {
                 Section {
                     additionRow("聚合媒体库",
@@ -880,6 +881,7 @@ struct LibraryView: View {
                     additionRow("本地文件夹", icon: "folder", choice: .folder)
                     additionRow("SMB 共享", icon: "externaldrive", choice: .smb)
                     additionRow("WebDAV", icon: "network", choice: .webDAV)
+                    additionRow("FTP", icon: "network", choice: .ftp)
                     additionRow("网盘", icon: "cloud", choice: .cloud)
                 }
             }
@@ -903,7 +905,7 @@ struct LibraryView: View {
             showLibraryConfig = true
         case .folder: showFolderImporter = true
         case .smb: showSMB = true
-        case .webDAV: showWebDAV = true
+        case .webDAV, .ftp: addingFTP = choice == .ftp; showWebDAV = true
         case .cloud:
             cloudProvider = .pan115
             clearCloudAuthorizationDraft()
@@ -2528,7 +2530,7 @@ struct LibraryView: View {
 
     private var webDAVSheet: some View {
         #if os(iOS)
-        StorageConnectionEditor(kind: .webDAV, close: { showWebDAV = false }).environmentObject(library)
+        StorageConnectionEditor(kind: addingFTP ? .ftp : .webDAV, close: { showWebDAV = false }).environmentObject(library)
         #else
         NavigationStack {
             Form {
@@ -2567,7 +2569,7 @@ struct LibraryView: View {
 
     private func webDAVCredentialsSheet(_ source: WebDAVSource) -> some View {
         #if os(iOS)
-        StorageConnectionEditor(kind: .webDAV, existingID: source.id, close: { editingWebDAV = nil }).environmentObject(library)
+        StorageConnectionEditor(kind: source.isFTP ? .ftp : .webDAV, existingID: source.id, close: { editingWebDAV = nil }).environmentObject(library)
         #else
         NavigationStack {
             Form {

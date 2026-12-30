@@ -47,6 +47,13 @@ enum NextEpisodePolicy {
     static let remainingKey = "lucent.player.nextEpisodeRemainingPercent"
     static let defaultRemaining = 5
 
+    static func shouldPrompt(position: Double, duration: Double, credits: [Range<Double>], remaining: Int) -> Bool {
+        if !credits.isEmpty {
+            return credits.contains { $0.contains(position) }
+        }
+        return shouldPrompt(position: position, duration: duration, inCredits: false, remaining: remaining)
+    }
+
     static func shouldPrompt(position: Double, duration: Double, inCredits: Bool, remaining: Int) -> Bool {
         guard position.isFinite, position > 0 else { return false }
         if inCredits { return true }
@@ -63,6 +70,7 @@ import SwiftUI
 struct PlaybackProgressSettings: View {
     @AppStorage(PlaybackProgressPolicy.minimumKey) private var minimum = 5.0
     @AppStorage(PlaybackProgressPolicy.completionKey) private var completed = 90.0
+    @AppStorage("lucent.player.continuousPlayback") private var continuous = true
     @AppStorage("lucent.player.nextEpisodePrompt") private var nextPrompt = true
     @AppStorage(NextEpisodePolicy.remainingKey) private var remaining = NextEpisodePolicy.defaultRemaining
     var body: some View {
@@ -78,13 +86,14 @@ struct PlaybackProgressSettings: View {
                 .tvSettingHelp("视为播放完成", "达到完成比例后标记为已看完，下次从头播放。")
             } footer: { TVSettingsFormFooter("低于开始比例时不保存续播点；达到完成比例后标记已看完，下次从头播放。") }
             Section {
+                Toggle("连续播放下一集", isOn: $continuous)
                 Toggle("片尾提示下一集", isOn: $nextPrompt)
                 if nextPrompt {
-                    LucentSettingsPicker("剩余时长比例", selection: $remaining, value: Text("\(remaining)%")) {
+                    LucentSettingsPicker("未识别片尾时的剩余比例", selection: $remaining, value: Text("\(remaining)%")) {
                         ForEach([1, 2, 3, 5, 10, 15, 20], id: \.self) { Text("\($0)%").tag($0) }
                     }
                 }
-            } footer: { TVSettingsFormFooter("进入片尾或达到剩余比例时提示。关闭提示不影响播完后自动连播。") }
+            } footer: { TVSettingsFormFooter("优先按片尾开始时间提示。没有片尾标记时使用剩余比例。") }
         }
             .modifier(LucentSettingsPageStyle())
         .navigationTitle("进度记忆")

@@ -168,4 +168,105 @@ struct MobileServerCatalogView: View {
         }
     }
 }
+
+/// The same poster and navigation path as the mobile server catalog, with
+/// the library's secondary-page column count (including iPad).
+struct MobilePersonGrid: View {
+    @Binding var sort: WorksSort
+    @EnvironmentObject private var library: LibraryStore
+    let title: String
+    let catalog: String
+    let items: [JellyfinItem]
+    let plex: [PlexItem]
+    @State private var selected: UUID?
+    @State private var folder: String?
+    @State private var folderItems: [PlexItem]?
+    @State private var folderError = false
+
+    private var sourceID: UUID? {
+        catalog.split(separator: ":").last.flatMap { UUID(uuidString: String($0)) }
+    }
+
+    private func request(_ item: JellyfinItem, _ id: UUID) -> URLRequest? {
+        if let source = library.embySources.first(where: { $0.id == id }),
+           let token = try? KeychainPasswordStore.embyToken(for: id) {
+            return EmbyClient.posterRequest(source: source, token: token, itemID: item.id, maxWidth: LucentUI.catalogPosterRequestWidth)
+        }
+        if let source = library.jellyfinSources.first(where: { $0.id == id }),
+           let token = try? KeychainPasswordStore.jellyfinToken(for: id) {
+            return JellyfinClient.posterRequest(source: source, token: token, itemID: item.id, maxWidth: LucentUI.catalogPosterRequestWidth)
+        }
+        return nil
+    }
+
+    var body: some View {
+        ScrollView {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top),
+                                     count: LucentUI.libraryColumnCount), alignment: .leading, spacing: 22) {
+                if let id = sourceID {
+                    ForEach(items, id: \.id) { item in
+                        Button {
+                            selected = catalog.hasPrefix("emby:") ? library.openEmbyItem(sourceID: id, remote: item).id
+                                : library.openJellyfinItem(sourceID: id, remote: item).id
+                        } label: {
+                            CatalogPosterLabel(title: item.name, year: item.displayYearText) {
+                                ServerPoster(request: request(item, id), cacheKey: "\(catalog)|\(item.id)")
+                            }
+                        }.buttonStyle(.plain)
+                    }
+                    if let source = library.plexSources.first(where: { $0.id == id }),
+                       let token = try? KeychainPasswordStore.plexToken(for: id) {
+                        ForEach(plex, id: \.ratingKey) { item in
+                            Button {
+                                if item.type == "show" || item.type == "season" { folder = item.ratingKey }
+                                else { selected = library.openPlexItem(sourceID: id, remote: item)?.id }
+                            } label: {
+                                CatalogPosterLabel(title: item.title, year: item.year.map(String.init)) {
+                                    ServerPoster(request: item.thumb.flatMap {
+                                        PlexClient.posterRequest(source: source, token: token, thumb: $0)
+                                    }, cacheKey: "\(catalog)|\(item.ratingKey)")
+                                }
+                            }.buttonStyle(.plain)
+                        }
+                    }
+                }
+            }.padding(.horizontal, 20).padding(.top, 18).padding(.bottom, 32)
+        }
+        .navigationTitle(title)
+        .toolbar { if !items.isEmpty || plex.contains(where: { $0.type == "show" || $0.type == "movie" }) { ToolbarItem(placement: .topBarTrailing) { WorksSortMenu(sort: $sort) } } }.navigationBarTitleDisplayMode(.inline)
+        .navigationDestination(item: $selected) { id in
+            MediaDetailView(itemID: id, onBack: { selected = nil }).environmentObject(library)
+        }
+        .navigationDestination(item: $folder) { key in
+            Group {
+                if let folderItems {
+                    MobilePersonGrid(sort: .constant(WorksSort()), title: plex.first { $0.ratingKey == key }?.title ?? title,
+                                     catalog: catalog, items: [], plex: folderItems)
+                } else if folderError {
+                    LucentStateView(title: "无法读取服务器内容", symbol: "wifi.exclamationmark")
+                } else {
+                    LucentLoadingView(title: "正在读取服务器内容…")
+                }
+            }.task(id: key) {
+                folderItems = nil
+                folderError = false
+                do {
+                    guard let id = sourceID, let source = library.plexSources.first(where: { $0.id == id }),
+                          let token = try KeychainPasswordStore.plexToken(for: id) else { throw URLError(.userAuthenticationRequired) }
+                    var children: [PlexItem] = []
+                    var seen = Set<String>()
+                    while true {
+                        try Task.checkCancellation()
+                        let page = try await PlexClient.catalogPage(source: source, token: token, parentKey: key, start: children.count)
+                        let fresh = page.filter { seen.insert($0.ratingKey).inserted }
+                        children += fresh
+                        if fresh.isEmpty || page.count < 60 { break }
+                    }
+                    guard !Task.isCancelled else { return }
+                    folderItems = children
+                } catch { if !Task.isCancelled { folderError = true } }
+            }
+        }
+    }
+}
 #endif

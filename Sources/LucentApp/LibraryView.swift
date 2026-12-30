@@ -784,7 +784,12 @@ struct LibraryView: View {
         library.localCatalogCards.filter { $0.identity?.seriesName != nil }.count
     }
     private var libraryBannerCard: some View {
-        Button {
+        let needsSetup = !library.aggregateLibraryConfigured && library.activeProfile?.isChild != true
+        return Button {
+            if needsSetup {
+                showLibraryConfig = true
+                return
+            }
             selectedHomeCatalog = "library"
             mobileTab = .home
         } label: {
@@ -797,7 +802,7 @@ struct LibraryView: View {
                             .accessibilityLabel(library.aggregateLibraryConfigured ? "已配置" : "未配置")
                     }
                     SourceCardStatistics(counts: (libraryMovieCount, librarySeriesCount))
-                    Label("浏览媒体库", systemImage: "arrow.right")
+                    Label(needsSetup ? "配置媒体库" : "浏览媒体库", systemImage: "arrow.right")
                         .font(.caption.weight(.medium)).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)

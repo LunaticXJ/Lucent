@@ -39,14 +39,15 @@ enum DanmakuParser {
             guard parser.parse() else { throw DanmakuError.invalidFile }
             values = delegate.values
         } else {
-            struct Entry: Decodable { let p: String; let m: String }
+            struct Entry: Decodable { let p: String?; let m: String? }
             struct Response: Decodable { let comments: [Entry] }
             let result = try JSONDecoder().decode(Response.self, from: data)
             values = result.comments.prefix(100_000).compactMap { entry in
-                let fields = entry.p.split(separator: ",", omittingEmptySubsequences: false)
+                guard let parameters = entry.p, let message = entry.m else { return nil }
+                let fields = parameters.split(separator: ",", omittingEmptySubsequences: false)
                 guard fields.count >= 3, let time = Double(fields[0]), let mode = Int(fields[1]),
                       let color = UInt32(fields[2]) else { return nil }
-                return validated(time: time, text: entry.m, color: color, mode: mode)
+                return validated(time: time, text: message, color: color, mode: mode)
             }
         }
         var seen = Set<String>()
@@ -115,6 +116,7 @@ enum DanmakuError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .credentials: "弹弹play 官方源未配置，请配置自定义弹幕服务器。"
+        case .request(429): "弹幕源请求过于频繁（429），请稍后再试。"
         case .request(let code): "弹幕请求失败（\(code)），请检查服务授权或稍后再试。"
         case .invalidFile: "弹幕文件无效或超过 15 MB，支持弹弹play JSON 和 Bilibili XML。"
         case .noComments: "没有可显示的弹幕。"
@@ -191,6 +193,12 @@ enum DandanplayClient {
                     .replacingOccurrences(of: #"^\s*(?:【[^】]+】\s*|\[[^\]]+\]\s*)+"#, with: "", options: .regularExpression)
                 let seriesPrefix = normalized(candidate.anime.replacingOccurrences(of: suffix, with: "", options: [.regularExpression, .caseInsensitive]))
                 let compactLabel = normalized(label)
+                if titles.contains(seriesPrefix) || candidate.anime == preferredTitle {
+                    let numbered = #"第\s*0*\#(number)\s*[集话話回]"#
+                    if label.range(of: numbered, options: .regularExpression) != nil { return true }
+                }
+                if normalized(candidate.anime) == normalized(preferredTitle ?? ""), !candidate.anime.isEmpty,
+                   compactLabel.hasSuffix("第" + String(number) + "集") { return true }
                 if titles.contains(seriesPrefix) {
                     for prefix in [seriesPrefix, normalized(series)] where compactLabel.hasPrefix(prefix) {
                         if compactLabel.dropFirst(prefix.count).range(of: #"^第0*\#(number)[集话話回]"#, options: .regularExpression) != nil {
@@ -204,18 +212,32 @@ enum DandanplayClient {
                 return episodeName == normalized(label) && episodeName?.isEmpty == false
             }
             let query = season == 1 ? series : seasonTitles[0]
-            var results = try await search(query, episode: number, server: server)
+            var results: [Episode]
+            do { results = try await search(query, episode: number, server: server) }
+            catch DanmakuError.request(400) { results = [] }
+            catch DanmakuError.request(404) { results = [] }
             if results.isEmpty, season != 1 {
                 results = try await search(season == 0 ? series : seasonTitles[1], episode: number, server: server)
             }
-            let episodes = results.filter(matchesEpisode)
+            var episodes = results.filter(matchesEpisode)
+            if episodes.isEmpty, number > 0 {
+                // Some compatible endpoints interpret the episode filter as a literal title.
+                let all = try await search(query, server: server)
+                episodes = all.filter(matchesEpisode)
+            }
             if let preferredTitle,
                let preferred = episodes.first(where: { normalized($0.anime) == normalized(preferredTitle) }) {
                 return preferred
             }
             let exact = episodes.filter { titles.contains(normalized($0.anime)) }
             if exact.count == 1 { return exact.first }
-            guard exact.isEmpty else { return nil }
+            // Providers frequently offer the same episode from several sites.
+            // Only resolve duplicates when their episode labels agree on the number.
+            if exact.count > 1 {
+                return exact.first { candidate in
+                    candidate.title.range(of: #"第\s*0*\#(number)\s*[集话話回]"#, options: .regularExpression) != nil
+                }
+            }
 
             // Aggregators append release year, category and upstream provider to the series title.
             return episodes.first { candidate in
@@ -267,26 +289,69 @@ enum DandanplayClient {
             }
         }
     }
+    static let cacheLifetime: TimeInterval = 24 * 3600
+
+    private struct StoredEpisode: Codable, Sendable {
+        let id: Int64
+        let title: String
+    }
+
+    static func episodeListURL(server: Server, anime: String) -> URL {
+        let key = [server.id, server.baseURL.absoluteString, anime].joined(separator: "\u{0}")
+        let hash = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
+        return cacheURL("Series").appendingPathComponent(hash + ".json")
+    }
+
+    static func cachedEpisodes(server: Server, anime: String) -> (episodes: [Episode], fresh: Bool)? {
+        let url = episodeListURL(server: server, anime: anime)
+        guard let date = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+              let data = try? Data(contentsOf: url),
+              let rows = try? JSONDecoder().decode([StoredEpisode].self, from: data), !rows.isEmpty else { return nil }
+        let age = Date().timeIntervalSince(date)
+        return (rows.map { Episode(id: $0.id, anime: anime, title: $0.title, server: server) },
+                age >= 0 && age < cacheLifetime)
+    }
+
+    static func saveEpisodes(_ episodes: [Episode], server: Server, anime: String) {
+        let rows = episodes.filter { $0.server == server && $0.anime == anime }
+            .map { StoredEpisode(id: $0.id, title: $0.title) }
+        guard !rows.isEmpty, let data = try? JSONEncoder().encode(rows) else { return }
+        DanmakuCache.store(data, at: episodeListURL(server: server, anime: anime))
+    }
+
     static func comments(episodeID: Int64, server: Server = .official) async throws -> Data {
         let cache = commentsCacheURL(episodeID: episodeID, server: server)
         if let date = try? cache.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
-           Date().timeIntervalSince(date) < 24 * 3600, let data = try? Data(contentsOf: cache),
+           Date().timeIntervalSince(date) < cacheLifetime, let data = try? Data(contentsOf: cache),
            (try? DanmakuParser.parse(data).isEmpty) == false { return data }
-        let data = try await fetch(path: "comment/\(episodeID)", parameters: [.init(name: "withRelated", value: "true"), .init(name: "format", value: "json")], server: server)
-        guard !(try DanmakuParser.parse(data)).isEmpty else { throw DanmakuError.noComments }
+        let path = "comment/\(episodeID)"
+        let data: Data
+        do {
+            let primary = try await fetch(path: path, parameters: [.init(name: "withRelated", value: "true"), .init(name: "format", value: "json")], server: server)
+            guard !(try DanmakuParser.parse(primary)).isEmpty else { throw DanmakuError.noComments }
+            data = primary
+        } catch {
+            try Task.checkCancellation()
+            guard !server.isOfficial else { throw error }
+            if case DanmakuError.request(let code) = error, ![400, 406, 415, 422].contains(code) { throw error }
+            if error is URLError { throw error }
+            let alternate = try await fetch(path: path, parameters: [.init(name: "withRelated", value: "false"), .init(name: "format", value: "xml")], server: server)
+            guard !(try DanmakuParser.parse(alternate)).isEmpty else { throw DanmakuError.noComments }
+            data = alternate
+        }
         if DanmakuCache.store(data, at: cache) { trimCache(keeping: cache) }
         return data
     }
     private static func trimCache(keeping current: URL) {
         let files = (try? FileManager.default.contentsOfDirectory(at: current.deletingLastPathComponent(),
             includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey], options: .skipsHiddenFiles)) ?? []
-        let entries = files.compactMap { url -> (URL, Int, Date)? in
+        let entries = files.filter { $0.pathExtension == "json" }.compactMap { url -> (URL, Int, Date)? in
             guard let info = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]) else { return nil }
             return (url, info.fileSize ?? 0, info.contentModificationDate ?? .distantPast)
         }.sorted { $0.2 < $1.2 }
         var bytes = entries.reduce(0) { $0 + $1.1 }
         for (url, size, date) in entries where url != current {
-            if bytes > 100 * 1024 * 1024 || Date().timeIntervalSince(date) > 24 * 3600 {
+            if bytes > 100 * 1024 * 1024 || Date().timeIntervalSince(date) > cacheLifetime {
                 if (try? FileManager.default.removeItem(at: url)) != nil { bytes -= size }
             }
         }

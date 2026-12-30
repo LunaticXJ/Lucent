@@ -3945,6 +3945,12 @@ extension LibraryStore {
         save()
     }
 
+    func localPersonWorks(_ id: Int) async -> Set<UUID> {
+        if let database, let matches = try? await database.works(personID: id) { return matches }
+        // JSON fallback uses the same identity as the SQLite index.
+        return Set(localLibraryItems.filter { $0.metadata?.cast?.contains { $0.id == id } == true }.map(\.id))
+    }
+
     var localCatalogCards: [MediaItem] { LocalCatalogIndex(files: localLibraryItems).cards }
 
     var aggregateLibraryConfigured: Bool { localLibraryItems.contains(where: LocalCatalogIndex.includes) }

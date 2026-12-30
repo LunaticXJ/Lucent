@@ -218,7 +218,7 @@ enum CloudUserPreferences {
     static let keys: Set<String> = [
         "lucent.appearance.theme", "lucent.home.collapseDock", "lucent.home.selectedCatalog",
         "lucent.library.autoScanInterval", "lucent.playback.atmosLayout",
-        "lucent.autoSkipSegments", "lucent.subtitleFontScale", "lucent.subtitleBackgroundOpacity",
+        "lucent.skip.introMode", "lucent.skip.creditsMode", "lucent.player.continuousPlayback", "lucent.autoSkipSegments", "lucent.subtitleFontScale", "lucent.subtitleBackgroundOpacity",
         "lucent.subtitleHDRBrightness", "lucent.danmaku.hdrBrightness",
         "lucent.player.controlsAutoHideDelay", "lucent.player.seekPreview", "lucent.player.preciseSeek", "lucent.player.seekInterval",
         "lucent.player.showRemainingTime", "lucent.player.videoScaleMode", "lucent.player.nextEpisodePrompt", NextEpisodePolicy.remainingKey,

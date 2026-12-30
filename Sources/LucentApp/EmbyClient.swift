@@ -610,6 +610,14 @@ enum EmbyClient {
         return components?.url
     }
 
+    static func personWorks(source: EmbySource, token: String, person: PersonCreditRoute, sort: WorksSort) async throws -> [JellyfinItem] {
+        let request = try makeRequest(baseAddress: source.baseAddress, path: "Users/\(source.userID)/Items", token: token)
+        return try await PersonCreditRoute.fetchWorks(request: request, userID: source.userID, person: person, sortBy: sort.option.rawValue, ascending: sort.ascending) { request in
+            let page = try JSONDecoder().decode(Page.self, from: await fetch(request))
+            return (page.items, page.totalRecordCount)
+        }
+    }
+
     private static func makeRequest(baseAddress: String, path: String, token: String) throws -> URLRequest {
         guard let base = URL(string: baseAddress) else { throw EmbyError.invalidResponse }
         var request = URLRequest(url: base.appendingPathComponent(path))
@@ -656,6 +664,7 @@ enum ServerDetailClient {
         else { throw EmbyError.invalidResponse }
         components.queryItems = [
             URLQueryItem(name: "UserId", value: userID),
+            URLQueryItem(name: "Fields", value: "ProductionYear,PremiereDate,ProviderIds"),
             URLQueryItem(name: "Limit", value: "16")
         ]
         guard let url = components.url else { throw EmbyError.invalidResponse }

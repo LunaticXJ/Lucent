@@ -13,6 +13,7 @@ private struct ServerPlaybackVersion: Identifiable {
     let plexPartKey: String?
     let plexPartID: Int?
     let plexMediaIndex: Int?
+    var mediaSource: JellyfinItem.MediaSource? = nil
     let streams: [JellyfinItem.MediaSource.Stream]
     let plexStreams: [PlexItem.MediaEntry.Part.Stream]
     let container: String?
@@ -34,6 +35,223 @@ private extension MediaItem {
         switch location {
         case .jellyfinItem, .embyItem, .plexItem: true
         default: false
+        }
+    }
+}
+
+/// Person identifiers are local to a single server (or to the TMDB catalog).
+struct PersonCreditRoute: Hashable, Sendable {
+    enum Origin: Hashable, Sendable {
+        case local, emby(UUID), jellyfin(UUID), plex(UUID)
+    }
+    let origin: Origin
+    let key: String
+    let name: String
+    let plexFilter: String
+    var tmdbID: Int? { Int(key.hasPrefix("tmdb-") ? String(key.dropFirst(5)) : key) }
+
+    init(person: JellyfinItem.Person, item: MediaItem) {
+        name = person.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let raw = person.id?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let fields = raw.split(separator: ":")
+        plexFilter = fields.count == 3 && fields.first == "plex" ? String(fields[1]) : "actor"
+        key = fields.count == 3 && fields.first == "plex" ? String(fields[2]) : raw
+        switch item.location {
+        case .embyItem(let id, _): origin = .emby(id)
+        case .jellyfinItem(let id, _): origin = .jellyfin(id)
+        case .plexItem(let id, _, _): origin = .plex(id)
+        default: origin = .local
+        }
+    }
+
+    // Match Swiftfin's person filter, scoped to the active server user.
+    // A TMDB supplement has a different ID space; resolve it before querying.
+    static func fetchWorks(request: URLRequest, userID: String, person: Self, sortBy: String = "DateCreated", ascending: Bool = false,
+                           page: @Sendable (URLRequest) async throws -> ([JellyfinItem], Int)) async throws -> [JellyfinItem] {
+        guard let url = request.url, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            throw URLError(.badURL)
+        }
+        var request = request
+        var id = person.key
+        if id.isEmpty || id.hasPrefix("tmdb-") {
+            let base = url.deletingLastPathComponent()
+            let peopleURL = url.path.hasSuffix("/Users/" + userID + "/Items")
+                ? base.deletingLastPathComponent().deletingLastPathComponent() : base
+            guard var lookup = URLComponents(url: peopleURL.appendingPathComponent("Persons"), resolvingAgainstBaseURL: false) else {
+                throw URLError(.badURL)
+            }
+            lookup.queryItems = [.init(name: "UserId", value: userID), .init(name: "SearchTerm", value: person.name),
+                                 .init(name: "Fields", value: "ProviderIds"), .init(name: "Limit", value: "100")]
+            var search = request
+            search.url = lookup.url
+            let matches = try await page(search).0.filter { entry in
+                if let target = person.tmdbID {
+                    return entry.providerIds?.first { $0.key.lowercased() == "tmdb" }?.value == String(target)
+                }
+                return entry.name == person.name
+            }
+            guard matches.count == 1 else { throw URLError(.resourceUnavailable) }
+            id = matches[0].id
+        }
+        guard !id.isEmpty else { throw URLError(.badServerResponse) }
+        var result: [JellyfinItem] = []
+        var seen = Set<String>()
+        var offset = 0
+        while true {
+            try Task.checkCancellation()
+            parts.queryItems = [
+                .init(name: "UserId", value: userID), .init(name: "PersonIds", value: id),
+                .init(name: "Recursive", value: "true"), .init(name: "IncludeItemTypes", value: "Movie,Series"),
+                .init(name: "Fields", value: "ProviderIds,Genres,Overview,ProductionYear,CommunityRating"),
+                .init(name: "EnableUserData", value: "true"), .init(name: "SortBy", value: sortBy),
+                .init(name: "SortOrder", value: ascending ? "Ascending" : "Descending"), .init(name: "StartIndex", value: String(offset)),
+                .init(name: "Limit", value: "80")
+            ]
+            request.url = parts.url
+            let (items, total) = try await page(request)
+            let before = result.count
+            result += items.filter { ($0.type == "Movie" || $0.type == "Series") && seen.insert($0.id).inserted }
+            offset += items.count
+            if items.isEmpty || before == result.count || offset >= total { break }
+        }
+        return result
+    }
+}
+
+extension LibraryStore {
+    func plexPeople(for item: MediaItem) async -> [JellyfinItem.Person] {
+        guard case .plexItem(let id, let key, _) = item.location,
+              let source = plexSources.first(where: { $0.id == id }),
+              let token = try? KeychainPasswordStore.plexToken(for: id),
+              let movie = try? await PlexClient.item(source: source, token: token, ratingKey: key) else { return [] }
+        var seen = Set<Int>()
+        var result: [JellyfinItem.Person] = []
+        for (filter, credits) in [("director", movie.Director), ("writer", movie.Writer), ("actor", movie.Role)] {
+            for credit in credits ?? [] {
+                guard let name = credit.tag, !name.isEmpty, let personID = credit.id, seen.insert(personID).inserted else { continue }
+                let role = filter == "director" ? "导演".lucentLocalized : filter == "writer" ? "编剧".lucentLocalized : credit.role
+                result.append(.init(id: "plex:\(filter):\(personID)", name: name, role: role, primaryImageTag: nil))
+            }
+        }
+        return result
+    }
+}
+
+struct WorksSort: Hashable, Sendable {
+    var option: EmbyClient.BrowseSort = .added
+    var ascending = false
+    var isPlex = false
+    var options: [EmbyClient.BrowseSort] {
+        EmbyClient.BrowseSort.mixedOptions.filter { !isPlex || $0 != .critics }
+    }
+    mutating func choose(_ value: EmbyClient.BrowseSort) {
+        if option == value && value != .random { ascending.toggle() }
+        option = value
+    }
+}
+
+struct WorksSortMenu: View {
+    @Binding var sort: WorksSort
+    var body: some View {
+        Menu {
+            SwiftUI.Section {
+                ForEach(sort.options) { option in
+                    let direction = sort.option == option && option != .random ? (sort.ascending ? " ↑" : " ↓") : ""
+                    Toggle(isOn: Binding(get: { sort.option == option }, set: { _ in sort.choose(option) })) {
+                        Text(option.title.lucentLocalized + direction)
+                    }
+                }
+            } header: { Text("排序") }
+        } label: {
+            Image(systemName: "line.3.horizontal.decrease").font(.system(size: 19, weight: .medium))
+        }
+        .buttonStyle(.automatic)
+        .accessibilityLabel("排序")
+    }
+}
+
+private struct PersonWorksPage: View {
+    @State private var sort: WorksSort
+    init(person: PersonCreditRoute) {
+        self.person = person
+        var initial = WorksSort()
+        if case .plex = person.origin { initial.isPlex = true }
+        _sort = State(initialValue: initial)
+    }
+    @EnvironmentObject private var library: LibraryStore
+    let person: PersonCreditRoute
+    @State private var localIDs: Set<UUID>?
+    @State private var remote: [JellyfinItem] = []
+    @State private var plex: [PlexItem] = []
+    @State private var catalogID = ""
+    @State private var failed = false
+    @State private var loading = true
+    @State private var retry = 0
+    var body: some View {
+        ZStack {
+            #if os(tvOS)
+            TVAmbientBackground().ignoresSafeArea()
+            #endif
+            if let localIDs {
+                LocalCatalogCollectionView(collection: .all, detailPresented: .constant(false),
+                                           personName: person.name, personItems: localIDs)
+            } else if loading {
+                LucentLoadingView(title: "正在读取内容").frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if failed {
+                LucentStateView(title: "无法读取服务器内容", symbol: "wifi.exclamationmark", actionTitle: "重试") { retry += 1 }
+            } else if remote.isEmpty && plex.isEmpty {
+                LucentStateView(title: "暂无影片", symbol: "film", message: person.name)
+            } else {
+                serverGrid
+            }
+        }
+        #if os(tvOS)
+        .toolbar(.hidden, for: .navigationBar)
+        .toolbar(.hidden, for: .tabBar)
+        #endif
+        .task(id: retry) { await load() }
+        .onChange(of: sort) { _, _ in retry += 1 }
+    }
+
+    @ViewBuilder private var serverGrid: some View {
+        #if os(iOS)
+        MobilePersonGrid(sort: $sort, title: person.name, catalog: catalogID, items: remote, plex: plex)
+        #else
+        let catalog = NativeCatalog(id: catalogID, name: person.name, asset: nil)
+        let entries = remote.map { NativeMediaEntry(catalog: catalog, remote: $0, plex: nil, local: nil) }
+            + plex.map { NativeMediaEntry(catalog: catalog, remote: nil, plex: $0, local: nil) }
+        NativeShelfGrid(shelf: NativeShelf(id: "person:" + catalogID + ":" + person.key, title: person.name, entries: entries), worksSort: $sort)
+        #endif
+    }
+
+    private func load() async {
+        loading = remote.isEmpty && plex.isEmpty
+        failed = false
+        defer { if !Task.isCancelled { loading = false } }
+        do {
+            switch person.origin {
+            case .local:
+                guard let id = person.tmdbID, id > 0 else { throw URLError(.resourceUnavailable) }
+                localIDs = await library.localPersonWorks(id)
+            case .emby(let id):
+                guard let source = library.embySources.first(where: { $0.id == id }),
+                      let token = try KeychainPasswordStore.embyToken(for: id) else { throw URLError(.userAuthenticationRequired) }
+                catalogID = "emby:" + id.uuidString
+                remote = try await EmbyClient.personWorks(source: source, token: token, person: person, sort: sort)
+            case .jellyfin(let id):
+                guard let source = library.jellyfinSources.first(where: { $0.id == id }),
+                      let token = try KeychainPasswordStore.jellyfinToken(for: id) else { throw URLError(.userAuthenticationRequired) }
+                catalogID = "jellyfin:" + id.uuidString
+                remote = try await JellyfinClient.personWorks(source: source, token: token, person: person, sort: sort)
+            case .plex(let id):
+                guard let source = library.plexSources.first(where: { $0.id == id }),
+                      let token = try KeychainPasswordStore.plexToken(for: id) else { throw URLError(.userAuthenticationRequired) }
+                catalogID = "plex:" + id.uuidString
+                plex = try await PlexClient.personWorks(source: source, token: token, person: person, sort: sort)
+            }
+        } catch {
+            guard !Task.isCancelled else { return }
+            failed = true
         }
     }
 }
@@ -65,6 +283,7 @@ struct MediaDetailView: View {
     @State private var advancedDetailItem: MediaItem?
     @State private var similarItemID: UUID?
     let itemID: UUID
+    @State private var selectedPerson: PersonCreditRoute?
     var onBack: (() -> Void)? = nil
 
     private var item: MediaItem? { library.visibleItems.first { $0.id == itemID } }
@@ -77,7 +296,7 @@ struct MediaDetailView: View {
             Group {
                 if let item {
                     if item.identity?.seriesName != nil {
-                        SeriesDetailView(item: item, onPlay: { selected in
+                        SeriesDetailView(showPerson: { selectedPerson = PersonCreditRoute(person: $0, item: item) }, item: item, onPlay: { selected in
                             selectedServerMediaSourceID = nil
                             selectedPlexPartID = nil
                             selectedPlexMediaIndex = 0
@@ -89,7 +308,7 @@ struct MediaDetailView: View {
                         }, onMore: { selected in advancedDetailItem = selected }, similarItemID: $similarItemID, onBack: goBack)
 
                     } else {
-                        MovieDetailView(item: item, onPlay: { selected in
+                        MovieDetailView(showPerson: { selectedPerson = PersonCreditRoute(person: $0, item: item) }, item: item, onPlay: { selected in
                             selectedServerMediaSourceID = nil
                             selectedPlexPartID = nil
                             selectedPlexMediaIndex = 0
@@ -116,6 +335,9 @@ struct MediaDetailView: View {
             .toolbar(.hidden, for: .navigationBar)
             .toolbar(.hidden, for: .tabBar)
             #endif
+            .lucentMediaDestination(item: $selectedPerson) { person in
+                PersonWorksPage(person: person).environmentObject(library).lucentSecondaryPage()
+            }
             .lucentMediaDestination(item: $similarItemID) { id in
                 MediaDetailView(itemID: id, onBack: { similarItemID = nil })
             }
@@ -452,8 +674,13 @@ struct MediaDetailView: View {
                                 VStack(alignment: .leading, spacing: 8) {
                                     Text("演职员").font(.title3.bold())
                                     ForEach(Array(cast.prefix(12))) { person in
-                                        Text(person.character.map { "\(person.name) · \($0)" } ?? person.name)
-                                            .font(.subheadline)
+                                        Button {
+                                            selectedPerson = PersonCreditRoute(person: .init(id: "tmdb-" + String(person.id), name: person.name,
+                                                                                         role: person.character, primaryImageTag: nil), item: item)
+                                        } label: {
+                                            Text(person.character.map { "\(person.name) · \($0)" } ?? person.name)
+                                                .font(.subheadline)
+                                        }.buttonStyle(.plain)
                                     }
                                 }
                             }
@@ -577,7 +804,7 @@ struct MediaDetailView: View {
                     return ServerPlaybackVersion(id: id,
                         title: source.name ?? "版本 \(index + 1) · \(source.container ?? "视频")",
                         mediaSourceID: id, plexPartKey: nil, plexPartID: nil,
-                        plexMediaIndex: nil, streams: source.mediaStreams ?? [], plexStreams: [],
+                        plexMediaIndex: nil, mediaSource: source, streams: source.mediaStreams ?? [], plexStreams: [],
                         container: source.container, features: features(for: source))
                 }
             case .embyItem(let sourceID, let itemID):
@@ -589,7 +816,7 @@ struct MediaDetailView: View {
                     return ServerPlaybackVersion(id: id,
                         title: source.name ?? "版本 \(index + 1) · \(source.container ?? "视频")",
                         mediaSourceID: id, plexPartKey: nil, plexPartID: nil,
-                        plexMediaIndex: nil, streams: source.mediaStreams ?? [], plexStreams: [],
+                        plexMediaIndex: nil, mediaSource: source, streams: source.mediaStreams ?? [], plexStreams: [],
                         container: source.container, features: features(for: source))
                 }
             case .plexItem(let sourceID, let ratingKey, _):
@@ -666,15 +893,16 @@ struct MediaDetailView: View {
         if case .plexItem = item.location {
             return ServerPlaybackTracks(
                 audio: version.plexStreams.filter { $0.streamType == 2 }.compactMap { stream in
-                    stream.id.map { ServerPlaybackTrack(id: $0, title: stream.displayTitle ?? stream.language ?? "音轨 \($0)") }
+                    stream.id.map { ServerPlaybackTrack(id: $0, title: PlaybackSession.audioLabel(stream.title, detail: stream.displayTitle ?? stream.language ?? "音轨 \($0)")) }
                 },
                 subtitles: version.plexStreams.filter { $0.streamType == 3 }.compactMap { stream in
                     stream.id.map { ServerPlaybackTrack(id: $0, title: stream.displayTitle ?? stream.language ?? "字幕 \($0)") }
                 })
         }
         return ServerPlaybackTracks(
+            mediaSource: version.mediaSource,
             audio: version.streams.filter { $0.type == "Audio" }.compactMap { stream in
-                stream.index.map { ServerPlaybackTrack(id: $0, title: stream.displayTitle ?? stream.language ?? "音轨 \($0)") }
+                stream.index.map { ServerPlaybackTrack(id: $0, title: PlaybackSession.audioLabel(stream.title, detail: stream.displayTitle ?? stream.language ?? "音轨 \($0)")) }
             },
             subtitles: version.streams.filter { $0.type == "Subtitle" }.compactMap { stream in
                 stream.index.map { ServerPlaybackTrack(id: $0, title: stream.displayTitle ?? stream.language ?? "字幕 \($0)") }

@@ -30,11 +30,19 @@ final class TopShelfProvider: TVTopShelfContentProvider {
     }
 
     private func emptyArtwork(in directory: URL) -> TVTopShelfInsetContent? {
-        guard let image = RecentTopShelf.emptyArtwork(in: directory),
-              let homeURL = RecentTopShelf.homeURL else { return nil }
-        let item = TVTopShelfItem(identifier: image.deletingPathExtension().lastPathComponent)
-        item.setImageURL(image, for: .screenScale1x)
-        item.setImageURL(image, for: .screenScale2x)
+        guard let homeURL = RecentTopShelf.homeURL else { return nil }
+        let item: TVTopShelfItem
+        if let image = RecentTopShelf.emptyArtwork(in: directory) {
+            item = TVTopShelfItem(identifier: image.deletingPathExtension().lastPathComponent)
+            item.setImageURL(image, for: .screenScale1x)
+            item.setImageURL(image, for: .screenScale2x)
+        } else {
+            guard let standard = Bundle.main.url(forResource: "LucentBanner-1x", withExtension: "png"),
+                  let retina = Bundle.main.url(forResource: "LucentBanner-2x", withExtension: "png") else { return nil }
+            item = TVTopShelfItem(identifier: RecentTopShelf.originalArtworkName)
+            item.setImageURL(standard, for: .screenScale1x)
+            item.setImageURL(retina, for: .screenScale2x)
+        }
         item.displayAction = TVTopShelfAction(url: homeURL)
         return TVTopShelfInsetContent(items: [item])
     }

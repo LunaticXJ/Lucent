@@ -31,6 +31,23 @@ enum ArtworkSize {
     }
 }
 
+// A server-generated JPEG can be complete but contain only the first few scanlines.
+enum ResumeArtworkCheck {
+    static func hasBlackTail(_ image: CGImage) -> Bool {
+        guard image.width > image.height,
+              let context = CGContext(data: nil, width: 48, height: 32, bitsPerComponent: 8,
+                                      bytesPerRow: 48, space: CGColorSpaceCreateDeviceGray(),
+                                      bitmapInfo: CGImageAlphaInfo.none.rawValue),
+              let samples = context.data?.assumingMemoryBound(to: UInt8.self) else { return false }
+        context.interpolationQuality = .medium
+        context.draw(image, in: CGRect(x: 0, y: 0, width: 48, height: 32))
+        // CGContext's first row is the top of this unflipped image.
+        let pixels = UnsafeBufferPointer(start: samples, count: 48 * 32)
+        return pixels.suffix(48 * 18).allSatisfy { $0 <= 2 }
+            && pixels.prefix(48 * 14).lazy.filter { $0 > 32 }.prefix(24).count == 24
+    }
+}
+
 @MainActor
 enum ArtworkImageDecoder {
     private static let cache: NSCache<NSString, LucentPlatformImage> = {
@@ -51,7 +68,7 @@ enum ArtworkImageDecoder {
     static func cachedImage(key: String, maximumPixelSize: Int, targetPixelSize: CGSize? = nil, maximumDecodedPixels: Int = ArtworkSize.pixelBudget) -> LucentPlatformImage? {
         cache.object(forKey: variantKey(key, maximumPixelSize, targetPixelSize, maximumDecodedPixels) as NSString)
     }
-    static func image(data: Data, key: String, maximumPixelSize: Int, targetPixelSize: CGSize? = nil, maximumDecodedPixels: Int = ArtworkSize.pixelBudget) async -> LucentPlatformImage? {
+    static func image(data: Data, key: String, maximumPixelSize: Int, targetPixelSize: CGSize? = nil, maximumDecodedPixels: Int = ArtworkSize.pixelBudget, checkResumeArtwork: Bool = false) async -> LucentPlatformImage? {
         let cacheKey = variantKey(key, maximumPixelSize, targetPixelSize, maximumDecodedPixels) as NSString
         if let image = cache.object(forKey: cacheKey) { return image }
         let taskKey = cacheKey as String
@@ -76,12 +93,14 @@ enum ArtworkImageDecoder {
                     limit = max(1, Int((max(w, h) * scale).rounded(.down)))
                 }
             }
-            return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,
                 kCGImageSourceThumbnailMaxPixelSize: limit,
                 kCGImageSourceShouldCacheImmediately: true
             ] as CFDictionary)
+            if checkResumeArtwork, let thumbnail, ResumeArtworkCheck.hasBlackTail(thumbnail) { return nil }
+            return thumbnail
         }
         decoding[taskKey] = task
         let decoded = await task.value

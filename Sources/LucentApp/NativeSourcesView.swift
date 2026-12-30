@@ -580,7 +580,13 @@ struct NativeSourcesView: View {
         let cornerRadius = SourceCardLayout.radius
         let shape = RoundedRectangle(cornerRadius: cornerRadius)
 
-        return Button { openServerHome("library") } label: {
+        return Button {
+            if !isConfigured && library.activeProfile?.isChild != true {
+                configuringLibrary = true
+            } else {
+                openServerHome("library")
+            }
+        } label: {
             HStack(spacing: 26) {
                 VStack(alignment: .leading, spacing: 6 * SourceCardLayout.scale) {
                     HStack(alignment: .top, spacing: 6 * SourceCardLayout.scale) {
@@ -607,7 +613,7 @@ struct NativeSourcesView: View {
                     HStack(spacing: 12) {
                         Image(systemName: "arrow.right")
                             .font(.system(size: 20, weight: .semibold))
-                        Text("浏览媒体库")
+                        Text(isConfigured || library.activeProfile?.isChild == true ? "浏览媒体库" : "配置媒体库")
                             .font(.system(size: 23, weight: .semibold))
                     }
                     .foregroundStyle(.secondary)

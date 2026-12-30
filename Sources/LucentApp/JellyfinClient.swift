@@ -7,6 +7,7 @@ struct JellyfinItem: Codable, Sendable {
             let type: String?
             let language: String?
             let displayTitle: String?
+            let title: String?
             let codec: String?
             let codecTag: String?
             let profile: String?
@@ -22,18 +23,19 @@ struct JellyfinItem: Codable, Sendable {
             let averageFrameRate: Double?
             let aspectRatio: String?
             let level: Double?
+            let bitDepth: Int?
             let pixelFormat: String?
             let colorSpace: String?
             let colorTransfer: String?
             let colorPrimaries: String?
             enum CodingKeys: String, CodingKey {
-                case index = "Index", type = "Type", language = "Language", displayTitle = "DisplayTitle"
+                case index = "Index", type = "Type", language = "Language", displayTitle = "DisplayTitle", title = "Title"
                 case codec = "Codec", codecTag = "CodecTag", profile = "Profile", videoRangeType = "VideoRangeType"
                 case width = "Width", height = "Height"
                 case bitRate = "BitRate", channels = "Channels", sampleRate = "SampleRate"
                 case channelLayout = "ChannelLayout", isDefault = "IsDefault", isExternal = "IsExternal"
                 case averageFrameRate = "AverageFrameRate", aspectRatio = "AspectRatio", level = "Level"
-                case pixelFormat = "PixelFormat", colorSpace = "ColorSpace"
+                case bitDepth = "BitDepth", pixelFormat = "PixelFormat", colorSpace = "ColorSpace"
                 case colorTransfer = "ColorTransfer", colorPrimaries = "ColorPrimaries"
             }
         }
@@ -423,6 +425,14 @@ enum JellyfinClient {
         request.httpBody = try JSONSerialization.data(withJSONObject: fields)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         _ = try await fetch(request)
+    }
+
+    static func personWorks(source: JellyfinSource, token: String, person: PersonCreditRoute, sort: WorksSort) async throws -> [JellyfinItem] {
+        let request = try makeRequest(baseAddress: source.baseAddress, path: "Items", token: token)
+        return try await PersonCreditRoute.fetchWorks(request: request, userID: source.userID, person: person, sortBy: sort.option.rawValue, ascending: sort.ascending) { request in
+            let page = try JSONDecoder().decode(Page.self, from: await fetch(request))
+            return (page.items, page.totalRecordCount)
+        }
     }
 
     private static func makeRequest(baseAddress: String, path: String, token: String) throws -> URLRequest {

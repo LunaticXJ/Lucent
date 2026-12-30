@@ -1119,6 +1119,38 @@ struct NativeMediaEntry: Identifiable, Sendable {
         return library.cardMetadata[LibraryStore.cardKey(sourceID: sourceID, itemID: itemID)]?.year
     }
 
+    #if os(tvOS)
+    @MainActor func continuingFallbacks(in library: LibraryStore, width: Int, primary: URLRequest?) -> [URLRequest] {
+        if let local, let path = local.metadata?.backdropPath,
+           let url = URL(string: "https://image.tmdb.org/t/p/\(ArtworkSize.tmdb(width, backdrop: true))\(path)") {
+            return [URLRequest(url: url)]
+        }
+        guard let id = catalog.sourceID else { return [] }
+        if let plex, let art = plex.art ?? plex.grandparentArt,
+           let source = library.plexSources.first(where: { $0.id == id }),
+           let token = try? KeychainPasswordStore.plexToken(for: id),
+           let request = PlexClient.posterRequest(source: source, token: token, thumb: art) {
+            return [request]
+        }
+        guard let remote else { return [] }
+        let target = remote.seriesId ?? remote.id
+        let poster: URLRequest?
+        if let source = library.embySources.first(where: { $0.id == id }),
+           let token = try? KeychainPasswordStore.embyToken(for: id) {
+            poster = EmbyClient.posterRequest(source: source, token: token, itemID: target, maxWidth: width)
+        } else if let source = library.jellyfinSources.first(where: { $0.id == id }),
+                  let token = try? KeychainPasswordStore.jellyfinToken(for: id) {
+            poster = JellyfinClient.posterRequest(source: source, token: token, itemID: target, maxWidth: width)
+        } else { return [] }
+        guard let poster, let base = poster.url?.deletingLastPathComponent() else { return [] }
+        return ["Backdrop/0", "Thumb", "Primary"].compactMap { path -> URLRequest? in
+            var request = poster
+            request.url = base.appendingPathComponent(path)
+            return request.url?.path == primary?.url?.path ? nil : request
+        }
+    }
+    #endif
+
     @MainActor func continuingArtwork(in library: LibraryStore, width: Int = 960) -> (request: URLRequest?, cacheKey: String, fitsImage: Bool) {
         let embyMovie = isMovie && catalog.id.hasPrefix("emby:")
         if embyMovie, let remote, let id = catalog.sourceID,
@@ -1179,9 +1211,15 @@ struct NativeMediaCard: View {
         let artwork = landscape && isContinuing
             ? entry.continuingArtwork(in: library, width: width)
             : (request: entry.artwork(in: library, landscape: landscape, width: width), cacheKey: "native|\(entry.id)|\(landscape)", fitsImage: false)
+        #if os(tvOS)
+        let fallbacks = landscape && isContinuing ? entry.continuingFallbacks(in: library, width: width, primary: artwork.request) : []
+        #else
+        let fallbacks: [URLRequest] = []
+        #endif
         VStack(alignment: .leading, spacing: captionSpacing) {
             LucentRemoteArtwork(request: artwork.request, cacheKey: "\(artwork.cacheKey)|w\(width)",
-                                maximumPixels: landscape ? width : width * 3 / 2, fitsImage: artwork.fitsImage)
+                                maximumPixels: landscape ? width : width * 3 / 2, fitsImage: artwork.fitsImage, fallbackArtwork: fallbacks,
+                                resumeArtworkKey: landscape && isContinuing && entry.isMovie && entry.catalog.id.hasPrefix("emby:") && !artwork.fitsImage ? artwork.cacheKey : nil)
                 .aspectRatio(landscape ? 16.0 / 9 : 2.0 / 3, contentMode: .fit)
                 .frame(width: isContinuing && !homeCard ? NativeLayout.landscapeWidth : nil,
                        height: isContinuing && !homeCard ? NativeLayout.landscapeWidth * 9 / 16 : nil)
@@ -1200,7 +1238,7 @@ struct NativeMediaCard: View {
             if isContinuing, let item = entry.continuingItem {
                 HomeContinuingCaption(item: item, cachedYear: entry.cachedYear(in: library))
             } else {
-                LucentPosterCaption(title: entry.title, subtitle: showsProgress && landscape && !entry.isMovie ? nil : entry.yearText, lines: 1)
+                LucentPosterCaption(title: entry.title, subtitle: showsProgress && landscape && !entry.isMovie ? nil : (entry.yearText ?? entry.cachedYear(in: library)), lines: 1)
             }
         }.contentShape(Rectangle())
         .contextMenu {
@@ -1550,12 +1588,19 @@ extension NativeHomeModel {
     private func topShelfTitle(for entry: NativeMediaEntry, library: LibraryStore) -> String {
         let card = entry.continuingItem
         let title = card?.seriesName ?? entry.plex?.grandparentTitle ?? card?.name ?? entry.title
-        if card?.kind == "Episode" || entry.plex?.type == "episode",
-           let episode = card?.episode ?? entry.plex?.index, episode > 0 {
-            let heading = title + " " + String(format: "%02lld", episode)
+        if card?.kind == "Episode" || entry.plex?.type == "episode" {
+            var parts = [title]
+            if let season = card?.season ?? entry.plex?.parentIndex, season >= 0 {
+                parts.append(MediaIdentity.seasonTitle(season))
+            }
             let name = (card?.name ?? entry.title).split(whereSeparator: { $0.isNewline }).joined(separator: " ")
                 .trimmingCharacters(in: .whitespaces)
-            return name.isEmpty || name == title ? heading : heading + "." + name
+            if !name.isEmpty && name != title {
+                parts.append(name)
+            } else if let episode = card?.episode ?? entry.plex?.index, episode > 0 {
+                parts.append(String(localized: "第 \(episode) 集"))
+            }
+            return parts.joined(separator: " ")
         }
         let subtitle = card.flatMap { HomeContinuingCaption.subtitle(for: $0, cachedYear: entry.cachedYear(in: library)) }
             ?? entry.yearText ?? "继续观看".lucentLocalized
@@ -2499,9 +2544,34 @@ struct TelevisionHomeCardRow<Card: View>: View {
 }
 #endif
 
+#if os(tvOS)
+private struct TVWorksSorting: ViewModifier {
+    let sort: Binding<WorksSort>?
+    @State private var presented = false
+
+    func body(content: Content) -> some View {
+        if let sort {
+            content
+                .onPlayPauseCommand { presented = true }
+                .alert("排序", isPresented: $presented) {
+                    ForEach(sort.wrappedValue.options) { option in
+                        let current = sort.wrappedValue
+                        let direction = current.option == option && option != .random ? (current.ascending ? " ↑" : " ↓") : ""
+                        Button(option.title.lucentLocalized + direction) { sort.wrappedValue.choose(option) }
+                    }
+                    Button("取消", role: .cancel) {}
+                }
+        } else {
+            content
+        }
+    }
+}
+#endif
+
 struct NativeShelfGrid: View {
     @EnvironmentObject private var library: LibraryStore
     let shelf: NativeShelf
+    var worksSort: Binding<WorksSort>? = nil
     @State private var selected: NativeEntryRoute?
     var body: some View {
         #if os(macOS)
@@ -2523,6 +2593,7 @@ struct NativeShelfGrid: View {
         }
         .scrollIndicators(.hidden)
         .lucentPageTitle(shelf.title)
+        .toolbar { if let worksSort { WorksSortMenu(sort: worksSort) } }
         .background(LucentUI.page)
         #else
         ScrollView {
@@ -2545,8 +2616,11 @@ struct NativeShelfGrid: View {
             .padding(.bottom, 32)
         }
         .scrollClipDisabled()
-        .lucentCollectionChrome(title: shelf.title, televisionMorePage: true) { EmptyView() }
-            .navigationDestination(item: $selected) { NativeEntryPage(route: $0).environmentObject(library) }
+        .lucentCollectionChrome(title: shelf.title, televisionMorePage: true) {
+            if worksSort != nil && selected == nil { TVSortHint() }
+        }
+        .modifier(TVWorksSorting(sort: worksSort))
+        .navigationDestination(item: $selected) { NativeEntryPage(route: $0).environmentObject(library) }
         #endif
     }
 }

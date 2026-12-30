@@ -236,6 +236,8 @@ struct SeriesDetailView: View {
     @Environment(\.contentLocalizationID) private var contentLocalizationID
     @EnvironmentObject private var library: LibraryStore
     @Environment(\.dismiss) private var dismiss
+    let showPerson: (JellyfinItem.Person) -> Void
+    @State private var plexPeople: [JellyfinItem.Person] = []
     let item: MediaItem
     let onPlay: (MediaItem) -> Void
     let onMore: (MediaItem) -> Void
@@ -342,6 +344,7 @@ struct SeriesDetailView: View {
         return supplement?.summary
     }
     private var displayPeople: [JellyfinItem.Person]? {
+        if case .plexItem = item.location { return plexPeople }
         if let people = page?.series.people, !people.isEmpty { return people }
         return supplement?.cast?.map {
             .init(id: "tmdb-" + String($0.id), name: $0.name, role: $0.character, primaryImageTag: $0.profilePath)
@@ -620,6 +623,9 @@ struct SeriesDetailView: View {
                   let id = TMDBService.artworkID(remote: remote, metadata: nil) else { return }
             let extra = try? await TMDBService.catalog(id: id, television: true, token: KeychainPasswordStore.metadataToken)
             if !Task.isCancelled { supplement = extra }
+        }
+        .task(id: item.id) {
+            plexPeople = await library.plexPeople(for: item)
         }
         .task(id: item.id) {
             guard loadedDetailItemID != item.id || page == nil else { return }
@@ -1341,29 +1347,42 @@ struct SeriesDetailView: View {
                 Text("演职人员").lucentDetailSectionHeading(detailInk)
                 LucentDetailCastLayout {
                     ForEach(Array(people.prefix(16)), id: \.stableID) { person in
-                        VStack(alignment: .leading, spacing: 5) {
-                            Group {
-                                if person.primaryImageTag != nil {
-                                    SeriesArtwork(baseAddress: server?.base, sourceID: server?.sourceID, token: server?.token,
-                                                  itemID: person.id, backdrop: false, fallback: nil,
-                                                  preferredURL: (server == nil || person.id?.hasPrefix("tmdb-") == true) ? person.primaryImageTag.flatMap { URL(string: "https://image.tmdb.org/t/p/w185\($0)") } : nil)
-                                } else {
-                                    RoundedRectangle(cornerRadius: 13)
-                                        .fill(.white.opacity(0.12))
-                                        .overlay(Text(String(person.name.prefix(1)))
-                                            .font(.title2.weight(.medium))
-                                            .foregroundStyle(detailInk.lucentDetailSecondary(0.8)))
+                        Button { showPerson(person) } label: {
+                            VStack(alignment: .leading, spacing: LucentUI.castCaptionSpacing) {
+                                Group {
+                                    if person.primaryImageTag != nil {
+                                        SeriesArtwork(baseAddress: server?.base, sourceID: server?.sourceID, token: server?.token,
+                                                      itemID: person.id, backdrop: false, fallback: nil,
+                                                      preferredURL: (server == nil || person.id?.hasPrefix("tmdb-") == true) ? person.primaryImageTag.flatMap { URL(string: "https://image.tmdb.org/t/p/w185\($0)") } : nil)
+                                    } else {
+                                        RoundedRectangle(cornerRadius: 13)
+                                            .fill(.white.opacity(0.12))
+                                            .overlay(Text(String(person.name.prefix(1)))
+                                                .font(.title2.weight(.medium))
+                                                .foregroundStyle(detailInk.lucentDetailSecondary(0.8)))
+                                    }
+                                }
+                                .frame(width: LucentUI.detailCastImageWidth, height: LucentUI.detailCastImageHeight)
+                                .clipShape(RoundedRectangle(cornerRadius: 13))
+                                #if os(tvOS)
+                                .hoverEffect(.highlight)
+                                #endif
+                                VStack(alignment: .leading, spacing: 5) {
+                                    Text(person.name).font(LucentUI.detailCastNameFont).foregroundStyle(detailInk).lineLimit(1)
+                                    if let role = person.role {
+                                        Text(role).font(LucentUI.detailCastRoleFont).foregroundStyle(detailInk.lucentDetailSecondary(0.6)).lineLimit(1)
+                                    }
                                 }
                             }
-                            .frame(width: LucentUI.detailCastImageWidth, height: LucentUI.detailCastImageHeight)
-                            .clipShape(RoundedRectangle(cornerRadius: 13))
-                            Text(person.name).font(LucentUI.detailCastNameFont).foregroundStyle(detailInk).lineLimit(1)
-                            if let role = person.role {
-                                Text(role).font(LucentUI.detailCastRoleFont).foregroundStyle(detailInk.lucentDetailSecondary(0.6)).lineLimit(1)
-                            }
+                            .frame(width: LucentUI.detailCastImageWidth, alignment: .leading)
+                            .contentShape(Rectangle())
                         }
-                        .frame(width: LucentUI.detailCastImageWidth, alignment: .leading)
-                        .modifier(LucentDetailCardFocus())
+                        #if os(tvOS)
+                        .buttonStyle(.borderless)
+                        .buttonBorderShape(.roundedRectangle)
+                        #else
+                        .buttonStyle(.plain)
+                        #endif
                     }
                 }
             }

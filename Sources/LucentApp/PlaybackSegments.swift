@@ -47,8 +47,13 @@ enum PlaybackSegmentClient {
             result.append(.init(kind: .intro, start: start.time, end: end.time))
         }
         if let start = rows.first(where: { $0.marker == "creditsstart" }), duration > start.time {
+            let end = rows.first { $0.marker == "creditsend" && $0.time > start.time }?.time ?? duration
             result.removeAll { $0.kind == .credits }
-            result.append(.init(kind: .credits, start: start.time, end: duration))
+            result.append(.init(kind: .credits, start: start.time, end: min(end, duration)))
+        }
+        // A missing intro end can make the inferred intro cover the entire story.
+        if let credits = result.filter({ $0.kind == .credits }).map(\.start).min() {
+            result.removeAll { $0.kind == .intro && $0.end >= credits }
         }
         return result
     }
@@ -99,17 +104,21 @@ enum PlaybackSegmentClient {
         let chapters = chapters.filter { $0.start.isFinite && $0.start >= 0 }.sorted { $0.start < $1.start }
         return chapters.enumerated().compactMap { index, chapter in
             let title = chapter.title.lowercased()
-            guard !title.contains("introend"), let kind = kind(title) else { return nil }
-            let end = index + 1 < chapters.count ? chapters[index + 1].start : duration
+            guard !title.contains("introend"), !title.contains("片头结束"), !title.contains("片尾结束"), !title.contains("creditsend"), let kind = kind(title) else { return nil }
+            let end = chapter.end ?? (index + 1 < chapters.count ? chapters[index + 1].start : duration)
+            if kind == .intro, index + 1 < chapters.count,
+               end >= chapters[index + 1].start,
+               self.kind(chapters[index + 1].title.lowercased()) == .credits { return nil }
             guard end > chapter.start, end - chapter.start < 1_200 else { return nil }
             return PlaybackSegment(kind: kind, start: chapter.start, end: end)
         }
     }
 
     private static func kind(_ raw: String) -> PlaybackSegment.Kind? {
-        if raw.contains("intro") || raw.contains("opening") || raw.contains("片头") { return .intro }
+        let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if name == "op" || raw.contains("intro") || raw.contains("opening") || raw.contains("片头") { return .intro }
         if raw.contains("recap") || raw.contains("previously") || raw.contains("前情") { return .recap }
-        if raw.contains("credit") || raw.contains("outro") || raw.contains("片尾") { return .credits }
+        if name == "ed" || raw.contains("credit") || raw.contains("outro") || raw.contains("片尾") { return .credits }
         return nil
     }
 }

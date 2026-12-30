@@ -17,6 +17,7 @@ features = diag[diag.index('struct PlaybackMediaFeatures:'):diag.index('enum Med
 collection = read('LocalCatalogCollectionView.swift')
 collection = collection[collection.index('enum LocalCatalogCollection:'):collection.index('struct LocalCatalogArtwork:')]
 source = '\n'.join([read('PlaybackProgressPolicy.swift').split('import SwiftUI')[0], read('LocalizationPreferences.swift'), read('MediaCard.swift'), read('LocalCatalogIndex.swift'), collection, address_helpers, read('AggregateLibraryModels.swift'), read('MediaItem.swift'), jelly, features,
+    'struct PersonCreditRoute:' + read('MediaDetailView.swift').split('struct PersonCreditRoute:')[1].split('extension LibraryStore {')[0],
     'enum MediaInfoLabels { static func known(_ value: String?) -> String? { value } }',
     read('LocalLibraryCatalog.swift'), read('MediaNameParser.swift'), read('TMDBService.swift').split('// Keep the canonical URL')[0].replace('TMDBRoutes.shared','FixtureSession.shared')])
 cache = read('LocalMediaCache.swift')
@@ -64,7 +65,7 @@ final class Fixture: URLProtocol {
    precondition(count, "Duplicate detail request: \(url.path)")
    let requested = URLComponents(url:url,resolvingAgainstBaseURL:false)!.queryItems!.first { $0.name == "append_to_response" }?.value ?? ""
    precondition(requested.contains(url.path.contains("/tv/") ? "content_ratings" : "release_dates"))
-   var details: [String:Any] = ["id":2,"title":"沙丘","overview":"电影简介","poster_path":"/poster.jpg","backdrop_path":"/backdrop.jpg","vote_average":8.1,"release_date":"2021-09-15","genres":[["name":"科幻"]],"credits":["cast":[["id":3,"name":"演员","character":"角色","profile_path":"/person.jpg"]]]]
+   var details: [String:Any] = ["id":2,"title":"沙丘","overview":"电影简介","poster_path":"/poster.jpg","backdrop_path":"/backdrop.jpg","vote_average":8.1,"release_date":"2021-09-15","genres":[["name":"科幻"]],"credits":["crew":[["id":4,"name":"导演","job":"Director"]],"cast":[["id":3,"name":"演员","character":"角色","profile_path":"/person.jpg"]]]]
    if url.path.contains("/tv/") {
     details["content_ratings"] = ["results":[["iso_3166_1":"US","rating":"TV-14"]]]
    } else {
@@ -102,24 +103,25 @@ final class Fixture: URLProtocol {
   async let videoRequest = TMDBService.extras(id:2,television:false,token:"fixture")
   let (meta, videoDetails) = try await (catalogRequest, videoRequest)
   precondition(videoDetails.credits?.cast.first?.id == 3)
-  precondition(meta.catalogVersion == 2 && meta.year == 2021 && meta.genres == ["科幻"] && meta.cast?.first?.profilePath == "/person.jpg")
+  precondition(meta.catalogVersion == 2 && meta.year == 2021 && meta.genres == ["科幻"] && meta.cast?.last?.profilePath == "/person.jpg")
   precondition(meta.officialRating == "PG-13")
   let series = try await TMDBService.catalog(id:2,television:true,token:"fixture")
   precondition(series.officialRating == "TV-14")
   // Home artwork may come from the server, or from a pre-classification cache.
   let poster = JellyfinItem.ImageTags(primary:"server", thumb:nil)
+  precondition(meta.cast?.map(\.id) == [4,3])
   let movie = JellyfinItem(id:"movie",name:"沙丘",type:"Movie",imageTags:poster,providerIds:["Tmdb":"2"])
   let previousArtwork = try JSONDecoder().decode(TMDBService.DetailArtwork.self,from:Data(#"{"logoURL":"https://test.invalid/logo"}"#.utf8))
   let hero = try await TMDBService.homeArtwork(remote:movie,metadata:nil,cached:previousArtwork,title:"沙丘",television:false,
-       language:"zh-CN",token:"fixture",displayWidthPixels:1080)
+       language:TMDBService.deviceLanguage,token:"fixture",displayWidthPixels:1080)
   precondition(hero.officialRating == "PG-13" && hero.logoURL == previousArtwork.logoURL && hero.posterURL == nil)
   let seriesRemote = JellyfinItem(id:"show",name:"沙丘",type:"Series",imageTags:poster,providerIds:["Tmdb":"2"])
   let showHero = try await TMDBService.homeArtwork(remote:seriesRemote,metadata:nil,cached:nil,title:"沙丘",television:true,
-       language:"zh-CN",token:"fixture",displayWidthPixels:1080)
+       language:TMDBService.deviceLanguage,token:"fixture",displayWidthPixels:1080)
   precondition(showHero.officialRating == "TV-14" && showHero.posterURL == nil)
   let server = JellyfinItem(id:"server",name:"沙丘",type:"Movie",imageTags:poster,officialRating:"G")
   let direct = try await TMDBService.homeArtwork(remote:server,metadata:nil,cached:nil,title:"沙丘",television:false,
-       language:"zh-CN",token:"fixture",displayWidthPixels:1080)
+       language:TMDBService.deviceLanguage,token:"fixture",displayWidthPixels:1080)
   precondition(direct.officialRating == "G")
   let artwork = try await TMDBService.detailArtwork(id:2,television:false,language:TMDBService.deviceLanguage,token:"fixture")
   precondition(artwork.officialRating == "PG-13")
@@ -133,11 +135,24 @@ final class Fixture: URLProtocol {
   precondition(MediaNameParser.parse(relativePath:"玉簟秋/第2季/第02集.mp4").identity == .episode(series:"玉簟秋",season:2,number:2,name:nil))
   precondition(MediaNameParser.parse(filename:"兰香如故 第01集.mkv").identity == .episode(series:"兰香如故",season:1,number:1,name:nil))
   var item = MediaItem(title:"沙丘",location:.remote(URL(string:"https://fixture.invalid/movie.mkv")!),identity:.movie(year:2021))
+  let credit = PersonCreditRoute(person: .init(id:"tmdb-3",name:"演员",role:nil,primaryImageTag:nil),item:item)
+  let works = try await PersonCreditRoute.fetchWorks(request:URLRequest(url:URL(string:"https://fixture.invalid/emby/Users/u/Items")!),userID:"u",person:credit) { request in
+   let url = request.url!
+   let query = URLComponents(url:url,resolvingAgainstBaseURL:false)!.queryItems!
+   if url.path == "/emby/Persons" { return ([JellyfinItem(id:"server3",name:"演员",type:"Person",providerIds:["Tmdb":"3"])],1) }
+   precondition(query.contains { $0.name == "PersonIds" && $0.value == "server3" })
+   if query.contains(where: { $0.name == "StartIndex" && $0.value == "0" }) { return ([movie],3) }
+   precondition(query.contains { $0.name == "StartIndex" && $0.value == "1" })
+   return ([movie,JellyfinItem(id:"show",name:"剧集",type:"Series")],3)
+  }
+  precondition(works.map(\.id) == ["movie","show"])
+  print("PASS: person lookup, server ID mapping, pagination and deduplication")
+
   item.metadata = meta
   item.technicalInfo = .init(probedAt:Date(),duration:120,container:"mkv",width:1920,height:1080,videoCodec:"hevc",dynamicRange:"HDR10",streamData:Data(#"[{"Type":"Video","Codec":"hevc","Width":1920,"Height":1080},{"Type":"Audio","Codec":"aac","Channels":2},{"Type":"Subtitle","Codec":"ass","Index":2,"IsDefault":true}]"#.utf8))
   let detail = item.localDetailItem()!
   precondition(detail.mediaSources?.first?.mediaStreams?.count == 3 && detail.runTimeTicks == 1200000000 && detail.genres == ["科幻"])
-  precondition(detail.people?.first?.name == "演员")
+  precondition(detail.people?.map(\.name) == ["导演","演员"])
   precondition(item.localPlaybackFeatures.styledSubtitleStreamIndices == [2] && item.localPlaybackFeatures.dynamicRange == "HDR10")
   var invalidDuration = item
   invalidDuration.technicalInfo!.duration = Double.greatestFiniteMagnitude

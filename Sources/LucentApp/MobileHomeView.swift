@@ -1136,7 +1136,8 @@ struct MobileHomeView: View {
             LucentRemoteArtwork(request: request,
                                 cacheKey: "mobile-resume|\(source.id)|\(item.id)|\(path)|w\(HomePalette.continuePixels)",
                                 maximumPixels: HomePalette.continuePixels,
-                                fitsImage: wideArtwork == nil)
+                                fitsImage: wideArtwork == nil,
+                                resumeArtworkKey: wideArtwork == nil ? nil : "mobile-resume|\(source.id)|\(item.id)|\(path)|alternate")
         } else {
             EmbyArtwork(source: source, itemID: item.legacyPresentation.seriesId ?? item.id,
                         backdrop: true, width: HomePalette.continuePixels, allowsPortraitFallback: false)

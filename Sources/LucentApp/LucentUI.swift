@@ -66,6 +66,14 @@ enum LucentUI {
         88
         #endif
     }
+    static var castCaptionSpacing: CGFloat {
+        #if os(tvOS)
+        NativeMediaCard.tvCaptionSpacing
+        #else
+        5
+        #endif
+    }
+
     static var detailCastImageHeight: CGFloat {
         detailCastImageWidth * 112 / 88
     }
@@ -267,7 +275,7 @@ struct LucentDetailCastLayout<Content: View>: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(alignment: .top, spacing: LucentUI.detailCardSpacing, content: content)
                 #if os(tvOS)
-                .padding(.vertical, 12)
+                .padding(.vertical, 20)
                 #endif
         }
         #if os(tvOS)
@@ -838,6 +846,8 @@ struct LucentRemoteArtwork: View {
     var maximumPixels = 600
     var symbol = "film"
     var fitsImage = false
+    var fallbackArtwork: [URLRequest] = []
+    var resumeArtworkKey: String? = nil
     var onImage: ((LucentPlatformImage) -> Void)? = nil
     @State private var image: LucentPlatformImage?
     @State private var loading = true
@@ -861,24 +871,56 @@ struct LucentRemoteArtwork: View {
             .task(id: "\(cacheKey)|\(maximumPixels)|\(request?.url?.absoluteString ?? "")") {
                 loading = true
                 defer { if !Task.isCancelled { loading = false } }
-                image = ArtworkImageDecoder.cachedImage(key: cacheKey, maximumPixelSize: maximumPixels)
+                let displayKey = resumeArtworkKey == nil ? cacheKey : "checked|" + cacheKey
+                image = ArtworkImageDecoder.cachedImage(key: displayKey, maximumPixelSize: maximumPixels)
                 if image != nil { return }
-                guard let request, let url = request.url else { return }
-                let data: Data?
-                if url.isFileURL {
-                    data = await Task.detached(priority: .utility) { try? Data(contentsOf: url) }.value
-                } else {
-                    data = try? await LocalMediaCache.shared.imageData(key: cacheKey) {
-                        let (data, response) = try await TMDBRoutes.shared.data(for: request)
-                        guard let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode) else { throw URLError(.badServerResponse) }
-                        return data
+                if let request {
+                    image = await load(request, key: cacheKey, displayKey: displayKey)
+                    guard !Task.isCancelled, image == nil else { return }
+                }
+                for alternative in fallbackArtwork where alternative.url != request?.url {
+                    guard !Task.isCancelled else { return }
+                    let key = cacheKey + "|fallback|" + (alternative.url?.path ?? "")
+                    if let loaded = await load(alternative, key: key, displayKey: key) {
+                        guard !Task.isCancelled else { return }
+                        image = loaded
+                        return
                     }
                 }
-                guard let data, !Task.isCancelled else { return }
-                let decoded = await ArtworkImageDecoder.image(data: data, key: cacheKey, maximumPixelSize: maximumPixels)
+                guard let request else { return }
+                guard let resumeArtworkKey, let url = request.url,
+                      var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+                      var query = components.queryItems,
+                      let index = query.firstIndex(where: { $0.name == "maxWidth" }) else { return }
+                let width = query[index].value == "960" ? 1280 : 960
+                query[index].value = String(width)
+                components.queryItems = query
+                var alternate = request
+                alternate.url = components.url
+                let key = width == 960 ? resumeArtworkKey : "\(resumeArtworkKey)|w\(width)"
+                let replacement = await load(alternate, key: key, displayKey: displayKey)
                 guard !Task.isCancelled else { return }
-                image = decoded
+                image = replacement
             }
+    }
+
+    private func load(_ request: URLRequest, key: String, displayKey: String) async -> LucentPlatformImage? {
+        guard let url = request.url else { return nil }
+        let data: Data?
+        if url.isFileURL {
+            data = await Task.detached(priority: .utility) { try? Data(contentsOf: url) }.value
+        } else {
+            data = try? await LocalMediaCache.shared.imageData(key: key) {
+                let (data, response) = try await TMDBRoutes.shared.data(for: request)
+                guard let response = response as? HTTPURLResponse, response.statusCode == 200 else {
+                    throw URLError(.badServerResponse)
+                }
+                return data
+            }
+        }
+        guard let data, !Task.isCancelled else { return nil }
+        return await ArtworkImageDecoder.image(data: data, key: displayKey, maximumPixelSize: maximumPixels,
+                                               checkResumeArtwork: resumeArtworkKey != nil)
     }
 }
 

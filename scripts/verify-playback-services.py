@@ -29,7 +29,7 @@ struct JellyfinItem: Decodable, Sendable {
 }
 '''
 for name in ['LucentSubtitleClient.swift','Danmaku.swift','ServerCatalogSync.swift']:
-    source += (root/'Sources/LucentApp'/name).read_text() + '\n'
+    source += (root/'Sources/LucentApp'/name).read_text().split('enum IntroLookupError:')[0] + '\n'
 view = (root/'Sources/LucentApp/DanmakuView.swift').read_text()
 source += view[view.index('struct DanmakuLayout:'):view.index('struct DanmakuOverlay:')]
 source += r'''
@@ -72,7 +72,7 @@ final class Fixture: URLProtocol, @unchecked Sendable {
 @main struct Checks {
  static func main() async throws {
   precondition(URLProtocol.registerClass(Fixture.self))
-  let json = Data(#"{"comments":[{"p":"1.25,1,16777215,u","m":"你好"},{"p":"1.25,1,16777215,u","m":"你好"},{"p":"2,5,255,u","m":"顶部"},{"p":"3,4,65535,u","m":"底部"},{"p":"-1,1,1,u","m":"bad"},{"p":"1,7,1,u","m":"unsupported"}]}"#.utf8)
+  let json = Data(#"{"comments":[{"m":null},{"p":"1.25,1,16777215,u","m":"你好"},{"p":"1.25,1,16777215,u","m":"你好"},{"p":"2,5,255,u","m":"顶部"},{"p":"3,4,65535,u","m":"底部"},{"p":"-1,1,1,u","m":"bad"},{"p":"1,7,1,u","m":"unsupported"}]}"#.utf8)
   let values = try DanmakuParser.parse(json)
   precondition(values.count == 3 && values[0].time == 1.25 && values[1].mode == .top && values[2].mode == .bottom)
   let xml = Data(#"<i><d p="4.5,1,25,16777215,0">你好 &amp; 世界</d><d p="5,5,25,255,0">顶</d></i>"#.utf8)

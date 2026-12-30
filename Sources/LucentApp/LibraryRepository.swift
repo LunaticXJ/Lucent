@@ -23,12 +23,34 @@ final class LibraryRepository: @unchecked Sendable {
             let versionStatement = try prepare("PRAGMA user_version")
             let version = sqlite3_step(versionStatement) == SQLITE_ROW ? sqlite3_column_int(versionStatement, 0) : 0
             sqlite3_finalize(versionStatement)
-            guard version <= 2 else { throw DatabaseError.unsupportedVersion }
+            guard version <= 3 else { throw DatabaseError.unsupportedVersion }
             try execute("PRAGMA journal_mode=WAL")
             try execute("CREATE TABLE IF NOT EXISTS media_items (id TEXT PRIMARY KEY, payload BLOB NOT NULL)")
             try execute("CREATE TABLE IF NOT EXISTS configuration (key TEXT PRIMARY KEY, payload BLOB NOT NULL)")
             try execute("CREATE TABLE IF NOT EXISTS playback_states (profile_id TEXT NOT NULL, item_id TEXT NOT NULL, payload BLOB NOT NULL, PRIMARY KEY(profile_id,item_id))")
-            if version < 2 { try execute("PRAGMA user_version=2") }
+            try execute("CREATE TABLE IF NOT EXISTS media_people (person_id INTEGER NOT NULL, item_id TEXT NOT NULL, PRIMARY KEY(person_id,item_id)) WITHOUT ROWID")
+            try execute("CREATE INDEX IF NOT EXISTS media_people_by_item ON media_people(item_id)")
+            if version < 3 {
+                // Backfill older libraries once, from their existing metadata.
+                try execute("BEGIN IMMEDIATE TRANSACTION")
+                do {
+                    try execute("DELETE FROM media_people")
+                    let rows = try prepare("SELECT payload FROM media_items")
+                    defer { sqlite3_finalize(rows) }
+                    let decoder = JSONDecoder()
+                    while true {
+                        let result = sqlite3_step(rows)
+                        if result == SQLITE_DONE { break }
+                        guard result == SQLITE_ROW, let data = columnData(rows, index: 0) else { throw DatabaseError.read }
+                        try updatePeople(decoder.decode(MediaItem.self, from: data))
+                    }
+                    try execute("PRAGMA user_version=3")
+                    try execute("COMMIT")
+                } catch {
+                    try? execute("ROLLBACK")
+                    throw error
+                }
+            }
         } catch {
             sqlite3_close(pointer)
             throw error
@@ -110,6 +132,7 @@ final class LibraryRepository: @unchecked Sendable {
                 try self.bind(item.id.uuidString, to: statement, index: 1)
                 try self.bind(JSONEncoder().encode(item), to: statement, index: 2)
                 guard sqlite3_step(statement) == SQLITE_DONE else { throw DatabaseError.write }
+                try self.updatePeople(item)
                 if let profileID {
                     let update = try self.prepare("INSERT INTO playback_states(profile_id,item_id,payload) VALUES(?,?,?) ON CONFLICT(profile_id,item_id) DO UPDATE SET payload=excluded.payload")
                     defer { sqlite3_finalize(update) }
@@ -143,10 +166,12 @@ final class LibraryRepository: @unchecked Sendable {
                 try bind(item.id.uuidString, to: upsert, index: 1)
                 try bind(data, to: upsert, index: 2)
                 guard sqlite3_step(upsert) == SQLITE_DONE else { throw DatabaseError.write }
+                try updatePeople(item)
             }
             let remove = try prepare("DELETE FROM media_items WHERE id=?")
             defer { sqlite3_finalize(remove) }
             for id in persistedItems.keys where !currentIDs.contains(id) {
+                try removePeople(id)
                 sqlite3_reset(remove)
                 sqlite3_clear_bindings(remove)
                 try bind(id.uuidString, to: remove, index: 1)
@@ -165,6 +190,52 @@ final class LibraryRepository: @unchecked Sendable {
         } catch {
             try? execute("ROLLBACK")
             throw error
+        }
+    }
+
+    private func removePeople(_ id: UUID) throws {
+        let statement = try prepare("DELETE FROM media_people WHERE item_id=?")
+        defer { sqlite3_finalize(statement) }
+        try bind(id.uuidString, to: statement, index: 1)
+        guard sqlite3_step(statement) == SQLITE_DONE else { throw DatabaseError.write }
+    }
+
+    // Called inside the same transaction as the media item. Progress-only
+    // changes do not rewrite the credits for every episode.
+    private func updatePeople(_ item: MediaItem) throws {
+        let old = persistedItems[item.id]?.metadata?.cast
+        let cast = item.metadata?.cast
+        guard old != cast else { return }
+        if old?.isEmpty == false { try removePeople(item.id) }
+        guard let cast, !cast.isEmpty else { return }
+        let statement = try prepare("INSERT INTO media_people(person_id,item_id) VALUES(?,?)")
+        defer { sqlite3_finalize(statement) }
+        for id in Set(cast.map(\.id)) where id > 0 {
+            sqlite3_reset(statement)
+            try bind(item.id.uuidString, to: statement, index: 2)
+            guard sqlite3_bind_int64(statement, 1, Int64(id)) == SQLITE_OK,
+                  sqlite3_step(statement) == SQLITE_DONE else { throw DatabaseError.write }
+        }
+    }
+
+    func works(personID: Int) async throws -> Set<UUID> {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async {
+                do {
+                    let query = try self.prepare("SELECT item_id FROM media_people WHERE person_id=?")
+                    defer { sqlite3_finalize(query) }
+                    guard sqlite3_bind_int64(query, 1, Int64(personID)) == SQLITE_OK else { throw DatabaseError.read }
+                    var ids = Set<UUID>()
+                    while true {
+                        let result = sqlite3_step(query)
+                        if result == SQLITE_DONE { break }
+                        guard result == SQLITE_ROW, let key = sqlite3_column_text(query, 0),
+                              let id = UUID(uuidString: String(cString: key)) else { throw DatabaseError.read }
+                        ids.insert(id)
+                    }
+                    continuation.resume(returning: ids)
+                } catch { continuation.resume(throwing: error) }
+            }
         }
     }
 

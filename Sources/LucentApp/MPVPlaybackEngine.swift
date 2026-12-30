@@ -349,6 +349,18 @@ final class MPVPlaybackEngine {
             var row: [String:Any] = ["Type": type == "sub" ? "Subtitle" : type.capitalized,
                 "Index":Int(intProperty("track-list/\(i)/ff-index") ?? Int64(i))]
             row["Codec"] = stringProperty("track-list/\(i)/codec")
+            let prefix = "track-list/\(i)/"
+            row["Channels"] = intProperty(prefix + "demux-channel-count")
+            row["SampleRate"] = intProperty(prefix + "demux-samplerate")
+            row["BitRate"] = intProperty(prefix + "demux-bitrate")
+            row["AverageFrameRate"] = doubleProperty(prefix + "demux-fps")
+            row["Width"] = intProperty(prefix + "demux-w")
+            row["Height"] = intProperty(prefix + "demux-h")
+            if type == "video", flagProperty(prefix + "selected") == 1 {
+                row["PixelFormat"] = stringProperty("video-params/pixelformat")
+                row["ColorSpace"] = stringProperty("video-params/colormatrix")
+                row["ColorTransfer"] = stringProperty("video-params/gamma")
+            }
             row["Language"] = stringProperty("track-list/\(i)/lang")
             row["DisplayTitle"] = stringProperty("track-list/\(i)/title")
             row["IsDefault"] = flagProperty("track-list/\(i)/default") == 1
@@ -423,6 +435,28 @@ final class MPVPlaybackEngine {
         return Int(value)
     }
 
+    func applyCaptionAppearance(_ settings: CaptionSettings, scale: Double, background: Double) {
+        let style = settings.primary
+        func rgba(_ hex: String) -> String {
+            guard hex.count == 8, let alpha = UInt8(hex.suffix(2), radix: 16) else { return "#00000000" }
+            let opacity = Int((Double(alpha) * settings.opacity).rounded())
+            return String(format: "#%02X", opacity) + String(hex.prefix(6))
+        }
+        set("sub-scale", String(scale))
+        set("sub-pos", String(100 - settings.vertical / 5))
+        set("image-subs-video-resolution", settings.correctPGS ? "no" : "yes")
+        set("sub-ass-override", settings.custom ? "force" : "no")
+        set("sub-color", rgba(settings.custom ? style.foreground : "FFFFFFFF"))
+        set("sub-back-color", rgba(settings.custom ? style.background : "000000" + String(format: "%02X", Int(min(1, max(0, background)) * 255))))
+        set("sub-border-color", rgba(settings.custom ? style.outline : "000000FF"))
+        set("sub-border-size", settings.custom ? String(style.outlineWidth) : "3")
+        set("sub-shadow-color", rgba(settings.custom ? style.shadow : "000000FF"))
+        set("sub-shadow-offset", settings.custom ? String(style.shadowSize) : "0")
+        set("sub-bold", settings.custom && style.bold ? "yes" : "no")
+        set("sub-italic", settings.custom && style.italic ? "yes" : "no")
+        set("sub-font", "Noto Sans CJK SC")
+    }
+
     func setSubtitleDelay(_ seconds: Double) { set("sub-delay", String(seconds)) }
     func setAspectRatio(_ ratio: String?) { set("video-aspect-override", ratio ?? "no") }
     func setVideoScaleMode(_ mode: VideoScaleMode) {
@@ -443,6 +477,11 @@ final class MPVPlaybackEngine {
                 ?? stringProperty("track-list/\(index)/external-filename")
                 ?? language
             let name = title?.isEmpty == false ? title! : "\(type == "audio" ? "音轨" : "字幕") \(index + 1)"
+            if type == "audio" {
+                let path = "track-list/\(index)/"
+                return PlaybackSession.audioTrackName(title: name, language: language,
+                    codec: stringProperty(path + "codec"), channels: Int(intProperty(path + "demux-channel-count") ?? 0))
+            }
             return type == "sub" ? SubtitleLanguageDisplay.title(name, language: language) : name
         }
     }

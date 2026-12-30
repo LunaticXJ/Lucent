@@ -26,7 +26,8 @@ struct AppSettingsView: View {
     #endif
     @AppStorage("lucent.home.collapseDock") private var collapseDock = true
     @AppStorage("lucent.playback.atmosLayout") private var atmosLayout = "5.1.2"
-    @AppStorage("lucent.autoSkipSegments") private var autoSkipSegments = true
+    @AppStorage("lucent.skip.introMode") private var introMode = MobileSkipRule.defaultMode("lucent.skip.introMode")
+    @AppStorage("lucent.skip.creditsMode") private var creditsMode = MobileSkipRule.defaultMode("lucent.skip.creditsMode")
     @AppStorage("lucent.player.controlsAutoHideDelay") private var controlsAutoHideDelay = 3.0
     @AppStorage("lucent.player.preciseSeek") private var preciseSeek = false
     @AppStorage(PlaybackBufferPolicy.key) private var bufferPolicy = PlaybackBufferPolicy.automatic
@@ -134,9 +135,9 @@ struct AppSettingsView: View {
                 NavigationLink { settingsDestination("播放", symbol: "play.rectangle", help: "调整播放控制、画面和音频输出。") { playbackPage } } label: {
                     settingsRow("播放", icon: "play.rectangle")
                 }
-                NavigationLink { settingsDestination("弹幕", symbol: "list.bullet.rectangle", help: "管理弹幕服务器与屏蔽词。") { PlaybackServicesView() } } label: {
+                NavigationLink { settingsDestination("弹幕", symbol: "d.circle", help: "管理弹幕服务器与屏蔽词。") { PlaybackServicesView() } } label: {
                     // Matches the player's danmaku tool button.
-                    settingsRow("弹幕", icon: "list.bullet.rectangle")
+                    settingsRow("弹幕", icon: "d.circle")
                 }
             }
             Section("内容与存储") {
@@ -305,8 +306,8 @@ struct AppSettingsView: View {
                 .pickerStyle(.menu)
             } header: { Text("画面") }
             Section {
-                Toggle("自动跳过片头片尾", isOn: $autoSkipSegments)
-                    .tvSettingHelp("自动跳过片头片尾", "片源提供片头或片尾标记时自动跳过。")
+                SkipModePicker(title: "默认片头跳过方式", selection: $introMode)
+                SkipModePicker(title: "默认片尾跳过方式", selection: $creditsMode)
             }
             Section {
                 LucentSettingsPicker("扬声器布局", selection: $atmosLayout, value: Text(verbatim: atmosLayout)) {
@@ -508,7 +509,12 @@ enum AppIconChoice: String, CaseIterable, Identifiable {
         return rawValue
         #endif
     }
-    var previewName: String { rawValue + "Preview" }
+    var previewName: String {
+        #if os(tvOS)
+        if self == .primary { return "TVBrandPreview" }
+        #endif
+        return rawValue + "Preview"
+    }
 
     @MainActor static var current: Self {
         #if os(iOS) || os(tvOS)
@@ -586,11 +592,11 @@ final class TVAppIconSelection {
         let selectedName = try? String(contentsOf: selection, encoding: .utf8)
         do {
             let name = icon.systemName ?? RecentTopShelf.originalArtworkName
-            if name == selectedName, RecentTopShelf.emptyArtwork(in: directory) != nil { return }
+            if name == selectedName, icon == .primary || RecentTopShelf.emptyArtwork(in: directory) != nil { return }
             let folder = RecentTopShelf.emptyArtworkDirectory(in: directory)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let file = folder.appendingPathComponent(name + ".jpg")
-            if !FileManager.default.fileExists(atPath: file.path) {
+            if icon != .primary, !FileManager.default.fileExists(atPath: file.path) {
                 guard let data = emptyTopShelfArtwork(for: icon) else { return }
                 try data.write(to: file, options: .atomic)
             }

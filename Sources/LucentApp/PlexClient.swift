@@ -7,11 +7,12 @@ struct PlexItem: Decodable, Sendable {
                 let id: Int?
                 let streamType: Int?
                 let displayTitle: String?
+                let title: String?
                 let language: String?
                 let codec: String?
                 let videoProfile: String?
                 private enum CodingKeys: String, CodingKey {
-                    case id, streamType, displayTitle, language, codec, videoProfile
+                    case id, streamType, displayTitle, title, language, codec, videoProfile
                 }
                 init(from decoder: Decoder) throws {
                     let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -19,6 +20,7 @@ struct PlexItem: Decodable, Sendable {
                         ?? (try? values.decode(String.self, forKey: .id)).flatMap(Int.init)
                     streamType = (try? values.decode(Int.self, forKey: .streamType))
                         ?? (try? values.decode(String.self, forKey: .streamType)).flatMap(Int.init)
+                    title = try? values.decode(String.self, forKey: .title)
                     displayTitle = try values.decodeIfPresent(String.self, forKey: .displayTitle)
                     language = try values.decodeIfPresent(String.self, forKey: .language)
                     codec = try values.decodeIfPresent(String.self, forKey: .codec)
@@ -47,6 +49,16 @@ struct PlexItem: Decodable, Sendable {
         let Part: [Part]?
     }
 
+    struct Credit: Decodable, Sendable {
+        let id: Int?
+        let tag: String?
+        let role: String?
+        let thumb: String?
+    }
+    let Role: [Credit]?
+    let Director: [Credit]?
+    let Writer: [Credit]?
+
     let ratingKey: String
     let title: String
     let type: String
@@ -62,6 +74,8 @@ struct PlexItem: Decodable, Sendable {
     let lastViewedAt: TimeInterval?
     let Media: [MediaEntry]?
     let summary: String?
+    let art: String?
+    let grandparentArt: String?
     let thumb: String?
 
     var partKey: String? { Media?.first?.Part?.first?.key }
@@ -219,6 +233,47 @@ enum PlexClient {
             result += page.Metadata ?? []
         }
         return result
+    }
+
+    static func personWorks(source: PlexSource, token: String, person: PersonCreditRoute, sort: WorksSort) async throws -> [PlexItem] {
+        guard Int(person.key) != nil else { throw PlexError.invalidResponse }
+        let libraries = try await sections(baseAddress: source.baseAddress, token: token)
+        var works: [PlexItem] = []
+        var seen = Set<String>()
+        for section in libraries where section.type == "movie" || section.type == "show" {
+            var start = 0
+            while true {
+                try Task.checkCancellation()
+                var request = try makeRequest(baseAddress: source.baseAddress,
+                                              path: "library/sections/\(section.key)/all", token: token)
+                guard let url = request.url, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+                    throw PlexError.invalidResponse
+                }
+                let field: String = switch sort.option {
+                case .name: "titleSort"
+                case .release: "originallyAvailableAt"
+                case .year: "year"
+                case .imdb: "rating"
+                case .played: "lastViewedAt"
+                case .playCount: "viewCount"
+                case .random: "random"
+                default: "addedAt"
+                }
+                let order = sort.option == .random ? field : field + (sort.ascending ? ":asc" : ":desc")
+                parts.queryItems = [URLQueryItem(name: person.plexFilter, value: person.key),
+                                    URLQueryItem(name: "sort", value: order)]
+                request.url = parts.url
+                request.setValue(String(start), forHTTPHeaderField: "X-Plex-Container-Start")
+                request.setValue("80", forHTTPHeaderField: "X-Plex-Container-Size")
+                let page = try JSONDecoder().decode(ItemResponse.self, from: await fetch(request)).MediaContainer
+                let items = page.Metadata ?? []
+                let before = works.count
+                works += items.filter { ($0.type == "movie" || $0.type == "show") && seen.insert($0.ratingKey).inserted }
+                start += items.count
+                if items.isEmpty || before == works.count || start >= (page.totalSize ?? (items.count < 80 ? start : Int.max)) { break }
+            }
+        }
+        return works
     }
 
     static func search(source: PlexSource, token: String, term: String) async throws -> [PlexItem] {

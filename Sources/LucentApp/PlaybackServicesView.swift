@@ -210,6 +210,7 @@ struct SubtitleSearchView: View {
     @Environment(\.dismiss) private var dismiss
     let item: MediaItem
     var videoURL: URL? = nil
+    var onClose: (() -> Void)? = nil
     var onInstalled: (Data, String) -> Void = { _, _ in }
     @State private var query = ""
     @State private var results: [LucentSubtitleClient.Match] = []
@@ -217,6 +218,10 @@ struct SubtitleSearchView: View {
     @State private var status: String?
     @State private var importer = false
     @State private var hasSearched = false
+
+    private func closeSearch() {
+        if let onClose { onClose() } else { dismiss() }
+    }
 
     var body: some View {
         NavigationStack {
@@ -241,7 +246,7 @@ struct SubtitleSearchView: View {
                 } header: { if !results.isEmpty { Text("搜索结果") } }
             }
             .lucentPageTitle("搜索字幕").lucentNavigationTitleStyle()
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { closeSearch() } } }
             .task { query = item.identity?.seriesName ?? item.metadata?.localizedTitle ?? item.title }
             .onChange(of: query) { _, _ in resetResults() }
             .fileImporter(isPresented: $importer, allowedContentTypes: SubtitleParser.supportedExtensions.compactMap { UTType(filenameExtension: $0) }) { result in
@@ -302,7 +307,7 @@ struct SubtitleSearchView: View {
         .ignoresSafeArea(edges: .top)
         .toolbar(.hidden, for: .navigationBar)
         .background { TVAmbientBackground() }
-        .onExitCommand { dismiss() }
+        .onExitCommand { closeSearch() }
     }
     #endif
 
@@ -345,7 +350,7 @@ struct SubtitleSearchView: View {
             status = "字幕中没有可读取的时间轴，请选择其他文件。"; return
         }
         if library.installSubtitle(id: item.id, data: data, filename: filename) {
-            onInstalled(data, filename); dismiss()
+            onInstalled(data, filename); closeSearch()
         } else { status = library.errorMessage; library.errorMessage = nil }
     }
 }

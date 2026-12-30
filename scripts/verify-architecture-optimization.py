@@ -10,7 +10,9 @@ migration_method = store_source[start:end].replace('private func', 'func', 1).re
 stubs = r'''
 import Foundation
 import SQLite3
-struct MediaItem: Codable, Equatable, Sendable { var id: UUID; var position: Double }
+struct CatalogPerson: Codable, Equatable, Sendable { var id: Int }
+struct MediaMetadata: Codable, Equatable, Sendable { var cast: [CatalogPerson]? }
+struct MediaItem: Codable, Equatable, Sendable { var id: UUID; var position: Double; var metadata: MediaMetadata? = nil }
 struct ProfilePlaybackState: Codable, Sendable {
  var position: Double
  init(item: MediaItem) { position = item.position }
@@ -48,6 +50,7 @@ actor Delivery {
   var item = MediaItem(id: id, position: 1)
   let repository = try LibraryRepository(url: directory.appendingPathComponent("library.sqlite"))
   try repository.save(.init(items: [item, .init(id: otherID, position: 7)], viewerProfiles: [.init(id: profile, playbackStates: [:])]))
+  item.metadata = .init(cast: [.init(id: 17), .init(id: 17), .init(id: 23)])
   item.position = 20
   repository.enqueueItem(item, profileID: profile) { failure in fatalError(failure) }
   await repository.flush()
@@ -62,11 +65,24 @@ actor Delivery {
   let oldURL = directory.appendingPathComponent("v1.sqlite")
   var connection: OpaquePointer?
   precondition(sqlite3_open(oldURL.path, &connection) == SQLITE_OK)
-  let oldData = try JSONEncoder().encode(MediaItem(id: id, position: 12)).map { String(format: "%02x", $0) }.joined()
+  let oldData = try JSONEncoder().encode(MediaItem(id: id, position: 12, metadata: .init(cast: [.init(id: 42)]))).map { String(format: "%02x", $0) }.joined()
   precondition(sqlite3_exec(connection, "PRAGMA user_version=1; CREATE TABLE media_items(id TEXT PRIMARY KEY,payload BLOB NOT NULL); CREATE TABLE configuration(key TEXT PRIMARY KEY,payload BLOB NOT NULL); INSERT INTO media_items VALUES('\(id.uuidString)',X'\(oldData)');", nil, nil, nil) == SQLITE_OK)
   sqlite3_close(connection)
   let migrated = try LibraryRepository(url: oldURL)
   let migratedData = try migrated.load(); precondition(migratedData.items.first?.position == 12)
+  let initialPeople = try await repository.works(personID: 17)
+  precondition(initialPeople == [id])
+  item.metadata = .init(cast: [.init(id: 34)])
+  try repository.save(.init(items: [item]))
+  let replaced = try await repository.works(personID: 17)
+  let current = try await repository.works(personID: 34)
+  precondition(replaced.isEmpty && current == [id])
+  try repository.save(.init(items: []))
+  let deleted = try await repository.works(personID: 34)
+  precondition(deleted.isEmpty)
+  let backfilled = try await migrated.works(personID: 42)
+  precondition(backfilled == [id])
+  print("PASS: cast backfill, repeated roles, single-item writes, rematching and removal")
   print("PASS: v1 database migration preserves existing media")
   let artwork = ArtworkDiskStore(root: directory.appendingPathComponent("artwork"), limit: 100, trimInterval: 0)
   await artwork.store(Data(repeating: 1, count: 80), key: "a")

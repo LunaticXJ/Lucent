@@ -3,19 +3,28 @@ import Combine
 import SwiftUI
 import LucentAether
 
-struct PlaybackChapter: Identifiable {
+struct PlaybackChapter: Identifiable, Equatable {
     let index: Int
     let title: String
     let start: Double
+    let end: Double?
     var id: Int { index }
+
+    init(index: Int, title: String, start: Double, end: Double? = nil) {
+        self.index = index
+        self.title = title
+        self.start = start
+        self.end = end.flatMap { $0.isFinite && $0 > start ? $0 : nil }
+    }
 }
 
-struct ServerPlaybackTrack: Identifiable {
+struct ServerPlaybackTrack: Identifiable, Equatable {
     let id: Int
     let title: String
 }
 
 struct ServerPlaybackTracks {
+    var mediaSource: JellyfinItem.MediaSource? = nil
     let audio: [ServerPlaybackTrack]
     let subtitles: [ServerPlaybackTrack]
     static let empty = ServerPlaybackTracks(audio: [], subtitles: [])
@@ -46,6 +55,7 @@ final class PlaybackSession: ObservableObject {
     @Published var subtitleText = ""
     @Published private(set) var subtitleBitmap: CGImage?
     @Published private(set) var subtitleBitmapPosition = CGRect.zero
+    private(set) var subtitleCanvas = CGSize.zero
     @Published var hasSidecarSubtitle = false
     @Published var subtitlesEnabled = true
     @Published var subtitleDelay: Double = 0
@@ -61,13 +71,26 @@ final class PlaybackSession: ObservableObject {
     @Published private(set) var seekPreviewLoading = false
     @Published private(set) var seekPreviewTime: Double?
     @Published private(set) var seekPreviewUnavailable = false
-    @Published private(set) var manualIntroEnd: Double?
-    @Published private(set) var manualCreditsStart: Double?
-    @Published private(set) var manualCreditsDuration: Double?
     @Published private(set) var playlistEntries: [PlaylistResolver.Entry] = []
     @Published private(set) var currentPlaylistIndex = 0
-    @Published private(set) var segments: [PlaybackSegment] = []
-    @Published var autoSkipSegments = UserDefaults.standard.object(forKey: "lucent.autoSkipSegments") as? Bool ?? true {
+    @Published private var segments: [PlaybackSegment] = []
+    @Published private var fileRanges: [PlaybackSegment] = []
+    var creditRanges: [PlaybackSegment] { effectiveSegments.filter { $0.kind == .credits } }
+    var hasFollowingEpisode = false
+    var shouldAdvanceEpisode: Bool {
+        guard !editingSkip, playbackRequested, !userIsScrubbing, !isPreparing, !isBuffering,
+              !isSeekingPlayback, engineSwitchTarget == nil, !didFinish,
+              mobileSkip.credits.mode == .automatic,
+              let tail = creditRanges.last, tail.end >= duration - 0.1,
+              currentTime >= tail.start, currentTime < tail.end else { return false }
+        return !manuallyEntered(tail)
+    }
+
+    private func manuallyEntered(_ segment: PlaybackSegment) -> Bool {
+        guard let target = userSeekTarget else { return false }
+        return target >= segment.start && target < segment.end
+    }
+    @Published var autoSkipSegments = UserDefaults.standard.object(forKey: "lucent.autoSkipSegments") as? Bool ?? false {
         didSet { UserDefaults.standard.set(autoSkipSegments, forKey: "lucent.autoSkipSegments") }
     }
     @Published private(set) var chapters: [PlaybackChapter] = []
@@ -235,13 +258,25 @@ final class PlaybackSession: ObservableObject {
         let reader: Int64
         let stream: Int64
         let mpvRate: Double?
+        var bufferEnd: Double = 0
+        var bytesPerSecond: Double = 0
+        var seek: UUID?
+        var source: UUID?
         let time = ProcessInfo.processInfo.systemUptime
 
         var hasReceivedData: Bool { proxy > 0 || reader > 0 || stream > 0 || mpvRate != nil }
 
+        func estimatedSpeed(since last: Self) -> Double? {
+            let elapsed = time - last.time
+            guard source == last.source, let seek, seek == last.seek, elapsed > 0, elapsed < 2,
+                  bytesPerSecond > 0, bufferEnd > last.bufferEnd else { return nil }
+            return (bufferEnd - last.bufferEnd) * bytesPerSecond / elapsed
+        }
+
         func speed(since last: Self) -> Double? {
             let elapsed = time - last.time
             guard elapsed > 0, elapsed < 2 else { return nil }
+            guard source == last.source else { return mpvRate }
             let received = max(0, proxy - last.proxy) + max(0, reader - last.reader) + max(0, stream - last.stream)
             return received > 0 ? Double(received) / elapsed : mpvRate
         }
@@ -259,8 +294,30 @@ final class PlaybackSession: ObservableObject {
                 stream += max(0, event.numberOfBytesTransferred)
             }
         }
-        return TransferSample(proxy: proxy, reader: direct, stream: stream,
-                              mpvRate: useMPV ? mpvEngineStorage?.directNetworkSpeed : nil)
+        var sample = TransferSample(proxy: proxy, reader: direct, stream: stream,
+                                    mpvRate: useMPV ? mpvEngineStorage?.directNetworkSpeed : nil)
+        sample.source = sourceLoadGeneration
+        #if os(iOS)
+        // AVPlayer can publish loadedTimeRanges before updating its access log.
+        // Only estimate for a remote stream with a known bitrate and stable seek.
+        if let url = activePlaybackURL, ["http", "https"].contains(url.scheme?.lowercased()),
+           let host = url.host, !["localhost", "127.0.0.1", "::1", "[::1]"].contains(host),
+           !isSeekingPlayback, !userIsScrubbing, bufferedTime.isFinite,
+           bufferedTime > currentTime, !isPreparing {
+            sample.seek = seekGeneration
+            sample.bufferEnd = bufferedTime
+            let source = observedMediaSource ?? serverTracks.mediaSource
+            if let bits = automaticTranscodeBitrate ?? transcodeBitrate ?? source?.bitrate, bits > 0 {
+                sample.bytesPerSecond = Double(bits) / 8
+            } else if let size = source?.size, size > 0, duration.isFinite, duration > 0 {
+                sample.bytesPerSecond = Double(size) / duration
+            } else if let rate = native?.currentItem?.accessLog()?.events.last?.indicatedBitrate,
+                      rate.isFinite, rate > 0 {
+                sample.bytesPerSecond = rate / 8
+            }
+        }
+        #endif
+        return sample
     }
     private var loadingTask: Task<Void, Never>?
     private var subtitleTask: Task<Void, Never>?
@@ -288,6 +345,12 @@ final class PlaybackSession: ObservableObject {
     private var previewCacheOrder: [Int] = []
     private var segmentTask: Task<Void, Never>?
     private var lastSkippedSegmentID: String?
+    @Published var mobileSkip = MobileSkipProfile()
+    @Published private(set) var introData: IntroDBResponse?
+    @Published private(set) var introStatus = ""
+    @Published var editingSkip = false
+    private var introTask: Task<Void, Never>?
+    private var userSeekTarget: Double?
     private var endObserver: NSObjectProtocol?
     private var playbackErrorObserver: NSObjectProtocol?
     private var playerItemStatusObservation: NSKeyValueObservation?
@@ -325,7 +388,25 @@ final class PlaybackSession: ObservableObject {
     private let serverContainer: String?
     private let serverDolbyVision: Bool
     private var activeVideoCodecTag: String?
-    private var mediaFeatures: PlaybackMediaFeatures
+    private(set) var mediaFeatures: PlaybackMediaFeatures
+    private(set) var observedMediaSource: JellyfinItem.MediaSource?
+    private(set) var observedStreams: Data?
+    var mediaFileName: String {
+        if playlistEntries.indices.contains(currentPlaylistIndex) {
+            let entry = playlistEntries[currentPlaylistIndex]
+            return entry.url.pathExtension.isEmpty ? entry.title : entry.url.lastPathComponent
+        }
+        let path: String?
+        switch item.location {
+        case .remote(let url): path = url.lastPathComponent
+        case .bookmark: path = scopedURL?.lastPathComponent
+        case .webDAVFile(_, let file), .smbFile(_, let file), .folderFile(_, let file),
+             .cloudFile(_, _, let file): path = file
+        default: path = observedMediaSource?.path ?? serverTracks.mediaSource?.path
+        }
+        let filename = (path ?? "").replacingOccurrences(of: "\\", with: "/").components(separatedBy: "?").first ?? ""
+        return MediaInfoLabels.known((filename as NSString).lastPathComponent) ?? item.title
+    }
     private let forceRemoteVersion: Bool
     private let transcodeBitrate: Int?
     private var automaticTranscodeBitrate: Int?
@@ -347,9 +428,6 @@ final class PlaybackSession: ObservableObject {
          plexPartID: Int? = nil, plexMediaIndex: Int = 0,
          serverTracks: ServerPlaybackTracks = .empty) {
         self.item = item
-        self.manualIntroEnd = item.skipIntroEnd
-        self.manualCreditsStart = item.skipCreditsStart
-        self.manualCreditsDuration = item.skipCreditsDuration
         self.progressTracker = PlaybackProgressTracker(initialPosition: item.resumePosition)
         if let knownDuration = item.duration, knownDuration.isFinite, knownDuration > 0 {
             self.duration = knownDuration
@@ -386,9 +464,9 @@ final class PlaybackSession: ObservableObject {
         isPreparing = true
         self.library = library
         let skipItem = library.resolvedSkipItem(item)
-        manualIntroEnd = skipItem.skipIntroEnd
-        manualCreditsStart = skipItem.skipCreditsStart
-        manualCreditsDuration = skipItem.skipCreditsDuration
+        userSeekTarget = nil
+        mobileSkip = MobileSkipProfile.load(item, legacy: skipItem, automatic: autoSkipSegments)
+        refreshIntroDB()
         // A detail view can retain an old item snapshot after returning from
         // playback. Honor the newer local state, including an intentional rewind.
         if let latest = library.items.first(where: { $0.id == item.id }),
@@ -595,6 +673,7 @@ final class PlaybackSession: ObservableObject {
                     guard !Task.isCancelled, let self, self.sourceLoadGeneration == generation else { return }
                     let selected = versions?.first(where: { $0.id == self.serverMediaSourceID })
                         ?? versions?.first
+                    self.observedMediaSource = selected
                     if let selected { self.mediaFeatures.merge(selected.playbackFeatures) }
                     self.activeVideoCodecTag = selected?.mediaStreams?.first(where: {
                         $0.type?.caseInsensitiveCompare("Video") == .orderedSame
@@ -984,7 +1063,14 @@ final class PlaybackSession: ObservableObject {
                 guard !Task.isCancelled else { return }
                 self?.audioGroup = audio
                 self?.subtitleGroup = subtitles
-                self?.audioOptions = audio?.options.map(\.displayName) ?? []
+                var names: [String] = []
+                for option in audio?.options ?? [] {
+                    let metadata = option.commonMetadata.first { $0.commonKey == .commonKeyTitle }
+                    let title = try? await metadata?.load(.stringValue)
+                    names.append(Self.audioLabel(title, detail: option.displayName))
+                }
+                guard !Task.isCancelled, self?.player.currentItem === playerItem else { return }
+                self?.audioOptions = names
                 self?.subtitleOptions = subtitles?.options.map { SubtitleLanguageDisplay.title($0.displayName, language: $0.extendedLanguageTag ?? $0.locale?.identifier) } ?? []
                 if let self, self.subtitleStreamIndex == nil, !self.hasSidecarSubtitle, subtitles != nil {
                     let preferences = AVPlayerMediaSelectionCriteria(preferredLanguages: LocalizationPreferences.current.subtitleTrackLanguages,
@@ -1002,12 +1088,12 @@ final class PlaybackSession: ObservableObject {
                 for (index, group) in groups.enumerated() {
                     let title = try await group.items.first?.load(.stringValue) ?? "章节 \(index + 1)"
                     loadedChapters.append(PlaybackChapter(index: index, title: title,
-                                                          start: group.timeRange.start.seconds))
+                                                          start: group.timeRange.start.seconds, end: group.timeRange.end.seconds))
                 }
                 self?.chapters = loadedChapters
-                if self?.segments.isEmpty == true {
+                if !loadedChapters.isEmpty {
                     let assetDuration = try await playerItem.asset.load(.duration).seconds
-                    self?.segments = PlaybackSegmentClient.fromChapters(
+                    self?.fileRanges = PlaybackSegmentClient.fromChapters(
                         loadedChapters, duration: assetDuration.isFinite ? assetDuration : 0)
                 }
             } catch {
@@ -1029,7 +1115,11 @@ final class PlaybackSession: ObservableObject {
 
     func selectPlaylistEntry(_ entry: PlaylistResolver.Entry) {
         forcedMPVForCurrentPlayback = false
+        introTask?.cancel()
+        introData = nil
         currentPlaylistIndex = entry.index
+        fileRanges = []
+        userSeekTarget = nil
         segments = []
         lastSkippedSegmentID = nil
         resumeOverride = 0
@@ -1081,23 +1171,63 @@ final class PlaybackSession: ObservableObject {
     }
 
     var effectiveSegments: [PlaybackSegment] {
-        PlaybackSkipRules.resolved(server: segments, introEnd: manualIntroEnd,
-            creditsStart: manualCreditsStart, creditsDuration: manualCreditsDuration, duration: duration)
+        var result = serverRanges(.recap)
+        for kind in [PlaybackSegment.Kind.intro, .credits] {
+            let rule = (kind == .intro ? mobileSkip.intro : mobileSkip.credits).absolute(duration)
+            if rule.manual {
+                if rule.valid(duration) {
+                    result.append(.init(kind: kind, start: rule.start, end: rule.end ?? duration))
+                }
+            } else {
+                result += automaticRanges(kind)
+            }
+        }
+        return result.sorted { $0.start < $1.start }
     }
+
     var activeSkipSegment: PlaybackSegment? { PlaybackSkipRules.active(in: effectiveSegments, at: currentTime) }
+
+    var promptedSegment: PlaybackSegment? {
+        guard !editingSkip, let segment = activeSkipSegment, segment.kind != .credits,
+              skipMode(segment) == .prompt else { return nil }
+        return segment
+    }
+
     func setManualSkipTimes(intro: Double?, credits: Double?) {
-        manualIntroEnd = intro; manualCreditsDuration = credits; manualCreditsStart = nil
+        mobileSkip.intro.manual = intro != nil
+        mobileSkip.intro.start = 0
+        mobileSkip.intro.end = intro
+        mobileSkip.credits.manual = credits != nil
+        mobileSkip.credits.fromEnd = true
+        mobileSkip.credits.start = credits ?? 0
+        mobileSkip.credits.end = nil
         lastSkippedSegmentID = nil
+        mobileSkip = mobileSkip.store(item, season: false, duration: duration)
+        refreshIntroDB()
     }
     func skipSegment(_ segment: PlaybackSegment) {
         lastSkippedSegmentID = segment.id
-        seek(to: duration > 0 ? min(segment.end, max(0, duration - 0.1)) : segment.end)
+        userSeekTarget = nil
+        performSeek(to: duration > 0 ? min(segment.end, max(0, duration - 0.1)) : segment.end, resumeAfterSeek: false, interactive: false)
     }
     private func applyAutomaticSkip(at seconds: Double) {
-        guard autoSkipSegments, playbackRequested, !userIsScrubbing, !isPreparing, !isBuffering,
+        guard !editingSkip, duration.isFinite, duration > 0 else { return }
+        guard playbackRequested, !userIsScrubbing, !isPreparing, !isBuffering,
               !isSeekingPlayback, engineSwitchTarget == nil, !didFinish,
               let segment = PlaybackSkipRules.active(in: effectiveSegments, at: seconds),
               segment.id != lastSkippedSegmentID else { return }
+        guard skipMode(segment) == .automatic, !manuallyEntered(segment) else { return }
+        if segment.kind == .credits && segment.end >= duration - 0.1 {
+            if hasFollowingEpisode && !playlistEntries.indices.contains(currentPlaylistIndex + 1) &&
+                UserDefaults.standard.object(forKey: "lucent.player.continuousPlayback") as? Bool != false { return }
+            lastSkippedSegmentID = segment.id
+            if UserDefaults.standard.object(forKey: "lucent.player.continuousPlayback") as? Bool ?? true {
+                finishCurrentPlayback()
+            } else {
+                seek(to: duration)
+            }
+            return
+        }
         skipSegment(segment)
     }
 
@@ -1473,10 +1603,12 @@ final class PlaybackSession: ObservableObject {
         guard observeProgress(time, ready: engine.isSessionReady && engine.state != .loading && engine.state != .seeking) else { return }
         currentTime = time
         if chapters.isEmpty, !engine.mediaChapters.isEmpty {
-            chapters = engine.mediaChapters.map { .init(index: $0.id, title: $0.name, start: $0.startSeconds) }
-            if segments.isEmpty { segments = PlaybackSegmentClient.fromChapters(chapters, duration: duration) }
+            chapters = engine.mediaChapters.map { .init(index: $0.id, title: $0.name, start: $0.startSeconds, end: $0.startSeconds + $0.durationSeconds) }
+            fileRanges = PlaybackSegmentClient.fromChapters(chapters, duration: duration)
         }
-        audioOptions = engine.audioTracks.map(\.name)
+        audioOptions = engine.audioTracks.map { track in
+            Self.audioTrackName(title: track.name, language: track.language, codec: track.codec, channels: track.channels)
+        }
         subtitleOptions = engine.subtitleTracks.map { SubtitleLanguageDisplay.title($0.name, language: $0.language) }
         selectedAudioIndex = engine.audioTracks.firstIndex { $0.id == engine.activeAudioTrackIndex }
         selectedSubtitleIndex = engine.subtitleTracks.firstIndex { $0.id == engine.activeSubtitleTrackIndex }
@@ -1490,8 +1622,9 @@ final class PlaybackSession: ObservableObject {
         subtitleBitmap = nil
         if subtitlesEnabled, ownCue == nil, let aetherCue,
            case .image(let image) = aetherCue.body {
-            subtitleBitmap = image.cgImage
+            subtitleCanvas = image.canvasSize
             subtitleBitmapPosition = image.position
+            subtitleBitmap = image.cgImage
         }
         if Date().timeIntervalSince(lastProgressSave) >= 5 {
             record(currentTime)
@@ -1961,7 +2094,7 @@ final class PlaybackSession: ObservableObject {
         if videoReady { isPreparing = false }
         if chapters.isEmpty, !mpvEngine.chapters.isEmpty {
             chapters = mpvEngine.chapters
-            if segments.isEmpty { segments = PlaybackSegmentClient.fromChapters(chapters, duration: duration) }
+            fileRanges = PlaybackSegmentClient.fromChapters(chapters, duration: duration)
         }
         currentTime = seconds
         if !mpvAttachedSubtitle, let nativeSubtitleURL, duration > 0 {
@@ -2078,6 +2211,7 @@ final class PlaybackSession: ObservableObject {
     }
 
     func seek(to seconds: Double, resumeAfterSeek: Bool = false, interactive: Bool = false) {
+        userSeekTarget = seconds
         cancelPendingSkip()
         performSeek(to: seconds, resumeAfterSeek: resumeAfterSeek, interactive: interactive)
     }
@@ -2288,7 +2422,7 @@ final class PlaybackSession: ObservableObject {
         return Self.bufferedEnd(of: player.currentItem, at: currentTime)
     }
 
-    func restorePlaybackAfterBackground() async {
+    func restorePlaybackAfterBackground(videoReady: (AVPlayer) -> Bool) async {
         guard returningFromBackground, playbackRequested, !isClosed, !didFinish else { return }
         returningFromBackground = false
         let generation = sourceLoadGeneration
@@ -2342,6 +2476,28 @@ final class PlaybackSession: ObservableObject {
                                          failed: currentEngineHasFailed)
             switch action {
             case .resumed:
+                // Audio can keep the item clock moving while the video renderer is stalled.
+                if !useMPV, !aetherUsesSoftwareSurface, !isPreparing, !isSeekingPlayback,
+                   let native = useAether ? aetherAVPlayer : player,
+                   let item = native.currentItem, item.status == .readyToPlay,
+                   !videoReady(native) {
+                    for attempt in 1...8 {
+                        do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+                        guard stillCurrent(), native.currentItem === item, !isSeekingPlayback,
+                              !isPreparing, !useMPV, !aetherUsesSoftwareSurface,
+                              native === (useAether ? aetherAVPlayer : player) else { return }
+                        if videoReady(native) { return }
+                        if attempt == 4 {
+                            // Ask for a fresh frame at the live clock, not the departure checkpoint.
+                            let now = native.currentTime()
+                            if now.isNumeric, !item.seekableTimeRanges.isEmpty {
+                                native.seek(to: now, toleranceBefore: .zero, toleranceAfter: .zero) { _ in }
+                            }
+                        }
+                    }
+                    if !videoReady(native) { retryPlayback() }
+                    return
+                }
                 handoverTrace("foreground resumed existing session")
                 return
             case .wait:
@@ -2418,6 +2574,7 @@ final class PlaybackSession: ObservableObject {
     }
 
     func close() {
+        introTask?.cancel()
         resetPreview()
         guard !isClosed else { return }
         isClosed = true
@@ -2542,6 +2699,7 @@ final class PlaybackSession: ObservableObject {
     }
 
     private func persistPlaybackMedia(_ features: PlaybackMediaFeatures, streams: Data? = nil) {
+        if let streams, streams != observedStreams { observedStreams = streams }
         var observed = features
         observed.videoCodecTag = mediaFeatures.videoCodecTag ?? features.videoCodecTag
         observed.container = observed.container ?? mediaFeatures.container ?? activePlaybackURL?.pathExtension
@@ -2569,12 +2727,22 @@ final class PlaybackSession: ObservableObject {
         }
         if engine.isSessionReady {
             var rows: [[String:Any]] = []
+            if engine.sourceVideoWidth > 0, engine.sourceVideoHeight > 0 {
+                var video: [String:Any] = ["Type": "Video", "Width": engine.sourceVideoWidth, "Height": engine.sourceVideoHeight]
+                video["Codec"] = engine.sourceVideoCodecName
+                if let fps = engine.sourceVideoFrameRate, fps.isFinite, fps > 0 { video["AverageFrameRate"] = fps }
+                if engine.sourceVideoBitrate > 0 { video["BitRate"] = engine.sourceVideoBitrate }
+                rows.append(video)
+            }
             for (kind, tracks) in [("Audio",engine.audioTracks),("Subtitle",engine.subtitleTracks)] {
                 for track in tracks where !track.isExternal {
                     var row: [String:Any] = ["Type":kind,"Index":track.id,"Codec":track.codec,
                         "DisplayTitle":track.name,"IsDefault":track.isDefault,"IsExternal":false]
                     row["Language"] = track.language
                     if track.channels > 0 { row["Channels"] = track.channels }
+                    if track.bitrate > 0 { row["BitRate"] = track.bitrate }
+                    if track.sampleRate > 0 { row["SampleRate"] = track.sampleRate }
+                    row["ChannelLayout"] = track.channelLayout
                     rows.append(row)
                 }
             }
@@ -2677,6 +2845,24 @@ final class PlaybackSession: ObservableObject {
     func adjustSubtitleDelay(by change: Double) {
         subtitleDelay = min(10, max(-10, subtitleDelay + change))
         if useMPV { mpvEngine?.setSubtitleDelay(subtitleDelay) }
+    }
+
+    nonisolated static func audioTrackName(title: String, language: String?, codec: String?, channels: Int) -> String {
+        let languageName = language.flatMap { code in
+            code.isEmpty || code == "und" ? nil : Locale.current.localizedString(forLanguageCode: code) ?? code
+        }
+        let name = audioLabel(languageName, detail: title)
+        let channelName = [1: "1.0", 2: "2.0", 6: "5.1", 8: "7.1"][channels]
+        let details = [codec?.uppercased(), channelName].compactMap { $0 }
+            .filter { !$0.isEmpty && !name.localizedCaseInsensitiveContains($0) }
+        return audioLabel(name, detail: details.joined(separator: " · "))
+    }
+
+    nonisolated static func audioLabel(_ title: String?, detail: String) -> String {
+        guard let title = title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty else { return detail }
+        guard !detail.isEmpty, !title.localizedCaseInsensitiveContains(detail) else { return title }
+        if detail.localizedCaseInsensitiveContains(title) { return detail }
+        return title + " · " + detail
     }
 
     func selectAudio(_ index: Int) {
@@ -3043,5 +3229,133 @@ enum PlaybackError: LocalizedError {
         switch self {
         case .fileUnavailable: "原文件无法访问，请从媒体库移除后重新添加。"
         }
+    }
+}
+
+extension PlaybackSession {
+    private func skipMode(_ segment: PlaybackSegment) -> MobileSkipRule.Mode {
+        switch segment.kind {
+        case .intro: mobileSkip.intro.mode
+        case .credits: mobileSkip.credits.mode
+        case .recap: autoSkipSegments ? .automatic : .prompt
+        }
+    }
+
+    func serverRanges(_ kind: PlaybackSegment.Kind) -> [PlaybackSegment] {
+        func valid(_ ranges: [PlaybackSegment]) -> [PlaybackSegment] {
+            ranges.filter {
+                $0.kind == kind && $0.start >= 0 && $0.start < $0.end &&
+                $0.end <= duration && $0.end - $0.start < duration
+            }.sorted { $0.start < $1.start }
+        }
+        let remote = valid(segments)
+        return remote.isEmpty ? valid(fileRanges) : remote
+    }
+
+    func automaticRanges(_ kind: PlaybackSegment.Kind) -> [PlaybackSegment] {
+        let server = serverRanges(kind)
+        if !server.isEmpty { return server }
+        return introData?.segments(duration: duration).filter { $0.kind == kind } ?? []
+    }
+
+    func saveMobileSkip(_ profile: MobileSkipProfile, season: Bool) {
+        mobileSkip = profile.store(item, season: season, duration: duration)
+        lastSkippedSegmentID = nil
+        if introData == nil { refreshIntroDB() }
+    }
+
+    private struct IntroCache: Codable {
+        let saved: Date
+        let response: IntroDBResponse
+    }
+
+    func refreshIntroDB(force: Bool = false) {
+        introTask?.cancel()
+        let cacheURL = URL.cachesDirectory.appending(path: "introdb-v4-\(item.id).json")
+        if !force {
+            let needsIntro = !mobileSkip.intro.manual && mobileSkip.intro.mode != .off
+            let needsCredits = !mobileSkip.credits.manual && (mobileSkip.credits.mode != .off ||
+                UserDefaults.standard.object(forKey: "lucent.player.nextEpisodePrompt") as? Bool != false)
+            guard needsIntro || needsCredits else { return }
+            if let data = try? Data(contentsOf: cacheURL),
+               let cached = try? JSONDecoder().decode(IntroCache.self, from: data) {
+                introData = cached.response
+                introStatus = "本地缓存"
+                if Date().timeIntervalSince(cached.saved) < 3600 { return }
+            }
+        }
+        introStatus = "获取中…"
+        introTask = Task { [weak self] in
+            do {
+                if !force { try await Task.sleep(for: .milliseconds(800)) }
+                guard let self, let library = self.library, !self.isClosed else { return }
+                if !force && (self.mobileSkip.intro.manual || !self.serverRanges(.intro).isEmpty)
+                    && (self.mobileSkip.credits.manual || !self.serverRanges(.credits).isEmpty) {
+                    self.introStatus = ""
+                    return
+                }
+                var season: Int?
+                var episode: Int?
+                if case .episode(_, let s, let e, _) = self.item.identity {
+                    season = s
+                    episode = e
+                }
+                let id = try await self.introIdentity(library)
+                try Task.checkCancellation()
+                guard let id else { self.introStatus = "缺少影片编号"; return }
+                let response = try await LucentSubtitleClient.shared.introDB(
+                    id: id.0, number: id.1, season: season, episode: episode,
+                    duration: self.duration > 0 ? self.duration : self.item.duration ?? 0)
+                try Task.checkCancellation()
+                self.introData = response
+                self.introStatus = ""
+                let cache = IntroCache(saved: Date(), response: response)
+                try? JSONEncoder().encode(cache).write(to: cacheURL, options: .atomic)
+            } catch {
+                guard !Task.isCancelled else { return }
+                guard let self else { return }
+                if self.introData != nil { self.introStatus = "本地缓存"; return }
+                switch error {
+                case IntroLookupError.noSubmissions: self.introStatus = "暂无收录标记"
+                case IntroLookupError.unknownEpisode: self.introStatus = "未匹配季集编号"
+                case IntroLookupError.unknownMedia: self.introStatus = "未匹配影片编号"
+                case IntroLookupError.bothFailed(let direct, let backup):
+                    self.introStatus = "直连 " + direct + "，备用 " + backup
+                case IntroLookupError.unavailable(let status): self.introStatus = "查询失败（HTTP " + String(status) + "）"
+                case is DecodingError: self.introStatus = "数据解析失败"
+                case let issue as URLError: self.introStatus = issue.code == .timedOut ? "查询超时" : "网络错误"
+                default: self.introStatus = "获取失败"
+                }
+            }
+        }
+    }
+
+    private func introIdentity(_ library: LibraryStore) async throws -> (String, String)? {
+        if item.identity?.seriesName == nil, let id = item.metadata?.providerID, id > 0 { return ("tmdb_id", String(id)) }
+        let base: String, user: String, remoteID: String, token: String
+        switch item.location {
+        case .embyItem(let sourceID, let id):
+            guard let source = library.embySources.first(where: { $0.id == sourceID }),
+                  let key = try KeychainPasswordStore.embyToken(for: sourceID) else { return nil }
+            (base, user, remoteID, token) = (source.baseAddress, source.userID, id, key)
+        case .jellyfinItem(let sourceID, let id):
+            guard let source = library.jellyfinSources.first(where: { $0.id == sourceID }),
+                  let key = try KeychainPasswordStore.jellyfinToken(for: sourceID) else { return nil }
+            (base, user, remoteID, token) = (source.baseAddress, source.userID, id, key)
+        default: return nil
+        }
+        var remote = try await ServerDetailClient.item(baseAddress: base, userID: user, itemID: remoteID,
+                                                       token: token, fields: "ProviderIds")
+        if item.identity?.seriesName != nil {
+            guard let series = remote.seriesId else { return nil }
+            try Task.checkCancellation()
+            remote = try await ServerDetailClient.item(baseAddress: base, userID: user, itemID: series,
+                                                       token: token, fields: "ProviderIds")
+        }
+        for key in ["tmdb", "tvdb", "imdb"] {
+            if let value = remote.providerIds?.first(where: { $0.key.lowercased() == key })?.value,
+               !value.isEmpty { return (key + "_id", value) }
+        }
+        return nil
     }
 }

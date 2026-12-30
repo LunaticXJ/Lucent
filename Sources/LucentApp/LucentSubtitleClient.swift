@@ -375,3 +375,96 @@ private actor SubtitleDevice {
         throw AuthError.denied
     }
 }
+
+enum IntroLookupError: Error {
+    case noSubmissions, unknownEpisode, unknownMedia
+    case unavailable(Int)
+    case bothFailed(String, String)
+
+    static func summary(_ error: Error) -> String {
+        if case IntroLookupError.unavailable(let status) = error { return "HTTP " + String(status) }
+        if let network = error as? URLError { return network.code == .timedOut ? "超时" : "网络错误" }
+        if error is DecodingError { return "数据解析失败" }
+        if let failure = error as? LocalizedError, let message = failure.errorDescription { return message }
+        return "请求失败"
+    }
+
+    var isMissing: Bool {
+        switch self {
+        case .unavailable, .bothFailed: return false
+        default: return true
+        }
+    }
+}
+
+extension LucentSubtitleClient {
+    func introDB(id: String, number: String, season: Int?, episode: Int?, duration: Double) async throws -> IntroDBResponse {
+        var params = [URLQueryItem(name: id, value: number)]
+        if let season, let episode {
+            params.append(.init(name: "season", value: String(season)))
+            params.append(.init(name: "episode", value: String(episode)))
+        }
+        if duration > 0 && duration <= 86400 {
+            params.append(.init(name: "duration_ms", value: String(Int(duration.rounded()) * 1000)))
+        }
+        func direct(_ query: [URLQueryItem]) async throws -> IntroDBResponse {
+            try Task.checkCancellation()
+            var endpoint = URLComponents(string: "https://api.theintrodb.org/v4/media")
+            endpoint?.queryItems = query
+            guard let url = endpoint?.url else { throw URLError(.badURL) }
+            let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
+            let (data, response) = try await URLSession.shared.data(for: request)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if status == 404 {
+                let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+                switch body?["code"] as? String {
+                case "no_submissions": throw IntroLookupError.noSubmissions
+                case "episode_not_found": throw IntroLookupError.unknownEpisode
+                case "media_not_found": throw IntroLookupError.unknownMedia
+                default: break
+                }
+            }
+            guard status == 200 else { throw IntroLookupError.unavailable(status) }
+            return try JSONDecoder().decode(IntroDBMedia.self, from: data).normalized()
+        }
+        do {
+            do {
+                return try await direct(params)
+            } catch IntroLookupError.unavailable(500) where params.contains(where: { $0.name == "duration_ms" }) {
+                return try await direct(params.filter { $0.name != "duration_ms" })
+            }
+        } catch let lookup as IntroLookupError where lookup.isMissing {
+            throw lookup
+        } catch {
+            try Task.checkCancellation()
+            let directError = error
+            let data: Data
+            do { (data, _) = try await fetch("/v1/segments", params: params) }
+            catch {
+                try Task.checkCancellation()
+                throw IntroLookupError.bothFailed(IntroLookupError.summary(directError), IntroLookupError.summary(error))
+            }
+            return try JSONDecoder().decode(IntroDBResponse.self, from: data)
+        }
+    }
+}
+
+private struct IntroDBMedia: Decodable {
+    struct Window: Decodable {
+        let start_ms: Double?
+        let end_ms: Double?
+    }
+    let intro: [Window]?
+    let credits: [Window]?
+
+    func normalized() throws -> IntroDBResponse {
+        guard intro != nil || credits != nil else { throw URLError(.cannotParseResponse) }
+        return IntroDBResponse(
+            intro: (intro ?? []).map { .init(start_ms: $0.start_ms ?? 0, end_ms: $0.end_ms) },
+            credits: (credits ?? []).compactMap { window in
+                guard let start = window.start_ms else { return nil }
+                return .init(start_ms: start, end_ms: window.end_ms)
+            }
+        )
+    }
+}

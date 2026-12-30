@@ -121,7 +121,7 @@ struct LocalCatalogPosterCard: View {
     let item: MediaItem
     var showsPlaybackTime = false
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        CatalogPosterLabel(title: item.catalogDisplayTitle, year: item.catalogDisplayYearText) {
             LocalCatalogArtwork(item: item)
                 .overlay(alignment: showsPlaybackTime ? .topTrailing : .bottomTrailing) {
                     if let rating = item.metadata?.rating { LucentRatingBadge(rating: rating).padding(3) }
@@ -131,7 +131,18 @@ struct LocalCatalogPosterCard: View {
                     if showsPlaybackTime { LucentPlaybackProgressOverlay(position: item.position, duration: item.duration ?? item.technicalInfo?.duration, progress: item.progress) }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: LucentUI.cardRadius))
-            LucentPosterCaption(title: item.catalogDisplayTitle, subtitle: item.catalogDisplayYearText ?? " ", lines: 1)
+        }
+    }
+}
+
+struct CatalogPosterLabel<Artwork: View>: View {
+    let title: String
+    let year: String?
+    @ViewBuilder let artwork: () -> Artwork
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            artwork()
+            LucentPosterCaption(title: title, subtitle: year ?? " ", lines: 1)
         }
         .contentShape(Rectangle())
     }
@@ -143,6 +154,9 @@ struct LocalCatalogCollectionView: View {
     let collection: LocalCatalogCollection
     @Binding var detailPresented: Bool
     var onBack: (() -> Void)? = nil
+    var personName: String? = nil
+    var personItems: Set<UUID>? = nil
+    private var pageTitle: String { personName ?? collection.title }
     @State private var selectedCollection: LocalCatalogCollection?
     private enum Sort: String, CaseIterable, Identifiable {
         case title, newest, year, rating
@@ -167,7 +181,13 @@ struct LocalCatalogCollectionView: View {
     @State private var transitionKey: String?
     @Namespace private var detailTransition
     private var all: [MediaItem] {
-        collection.items(cards: library.localCatalogCards,
+        if let personItems {
+            let visible = Set(library.visibleItems.map(\.id))
+            let files = library.localLibraryItems.filter { $0.missingSince == nil && visible.contains($0.id) }
+            let groups = Set(files.filter { personItems.contains($0.id) }.map(\.catalogGroupID))
+            return LocalCatalogIndex(files: files).cards.filter { groups.contains($0.catalogGroupID) }
+        }
+        return collection.items(cards: library.localCatalogCards,
                          files: library.localLibraryItems.filter { $0.missingSince == nil })
     }
     private var genres: [String] { Array(Set(all.flatMap { $0.metadata?.genres ?? [] })).sorted() }
@@ -271,7 +291,7 @@ struct LocalCatalogCollectionView: View {
         GeometryReader { geometry in
             ScrollView {
                 #if os(tvOS)
-                TVSecondaryPageHeader(title: LocalizedStringKey(collection.title)) { EmptyView() }
+                TVSecondaryPageHeader(title: LocalizedStringKey(pageTitle)) { EmptyView() }
                 #endif
                 #if os(macOS)
                 let overviewColumns = MacLibraryGrid.columns(landscape: true)
@@ -364,7 +384,7 @@ struct LocalCatalogCollectionView: View {
             .background(LucentUI.page)
             #endif
         }
-        .lucentCollectionChrome(title: collection.title, televisionMorePage: true) { if selectedCollection == nil && selectedItemID == nil { filterMenu } }
+        .lucentCollectionChrome(title: pageTitle, televisionMorePage: true) { if selectedCollection == nil && selectedItemID == nil { filterMenu } }
         #if os(tvOS)
         .onPlayPauseCommand {
             if selectedCollection == nil && selectedItemID == nil { showSort = true }

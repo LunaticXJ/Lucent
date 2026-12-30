@@ -274,7 +274,21 @@ enum TMDBService {
         let content_ratings: RatingResults?
         struct Genre: Decodable { let id: Int?; let name: String }
         struct Cast: Decodable { let id: Int; let name: String; let character: String?; let profile_path: String? }
-        struct Credits: Decodable { let cast: [Cast] }
+        struct Crew: Decodable { let id: Int; let name: String; let job: String; let profile_path: String? }
+        struct Credits: Decodable {
+            let cast: [Cast]
+            let crew: [Crew]?
+            var people: [CatalogPerson] {
+                var seen = Set<Int>()
+                let jobs = ["Director": "导演".lucentLocalized, "Writer": "编剧".lucentLocalized, "Screenplay": "编剧".lucentLocalized]
+                let staff = (crew ?? []).compactMap { member -> CatalogPerson? in
+                    guard let role = jobs[member.job] else { return nil }
+                    return CatalogPerson(id: member.id, name: member.name, character: role, profilePath: member.profile_path)
+                }
+                let actors = cast.map { CatalogPerson(id: $0.id, name: $0.name, character: $0.character, profilePath: $0.profile_path) }
+                return (staff + actors).filter { seen.insert($0.id).inserted }
+            }
+        }
         let id: Int
         let title: String?
         let name: String?
@@ -306,7 +320,7 @@ enum TMDBService {
             officialRating: (value.release_dates ?? value.content_ratings)?.rating(for: LocalizationPreferences.current.regionCode),
             originCountries: value.origin_country ?? value.production_countries?.map(\.iso_3166_1) ?? [],
             originalLanguage: value.original_language, backdropPath: value.backdrop_path,
-            cast: value.credits?.cast.prefix(30).map { .init(id: $0.id, name: $0.name, character: $0.character, profilePath: $0.profile_path) },
+            cast: value.credits?.people,
             localizationKey: localizationKey, seriesStatus: television ? value.status : nil,
             seriesEndDate: television && ["Ended", "Canceled", "Cancelled"].contains(value.status ?? "") ? value.last_air_date : nil)
     }

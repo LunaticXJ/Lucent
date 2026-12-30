@@ -115,6 +115,12 @@ extension AVPlayer {
 }
 #endif
 
+#if os(macOS)
+typealias PlaybackDisplay = AVPlayerLayer
+#else
+typealias PlaybackDisplay = AVPlayerViewController
+#endif
+
 #if os(iOS) || os(tvOS)
 private extension AVPlayer {
     func configureBackgroundTransport() {
@@ -130,6 +136,7 @@ private extension AVPlayer {
 /// AetherPlayerView is reserved for its software display layer.
 struct AetherAVKitSurface: UIViewControllerRepresentable {
     let player: AVPlayer?
+    let bindDisplay: (PlaybackDisplay) -> Void
     var detachForPictureInPicture = false
     var videoGravity: AVLayerVideoGravity = .resizeAspect
     var onReady: @MainActor @Sendable (Bool) -> Void = { _ in }
@@ -145,6 +152,7 @@ struct AetherAVKitSurface: UIViewControllerRepresentable {
         controller.player = detachForPictureInPicture ? nil : player
         player?.configureBackgroundTransport()
         controller.videoGravity = videoGravity
+        bindDisplay(controller)
         #if os(tvOS)
         controller.view.isUserInteractionEnabled = false
         #endif
@@ -171,6 +179,7 @@ struct AetherAVKitSurface: UIViewControllerRepresentable {
 
 struct PlayerSurface: UIViewControllerRepresentable {
     let player: AVPlayer
+    let bindDisplay: (PlaybackDisplay) -> Void
     var detachForPictureInPicture = false
     var videoGravity: AVLayerVideoGravity = .resizeAspect
 
@@ -181,6 +190,7 @@ struct PlayerSurface: UIViewControllerRepresentable {
         controller.player = detachForPictureInPicture ? nil : player
         player.configureBackgroundTransport()
         controller.videoGravity = videoGravity
+        bindDisplay(controller)
         #if os(tvOS)
         controller.view.isUserInteractionEnabled = false
         #endif
@@ -200,6 +210,7 @@ struct PlayerSurface: UIViewControllerRepresentable {
 #elseif os(macOS)
 struct AetherAVKitSurface: NSViewRepresentable {
     let player: AVPlayer?
+    let bindDisplay: (PlaybackDisplay) -> Void
     var detachForPictureInPicture = false
     var videoGravity: AVLayerVideoGravity = .resizeAspect
     var onReady: @MainActor @Sendable (Bool) -> Void = { _ in }
@@ -216,6 +227,7 @@ struct AetherAVKitSurface: NSViewRepresentable {
     }
     func makeNSView(context: Context) -> VideoView {
         let view = VideoView(frame: .zero)
+        bindDisplay(view.videoLayer)
         view.videoLayer.player = detachForPictureInPicture ? nil : player
         view.videoLayer.videoGravity = videoGravity
         let callback = onReady
@@ -271,6 +283,17 @@ final class PlayerWindowController: NSObject, ObservableObject, @preconcurrency 
     @Published private(set) var possible = false
     @Published private(set) var active = false
     let sourceView = PlayerWindowSourceView()
+    // The PiP capture layer can be ready before the visible renderer.
+    weak var nativeDisplay: PlaybackDisplay?
+    weak var aetherDisplay: PlaybackDisplay?
+
+    func videoReady(_ player: AVPlayer, useAether: Bool) -> Bool {
+        // PiP owns presentation while the inline renderer is detached.
+        if active { return true }
+        let display = useAether ? aetherDisplay : nativeDisplay
+        return display?.player === player && display?.isReadyForDisplay == true
+    }
+
     private var pip: AVPictureInPictureController?
     private var possibleObservation: NSKeyValueObservation?
     private var transportObservation: NSKeyValueObservation?

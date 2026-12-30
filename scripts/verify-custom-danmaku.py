@@ -8,6 +8,13 @@ production = production.replace('let session = URLSession(configuration: .epheme
 production = production.replace('FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]', 'Fixture.cacheDirectory')
 source = '''import Foundation
 import CryptoKit
+struct MediaItem: Sendable {
+ enum Identity: Sendable { case episode(String,Int,Int,String?), movie(Int?) }
+ struct Metadata: Sendable { let providerID: Int; let year: Int?; let localizedTitle: String? }
+ var identity: Identity?
+ var metadata: Metadata?
+ var title: String
+}
 enum KeychainPasswordStore {
  static func playbackServiceSecret(_ key: String) throws -> String? { fatalError("Custom server read official credentials") }
 }
@@ -29,10 +36,15 @@ final class Fixture: URLProtocol, @unchecked Sendable {
   if url.path.hasSuffix("/search/episodes") {
    precondition(query["anime"] != nil && query["v2"] == "true")
    precondition(query["tmdbId"] == nil) // custom services are searched by title, not an unsupported TMDB-only query
-   if query["anime"] == "empty" { body = #"{"success":true,"animes":[]}"# }
+   if query["anime"] == "凡人修仙传" {
+    body = query["episode"] == nil ? #"{"animes":[{"animeTitle":"凡人修仙传","episodes":[{"episodeId":171,"episodeTitle":"凡人修仙传 - 第171集 慕兰之战"},{"episodeId":1710,"episodeTitle":"第1710集"}]}]}"# : #"{"animes":[]}"#
+   }
+   else if query["anime"] == "empty" { body = #"{"success":true,"animes":[]}"# }
    else if query["anime"] == "wrong" { body = "<html>management UI</html>" }
    else if query["anime"] == "denied" { code = 401; body = "{}" }
    else { body = #"{"success":true,"animes":[{"animeTitle":"Fixture","episodes":[{"episodeId":123,"episodeTitle":"E1"},{"episodeId":123,"episodeTitle":"duplicate"}]}]}"# }
+  } else if url.path.hasSuffix("/comment/171") {
+   body = query["format"] == "json" ? #"{"comments":[]}"# : #"<i><d p="10,1,25,16777215,0">普通</d><d p="11,5,25,16777215,0">顶部</d><d p="12,4,25,16777215,0">底部</d></i>"#
   } else {
    precondition(url.path.hasSuffix("/comment/123"))
    precondition(query["format"] == "json" && query["withRelated"] == "true")
@@ -67,6 +79,26 @@ final class Fixture: URLProtocol, @unchecked Sendable {
   precondition(redirect.redirectedRequest(cross) == nil)
   let results = try await DandanplayClient.search("fixture", tmdbID: 1, server: one)
   precondition(results.count == 1 && results[0].server == one)
+  let anime = "凡人修仙传"
+  let choices = [DandanplayClient.Episode(id: 170, anime: anime, title: "第170集", server: one),
+                 DandanplayClient.Episode(id: 171, anime: anime, title: "第171集", server: one)]
+  DandanplayClient.saveEpisodes(choices, server: one, anime: anime)
+  let stored = DandanplayClient.cachedEpisodes(server: one, anime: anime)
+  precondition(stored?.fresh == true && stored?.episodes.map(\.id) == [170, 171])
+  precondition(DandanplayClient.cachedEpisodes(server: two, anime: anime) == nil)
+  let listURL = DandanplayClient.episodeListURL(server: one, anime: anime)
+  try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -86401)], ofItemAtPath: listURL.path)
+  DandanplayClient.saveEpisodes([], server: one, anime: anime)
+  let stale = DandanplayClient.cachedEpisodes(server: one, anime: anime)
+  precondition(stale?.fresh == false && stale?.episodes.count == 2)
+  print("PASS: episode list cache isolation, expiry and stale fallback")
+  let sample = MediaItem(identity: .episode("凡人修仙传", 1, 171, nil), metadata: nil, title: "凡人修仙传")
+  let matched = try await DandanplayClient.exactMatch(for: sample, server: one, preferredTitle: nil)
+  precondition(matched?.id == 171)
+  let raw = try await DandanplayClient.comments(episodeID: 171, server: one)
+  let comments = try DanmakuParser.parse(raw)
+  precondition(comments.map(\.mode) == [.scroll, .top, .bottom])
+  print("PASS: S01E171, title fallback, XML fallback and all three modes")
   let empty = try await DandanplayClient.search("empty", server: one)
   precondition(empty.isEmpty)
   for term in ["wrong", "denied"] {
@@ -74,8 +106,10 @@ final class Fixture: URLProtocol, @unchecked Sendable {
   }
   let dataOne = try await DandanplayClient.comments(episodeID: 123, server: results[0].server)
   let dataTwo = try await DandanplayClient.comments(episodeID: 123, server: two)
-  precondition(try DanmakuParser.parse(dataOne).first?.text == "one")
-  precondition(try DanmakuParser.parse(dataTwo).first?.text == "two")
+  let first = try DanmakuParser.parse(dataOne)
+  precondition(first.first?.text == "one")
+  let second = try DanmakuParser.parse(dataTwo)
+  precondition(second.first?.text == "two")
   precondition(DandanplayClient.commentsCacheURL(episodeID: 123, server: one) != DandanplayClient.commentsCacheURL(episodeID: 123, server: two))
   let custom = CustomDanmakuServer(name: "One", address: one.baseURL.absoluteString)
   let encoded = try JSONEncoder().encode([custom, CustomDanmakuServer(name: "Off", address: two.baseURL.absoluteString, enabled: false)])

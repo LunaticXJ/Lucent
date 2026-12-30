@@ -1,7 +1,7 @@
 import Foundation
 
 enum PlaylistResolver {
-    struct Entry: Identifiable, Sendable {
+    struct Entry: Identifiable, Sendable, Equatable {
         let index: Int
         let title: String
         let url: URL

@@ -1,6 +1,9 @@
 {
   "sourceLanguage" : "zh-Hans",
   "strings" : {
+    "" : {
+
+    },
     " " : {
 
     },
@@ -54,6 +57,19 @@
       }
     },
     "%@ 分" : {
+
+    },
+    "%@ 分 %@ 秒" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ 分 %2$@ 秒"
+          }
+        }
+      }
+    },
+    "%@ 条弹幕" : {
 
     },
     "%@ 次" : {
@@ -590,16 +606,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "DLNA 設備"
-          }
-        }
-      }
-    },
-    "E%@ · %@" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "new",
-            "value" : "E%1$@ · %2$@"
           }
         }
       }
@@ -1437,6 +1443,9 @@
           }
         }
       }
+    },
+    "主字幕" : {
+
     },
     "主线路" : {
       "localizations" : {
@@ -2798,6 +2807,7 @@
       }
     },
     "关闭播放面板" : {
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -2843,6 +2853,7 @@
       }
     },
     "关闭面板" : {
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -2972,28 +2983,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "內部標題"
-          }
-        }
-      }
-    },
-    "暂未添加" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "None added yet"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "暂未添加"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "暫未新增"
           }
         }
       }
@@ -3642,6 +3631,9 @@
           }
         }
       }
+    },
+    "副字幕" : {
+
     },
     "剩余时长" : {
       "localizations" : {
@@ -5324,6 +5316,7 @@
       }
     },
     "字号" : {
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -5505,6 +5498,7 @@
       }
     },
     "字幕延后半秒" : {
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -5527,6 +5521,7 @@
       }
     },
     "字幕提前半秒" : {
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -5547,6 +5542,9 @@
           }
         }
       }
+    },
+    "字幕显示设置" : {
+
     },
     "字幕服务配置" : {
       "extractionState" : "stale",
@@ -6535,7 +6533,6 @@
       }
     },
     "已关闭" : {
-      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -6969,6 +6966,9 @@
         }
       }
     },
+    "底部弹幕" : {
+
+    },
     "延后半秒" : {
       "localizations" : {
         "en" : {
@@ -7080,6 +7080,9 @@
         }
       }
     },
+    "开启弹幕" : {
+
+    },
     "开始建立你的媒体库" : {
       "localizations" : {
         "en" : {
@@ -7169,6 +7172,9 @@
       }
     },
     "弹幕屏蔽词" : {
+
+    },
+    "弹幕显示设置" : {
 
     },
     "弹幕服务" : {
@@ -7306,6 +7312,7 @@
       }
     },
     "当前已选" : {
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -7326,9 +7333,6 @@
           }
         }
       }
-    },
-    "当前影片没有章节信息。" : {
-
     },
     "当前来源" : {
       "extractionState" : "stale",
@@ -7733,6 +7737,12 @@
           }
         }
       }
+    },
+    "手动" : {
+
+    },
+    "手动设置" : {
+
     },
     "打开 %@ 并输入：" : {
 
@@ -9057,6 +9067,7 @@
       }
     },
     "文本字幕外观" : {
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -9639,6 +9650,12 @@
         }
       }
     },
+    "时间偏移" : {
+
+    },
+    "时间来源" : {
+
+    },
     "时间格式" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -9817,6 +9834,7 @@
       }
     },
     "显示弹幕" : {
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -9882,6 +9900,9 @@
           }
         }
       }
+    },
+    "普通弹幕" : {
+
     },
     "智能播放列表" : {
       "localizations" : {
@@ -10109,6 +10130,28 @@
     },
     "暂无记录" : {
 
+    },
+    "暂未添加" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "None added yet"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暂未添加"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暫未新增"
+          }
+        }
+      }
     },
     "更多" : {
       "localizations" : {
@@ -10777,6 +10820,7 @@
       }
     },
     "未选中" : {
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -10799,6 +10843,7 @@
       }
     },
     "未选择弹幕" : {
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -11581,6 +11626,9 @@
         }
       }
     },
+    "正在读取音轨" : {
+
+    },
     "正常" : {
       "localizations" : {
         "en" : {
@@ -11830,6 +11878,9 @@
           }
         }
       }
+    },
+    "没有可切换的音轨" : {
+
     },
     "没有可新增的下载任务" : {
 
@@ -13381,12 +13432,12 @@
         }
       }
     },
-    "电影 %@ · 剧集 %@ · 视频 %@ · %@ 待匹配 %@" : {
+    "电影 %@ · 剧集 %@ · 视频 %@ · 待匹配 %@" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "电影 %1$@ · 剧集 %2$@ · 视频 %3$@ · %4$@ 待匹配 %5$@"
+            "value" : "电影 %1$@ · 剧集 %2$@ · 视频 %3$@ · 待匹配 %4$@"
           }
         }
       }
@@ -13791,6 +13842,9 @@
         }
       }
     },
+    "视频信息" : {
+
+    },
     "视频地址" : {
       "localizations" : {
         "en" : {
@@ -13880,6 +13934,9 @@
           }
         }
       }
+    },
+    "禁用" : {
+
     },
     "移动网络" : {
       "localizations" : {
@@ -14059,6 +14116,7 @@
       }
     },
     "移除此影片弹幕" : {
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -14564,6 +14622,9 @@
           }
         }
       }
+    },
+    "简繁中文转换" : {
+
     },
     "管理片源" : {
       "localizations" : {
@@ -15435,7 +15496,11 @@
         }
       }
     },
+    "自动获取" : {
+
+    },
     "自动跳过片头片尾" : {
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -15569,6 +15634,12 @@
           }
         }
       }
+    },
+    "自定义速度" : {
+
+    },
+    "自选图标用于程序坞，访达中的应用图标为默认声波图标。" : {
+
     },
     "色偏" : {
       "localizations" : {
@@ -15927,6 +15998,7 @@
       }
     },
     "设置跳过时间" : {
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -16843,6 +16915,9 @@
         }
       }
     },
+    "跳过方式" : {
+
+    },
     "跳过片头" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -16888,6 +16963,12 @@
           }
         }
       }
+    },
+    "转为简体" : {
+
+    },
+    "转为繁体" : {
+
     },
     "转码字幕" : {
       "localizations" : {
@@ -18207,6 +18288,7 @@
       }
     },
     "重置同步" : {
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -18607,6 +18689,9 @@
         }
       }
     },
+    "音频信息" : {
+
+    },
     "音频编码" : {
       "localizations" : {
         "en" : {
@@ -18694,6 +18779,9 @@
           }
         }
       }
+    },
+    "顶部弹幕" : {
+
     },
     "预告片" : {
       "localizations" : {
